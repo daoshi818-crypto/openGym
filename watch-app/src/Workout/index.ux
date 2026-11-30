@@ -147,6 +147,10 @@ const pageDefinition = {
     diagnosticOn: false, diagnosticPage: 0, diagnosticTitle: '', diagnosticText: '',
     isRest: false,
     menuOn: false,
+    setMenuOn: false,
+    setMenuRows: [],
+    setMenuSub: '',
+    setMenuNotice: '',
     leaveChoice: false,
     allFinished: false,
     rowDone: false,
@@ -316,7 +320,7 @@ const pageDefinition = {
       }
       return
     }
-    if (this.diagnosticOn) return
+    if (this.diagnosticOn || this.setMenuOn) return
     if (ev && this.effortOn) {
       const d = crownDetentStep(filter, ev, Date.now())
       if (d) {
@@ -349,6 +353,7 @@ const pageDefinition = {
     if (this.keypadOn) { this.closeNumberKeypad(); return true }
     if (this.diagnosticOn) { this.closeDiagnostics(); return true }
     if (this.effortOn) { this.closeEffort(); return true }
+    if (this.setMenuOn) { this.closeSetMenu(); return true }
     // 详情/结束入口只关闭自己，不切组、不停表、不退出会话。
     if (this.lastOpen) { this.closeLast(); return true }
     if (this.finishOn) { this.closeFinish(); return true }
@@ -393,7 +398,7 @@ const pageDefinition = {
     if (this.stateOf() && this.stateOf().sid !== latest.sid) {
       this.cancelRestNudge()
       this.resetInteraction()
-      this.closeMode = ''; this.closeFrozen = false; this.endFromComplete = false; this.endConfirmAt = 0; this.effortOn = false; this.menuOn = false
+      this.closeMode = ''; this.closeFrozen = false; this.endFromComplete = false; this.endConfirmAt = 0; this.effortOn = false; this.menuOn = false; this.setMenuOn = false; this.setMenuNotice = ''
       this.finishOn = false; this.lastOpen = false; this.leaveChoice = false
       this.diagnosticOn = false; this.pageIndex = 1; this.selectedField = null; this.inputNotice = ''
       this.effortTarget = null; this.effortDraft = null; this.effortBaseVersion = 0
@@ -570,7 +575,8 @@ const pageDefinition = {
     if (Math.abs(dx) < 60 && Math.abs(dy) < 60) return
     this.autoFocusIgnoreUntil = 0
     if (this.closeMode) return
-    // 详情打开时右滑只关闭详情；结束入口打开时不切页、不切组、不碰休息。
+    // 详情打开时右滑只关闭详情；组管理或结束入口打开时不切页、不切组、不碰休息。
+    if (this.setMenuOn) { if (dx > 60 && Math.abs(dx) > Math.abs(dy)) this.closeSetMenu(); return }
     if (this.lastOpen) { if (dx > 60 && Math.abs(dx) > Math.abs(dy)) this.closeLast(); return }
     if (this.finishOn) { if (dy > 60) this.closeFinish(); return }
     const axis = axisAtRelease || (Math.abs(dx) > Math.abs(dy) ? 'x' : 'y')
@@ -594,34 +600,99 @@ const pageDefinition = {
     router.push({ uri: '/Index' })
   },
 
+  openSetMenu() {
+    if (this.interactionBlocked() || this.closeSaving || this.stateOf()?.closeIntent || this.paused || this.isRest) return
+    if (this.numberDraftDirty()) return this.flushNumberDraft().then(ok => ok ? this.openSetMenu() : false)
+    this.markActivity()
+    this.clearFieldSelection()
+    this.cancelSetDotPick()
+    this.setMenuNotice = ''
+    this.setMenuOn = true
+    this.refreshSetMenu()
+    setTimeout(() => { try { this.$element('setmenu').requestFocus(true) } catch (e) {} }, 0)
+  },
+  closeSetMenu() {
+    this.setMenuOn = false
+    this.setMenuNotice = ''
+    this.focusCrown()
+    this.refresh()
+  },
+  refreshSetMenu(s = this.stateOf()) {
+    if (!s?.workout) return
+    const exIdx = s.exIdx, ex = s.workout.exercises[exIdx], rows = s.workout.rows[exIdx] || []
+    const timed = this.isTimed(ex), unit = s.weightUnit || 'kg'
+    const doneCount = rows.filter(r => r.done).length
+    this.setMenuSub = '当前 ' + rows.length + ' 组 · 已完成 ' + doneCount + ' 组'
+    this.displayRows('setMenuRows', rows.map((row, j) => {
+      const w = row && row.w !== '' && row.w != null ? row.w + unit : ''
+      const r = row && row.r !== '' && row.r != null ? row.r + (timed ? '秒' : '次') : ''
+      const tag = this.rowTag(row)
+      const val = w && r ? w + ' × ' + r : (w || r || '待填写')
+      return {
+        key: row.setId || (String(exIdx) + ':' + j),
+        setId: row.setId || '',
+        setIdx: j,
+        no: '#' + (j + 1),
+        txt: tag ? tag + ' · ' + val : val,
+        done: !!row.done,
+        current: j === s.setIdx,
+        removable: !row.done && rows.length > 1,
+      }
+    }))
+  },
+
   onMenuAddSet() {
+    if (this.closeSaving || this.stateOf()?.closeIntent || this.localCommitPending) return false
     if (this.numberDraftDirty()) return this.flushNumberDraft().then(ok => ok ? this.onMenuAddSet() : false)
+    this.markActivity()
     return commitPageAction(this, function() {
     const s = this.stateOf()
     this.weightUnit = s.weightUnit || 'kg'
     const ex = s.exIdx
-    addSet(s, ex)
+    const exObj = s.workout.exercises[ex]
     const rows = s.workout.rows[ex]
-    if (!rows) return
-    s.setIdx = rows.length - 1
+    if (!rows || !exObj) return
+    if (rows.length >= 100) { this.setMenuNotice = '最多 100 组'; return }
+    const allDoneBefore = rows.every(r => r.done)
+    addSet(s, ex)
+    const addedIdx = rows.length - 1
+    const addedRow = rows[addedIdx]
+    if (allDoneBefore) s.setIdx = addedIdx
+    this.autoFocusEx = ex; this.autoFocusSet = s.setIdx; this.autoFocusIgnoreUntil = 0
+    save(s)
     this.menuOn = false
-    this.emitEvent({ t: 'add_set', sid: s.sid, ex, set: s.setIdx + 1, sets: rows.length, weight: rows[s.setIdx].w, reps: rows[s.setIdx].r, at: Date.now() })
+    this.setMenuNotice = '已添加第 ' + rows.length + ' 组'
+    this.emitEvent({ t: 'add_set', sid: s.sid, ex, entryInstanceId: exObj.entryInstanceId, set: rows.length, sets: rows.length,
+      newSetIds: addedRow?.setId ? [addedRow.setId] : [], weight: addedRow.w, reps: addedRow.r, weightUnit: s.weightUnit || 'kg', at: Date.now() })
     this.refresh()
     }, { commitSessionAction, loadState, replayPendingEvents, pageDefinition })
   },
 
-  onMenuRemoveSet() {
-    if (this.numberDraftDirty()) return this.flushNumberDraft().then(ok => ok ? this.onMenuRemoveSet() : false)
+  onMenuRemoveSet(item) {
+    if (this.closeSaving || this.stateOf()?.closeIntent || this.localCommitPending) return false
+    if (this.numberDraftDirty()) return this.flushNumberDraft().then(ok => ok ? this.onMenuRemoveSet(item) : false)
+    this.markActivity()
     return commitPageAction(this, function() {
     const s = this.stateOf()
     const ex = s.exIdx
+    const exObj = s.workout.exercises[ex]
     const rows = s.workout.rows[ex]
-    if (!rows || rows.length <= 1 || rows[rows.length - 1].done) { this.menuOn = false; return }
-    const removed = rows.length
-    const removedSetIds = [rows[rows.length - 1].setId].filter(Boolean)
-    removeSet(s, ex)
+    if (!rows || rows.length <= 1) { this.setMenuNotice = '至少保留 1 组'; this.menuOn = false; return }
+    let targetIdx = -1
+    if (item && item.setId) targetIdx = rows.findIndex(r => r.setId === item.setId)
+    if (targetIdx < 0 && item && Number.isInteger(item.setIdx)) targetIdx = item.setIdx
+    if (targetIdx < 0 && !item) targetIdx = rows.length - 1
+    const targetRow = rows[targetIdx]
+    if (!targetRow) { this.setMenuNotice = '该组已变化'; return }
+    if (targetRow.done) { this.setMenuNotice = '已完成组不可删除，请先撤回'; this.menuOn = false; return }
+    const removedNo = targetIdx + 1
+    const removedSetIds = [targetRow.setId].filter(Boolean)
+    const res = removeSet(s, ex, targetRow.setId || targetIdx)
+    if (!res) return
+    this.autoFocusEx = ex; this.autoFocusSet = s.setIdx; this.autoFocusIgnoreUntil = 0
     this.menuOn = false
-    this.emitEvent({ t: 'remove_set', sid: s.sid, ex, removedSetIds, set: removed, sets: rows.length, at: Date.now() })
+    this.setMenuNotice = '已删除第 ' + removedNo + ' 组'
+    this.emitEvent({ t: 'remove_set', sid: s.sid, ex, entryInstanceId: exObj?.entryInstanceId, removedSetIds, set: removedNo, sets: rows.length, at: Date.now() })
     this.refresh()
     }, { commitSessionAction, loadState, replayPendingEvents, pageDefinition })
   },
@@ -1307,9 +1378,19 @@ const pageDefinition = {
   onRemoteRemoveSet(msg) {
     const s = this.stateOf()
     if (!msg || msg.sid !== s.sid) return
-    const ex = Number(msg.ex)
+    const ex = msg.entryInstanceId ? s.workout.exercises.findIndex(e => e.entryInstanceId === msg.entryInstanceId) : Number(msg.ex)
     const rows = s.workout.rows[ex]
     if (!rows || rows.length <= 1) return
+    if (Array.isArray(msg.removedSetIds) && msg.removedSetIds.length) {
+      let changed = false
+      for (const id of msg.removedSetIds) {
+        if (rows.length <= 1) break
+        const res = removeSet(s, ex, id)
+        if (res) changed = true
+      }
+      if (changed) this.refresh()
+      return
+    }
     const target = Number.isInteger(msg.sets) ? msg.sets : rows.length - 1
     if (target < 1 || target >= rows.length) return
     if (rows.slice(target).some(r => r.done)) return
@@ -1937,6 +2018,7 @@ const pageDefinition = {
 
     const officialViewsStartedAt = Date.now()
     this.updateOfficialViews(s, next)
+    if (this.setMenuOn) this.refreshSetMenu(s)
     if (diagnostic) diagnostic.officialViewDuration = Math.max(0, Date.now() - officialViewsStartedAt)
     this.syncClockTimer()
     this.tickClock(true)
@@ -2061,8 +2143,8 @@ const pageDefinition = {
 
   checkCompletion(total, done) {
     this.allFinished = total > 0 && done === total
-    // 登记强度时不要被“全部完成”面板盖住；关闭后 refresh() 会重新判定一次。
-    if (this.effortOn) return
+    // 登记强度或管理组数时不要被“全部完成”面板盖住；关闭后 refresh() 会重新判定一次。
+    if (this.effortOn || this.setMenuOn) return
     if (!this.allFinished) {
       if (this.stateOf().completionAcknowledged) {
         const saved = this.dotPreview ? loadState() : this.stateOf()
@@ -2075,6 +2157,7 @@ const pageDefinition = {
     }
     if (this.visible === false || !this.stateOf().active || this.stateOf().completionAcknowledged || this.closeMode) return
     this.menuOn = false
+    this.setMenuOn = false
     this.closeMode = 'complete'
     this.completionIgnoreUntil = Date.now() + 400
     this.touchCancel()
@@ -2379,8 +2462,8 @@ export default pageDefinition
 </script>
 <template>
 <div class="page" id="training" touch-focusable="true" vibration-effectEnabled="false" rotation-sensitivity="1" onrotation="onRotation" ontouchstart="touchStart" ontouchmove="touchMove" ontouchend="touchEnd" ontouchcancel="touchCancel">
-  <div class="topbar" if="{{ !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn }}"><text class="top-lead" if="{{ !syncWarning }}">{{ hrLabel }}</text><text class="sync-pill" if="{{ syncWarning }}">{{ syncLabel }}</text><text class="clock">{{ clockLabel }}</text></div>
-  <div class="pager" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn }}">
+  <div class="topbar" if="{{ !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !setMenuOn }}"><text class="top-lead" if="{{ !syncWarning }}">{{ hrLabel }}</text><text class="sync-pill" if="{{ syncWarning }}">{{ syncLabel }}</text><text class="clock">{{ clockLabel }}</text></div>
+  <div class="pager" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !setMenuOn }}">
     <div class="screen overview-screen" show="{{ pageIndex === 0 }}">
       <list class="overview-scroll"><list-item type="overview-title" class="overview-head"><text class="overview-name">{{ finishName }}</text><text class="quiet">{{ doneTotal }} 组</text></list-item>
         <list-item type="exercise" class="overview-row {{ item.current ? 'overview-current' : '' }}" style="border-color: {{ item.current ? accentColor : '#2A2A2D' }};" for="{{ item in overviewRows }}" tid="key"><div class="overview-top"><div class="overview-main" onclick="jumpOverview(item)"><div class="exercise-mark"><image class="mark-icon" src="/common/icons/wear-play-accent.svg" if="{{ item.current }}" /><image class="mark-icon" src="/common/icons/wear-check.svg" if="{{ !item.current && item.finished }}" /></div><div class="overview-copy"><text class="overview-ex {{ item.finished ? 'muted' : '' }}">{{ item.name }}</text><text class="overview-count">{{ item.count }}</text></div></div><div class="overview-toggle {{ item.expanded ? 'overview-toggle-open' : '' }}" style="border-color: {{ item.expanded ? accentColor : '#38383C' }};" onclick="toggleOverviewEx(item)"><image class="overview-chevron" src="{{ item.expanded ? '/common/icons/chevron-up.svg' : '/common/icons/chevron-down.svg' }}" /></div></div><div class="overview-sets" if="{{ item.expanded }}"><div class="overview-set-row {{ setRow.current ? 'overview-set-current' : '' }}" style="border-color: {{ setRow.current ? accentColor : '#242428' }};" for="{{ setRow in item.sets }}" tid="key" onclick="jumpOverviewSet(setRow)"><text class="overview-set-no {{ setRow.done ? 'overview-set-done' : '' }}" style="color: {{ setRow.done ? '#8D8D93' : accentColor }};">{{ setRow.no }}</text><text class="overview-set-txt {{ setRow.done ? 'muted' : '' }}">{{ setRow.txt }}</text><image class="overview-set-check" src="/common/icons/wear-check.svg" if="{{ setRow.done }}" /></div></div></list-item>
@@ -2389,7 +2472,7 @@ export default pageDefinition
     </div>
     <div class="screen live-screen" show="{{ pageIndex === 1 }}">
       <div class="training-content" if="{{ !isRest }}">
-        <div class="set-lines"><text class="ex-name" onclick="openExercises">{{ exName }}</text><text class="place">{{ inputNotice || (groupLabel + (rowDone ? ' · 完成' : '')) }}</text>
+        <div class="set-lines"><text class="ex-name" onclick="openExercises">{{ exName }}</text><div class="place-row"><text class="place">{{ inputNotice || (groupLabel + (rowDone ? ' · 完成' : '')) }}</text><div class="set-menu-btn" onclick="openSetMenu"><image class="set-menu-icon" src="/common/icons/wear-settings.svg" /></div></div>
         <div class="inputs" if="{{ !holdActive }}"><div class="field {{ selectedField === 'w' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'w' ? accentColor : '#2E4210' }};" onclick="editWeight"><text class="field-label" style="color: {{ accentColor }};">重量</text><div class="field-number"><text class="fval {{ weightNum.length > 4 ? 'long-value' : '' }}" style="color: {{ accentColor }};">{{ weightNum }}</text><text class="funit">{{ weightSuffix }}</text></div></div><div class="field {{ selectedField === 'r' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'r' ? accentColor : '#2E4210' }};" onclick="editReps"><text class="field-label" style="color: {{ accentColor }};">{{ repsSuffix === '秒' ? '保持' : '次数' }}</text><div class="field-number"><text class="fval {{ repsNum.length > 4 ? 'long-value' : '' }}" style="color: {{ accentColor }};">{{ repsNum }}</text><text class="funit" if="{{ repsSuffix === '秒' }}">s</text></div></div></div>
         <div class="hold-box" if="{{ holdActive }}"><text class="hold-time {{ holdWarn ? 'rest-warning' : '' }}" style="color: {{ holdWarn ? '#FF9F0A' : accentColor }};">{{ holdLabel }}</text><div class="hold-track"><div class="hold-fill" style="width: {{ holdPercent }}; background-color: {{ holdWarn ? '#FF9F0A' : accentColor }};"></div></div></div>
         <text class="last-text" if="{{ lastOn }}">{{ lastLine }}</text><text class="quiet done-effort" if="{{ effortEntryOn && rowDone }}" onclick="openEffort">{{ effortEntryText }}</text></div>
@@ -2409,7 +2492,25 @@ export default pageDefinition
       <div class="vertical-dots"><div class="pager-dot {{ metricKind === item.key ? 'pager-current' : '' }}" for="{{ item in metricPages }}" tid="key"></div></div>
     </div>
   </div>
-  <div class="page-dots" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn }}"><div class="pager-dot {{ pageIndex === 0 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 1 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 2 ? 'pager-current' : '' }}"></div></div>
+  <div class="page-dots" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !setMenuOn }}"><div class="pager-dot {{ pageIndex === 0 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 1 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 2 ? 'pager-current' : '' }}"></div></div>
+  <div class="overlay" if="{{ setMenuOn && !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn }}">
+    <list class="modal-scroll" id="setmenu" touch-focusable="true">
+      <list-item type="setmenu-head" class="setmenu-head">
+        <text class="confirm-title">{{ exName }}</text>
+        <text class="quiet confirm-note">{{ setMenuNotice || setMenuSub }}</text>
+        <input class="primary-input" style="background-color: {{ accentColor }}; color: {{ accentInk }};" type="button" value="+ 加一组" onclick="onMenuAddSet" />
+      </list-item>
+      <list-item type="setmenu-row" class="setmenu-row {{ item.current ? 'setmenu-current' : '' }}" style="border-color: {{ item.current ? accentColor : '#242428' }};" for="{{ item in setMenuRows }}" tid="key">
+        <text class="setmenu-no" style="color: {{ item.done ? '#8D8D93' : accentColor }};">{{ item.no }}</text>
+        <text class="setmenu-txt {{ item.done ? 'muted' : '' }}">{{ item.txt }}</text>
+        <div class="setmenu-badge" if="{{ item.done }}"><image class="setmenu-check" src="/common/icons/wear-check.svg" /></div>
+        <div class="setmenu-del" if="{{ item.removable }}" onclick="onMenuRemoveSet(item)"><image class="setmenu-del-icon" src="/common/icons/wear-close.svg" /></div>
+      </list-item>
+      <list-item type="setmenu-foot" class="setmenu-head">
+        <input class="row-button setmenu-back" type="button" value="返回训练" onclick="closeSetMenu" />
+      </list-item>
+    </list>
+  </div>
   <div class="overlay" if="{{ idlePromptOn && !closeMode && !effortOn && !keypadOn }}"><div class="idle-card"><text class="confirm-title">还在练吗？</text><text class="quiet confirm-note">已连续 {{ idleMinutes }} 分钟无记录</text><input class="primary-input" style="background-color: {{ accentColor }}; color: {{ accentInk }};" type="button" value="继续训练" onclick="dismissIdlePrompt" /><input class="row-button" type="button" value="去结束训练" onclick="finishFromIdlePrompt" /></div></div>
   <div class="overlay" if="{{ closeMode && !effortOn }}">
     <list class="modal-scroll">
@@ -2478,7 +2579,10 @@ export default pageDefinition
 .training-content { width: 344px; height: 356px; flex-direction: column; align-items: center; }
 .set-lines { width: 344px; height: 286px; flex-direction: column; align-items: center; }
 .ex-name { width: 336px; height: 52px; line-height: 26px; font-size: 22px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 2; text-overflow: ellipsis; }
-.place { width: 336px; min-height: 26px; line-height: 22px; font-size: 18px; color: #8D8D93; text-align: center; lines: 2; margin-top: 2px; margin-bottom: 3px; text-overflow: ellipsis; }
+.place-row { width: 344px; min-height: 32px; flex-direction: row; align-items: center; justify-content: center; }
+.place { flex: 1; min-height: 26px; line-height: 22px; font-size: 18px; color: #8D8D93; text-align: center; lines: 2; margin-top: 2px; margin-bottom: 3px; padding-left: 38px; text-overflow: ellipsis; }
+.set-menu-btn { width: 36px; height: 32px; border-radius: 16px; background-color: #1C1C1E; border-width: 1px; border-color: #38383C; align-items: center; justify-content: center; margin-left: 4px; }
+.set-menu-icon { width: 17px; height: 17px; }
 .inputs { width: 344px; height: 120px; flex-direction: row; justify-content: space-between; }
 .field { width: 168px; height: 120px; border-radius: 19px; background-color: #1A2508; border-width: 3px; border-color: #2E4210; flex-direction: column; align-items: center; justify-content: center; padding: 4px 5px; }
 .field-selected { background-color: #22310B; border-color: #A3E635; }
@@ -2577,6 +2681,16 @@ export default pageDefinition
 .effort-value { width: 180px; font-size: 64px; color: #A3E635; text-align: center; }
 .effort-description { width: 320px; min-height: 50px; lines: 3; }
 .diagnostic-text { width: 320px; font-size: 19px; color: #FFFFFF; lines: 0; margin-bottom: 12px; }
+.setmenu-head { width: 320px; flex-direction: column; align-items: center; }
+.setmenu-row { width: 320px; height: 52px; padding: 0px 10px; border-radius: 14px; background-color: #141416; border-width: 1px; border-color: #242428; flex-direction: row; align-items: center; margin-bottom: 6px; }
+.setmenu-current { background-color: #1D260C; }
+.setmenu-no { width: 42px; font-size: 16px; font-weight: bold; color: #A3E635; lines: 1; }
+.setmenu-txt { flex: 1; font-size: 18px; color: #FFFFFF; lines: 1; text-overflow: ellipsis; }
+.setmenu-badge { width: 36px; height: 36px; align-items: center; justify-content: center; margin-left: 6px; }
+.setmenu-check { width: 18px; height: 18px; }
+.setmenu-del { width: 38px; height: 38px; border-radius: 19px; background-color: #241416; border-width: 1px; border-color: #4A2326; align-items: center; justify-content: center; margin-left: 6px; }
+.setmenu-del-icon { width: 16px; height: 16px; }
+.setmenu-back { margin-top: 4px; }
 
 /* Screens.kt KeypadView, square branch. Source dp/sp ×1.6. */
 .number-keypad { position: absolute; left: 0px; top: 0px; width: 100%; height: 100%; padding: 30px 28px 28px; background-color: #000000; flex-direction: column; align-items: center; }

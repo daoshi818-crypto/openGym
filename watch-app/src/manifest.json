@@ -2,8 +2,8 @@
   "package": "com.zcode.gymtimer",
   "name": "opengym",
   "icon": "/assets/images/logo.png",
-  "versionName": "0.6.47",
-  "versionCode": 66,
+  "versionName": "0.6.48",
+  "versionCode": 67,
   "appCategory": ["health"],
   "deviceTypeList": ["watch"],
   "config": {

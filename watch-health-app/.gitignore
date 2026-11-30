@@ -1,0 +1,7 @@
+node_modules/
+build/
+dist/
+.preview.json
+.ide/
+sign/
+artifacts/

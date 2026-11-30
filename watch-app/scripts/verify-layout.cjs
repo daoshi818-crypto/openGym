@@ -34,9 +34,13 @@ for(const page of Object.keys(manifest.router.pages)) {
     }
     assert.equal(sheet['.last-text'].textOverflow, 'ellipsis', 'BlueOS default clip cuts history text mid-glyph')
     assert.ok(px('.navrow','width') <= 336, 'Inset footer arrows from physical square corners')
-    for (const action of ['onMenuAddSet','onMenuRemoveSet','onPause','openLastEffort','showDiagnostics','openLast']) {
+    for (const action of ['onPause','openLastEffort','showDiagnostics','openLast']) {
       assert.ok(!tree.some(n => n.events?.click === action), 'Remove non-upstream product entry: ' + action)
     }
+    for (const action of ['openSetMenu','closeSetMenu','onMenuAddSet','onMenuRemoveSet']) {
+      assert.ok(tree.some(n => (n.events?.click || n.events?.$click || '').includes(action)), 'Missing set manager entry: ' + action)
+    }
+    assert.ok(!nodes(has('screen overview-screen')).some(n => ['onMenuAddSet','onMenuRemoveSet'].some(a => (n.events?.click || n.events?.$click || '').includes(a))), 'Overview must not host add/remove set buttons')
     assert.ok(!has('screen media-screen'), 'Music page removed at user request')
     assert.equal(has('page-dots').children.length,3);assert.equal(has('navrow').children.length,3)
     for(const [sel,color] of [['.primary-button','#A3E635'],['.field','#1A2508']])assert.equal(sheet[sel].backgroundColor,color)

@@ -1,0 +1,11 @@
+<script>
+import { bindRuntime } from './lib/runtime.js'
+import { scheduledSnapshot, stopCapture } from './lib/service.js'
+export default {
+  onCreate() { bindRuntime(this) },
+  healthSnapshot(params) { bindRuntime(this); scheduledSnapshot(params) },
+  onDestroy() { bindRuntime(this); stopCapture() },
+}
+</script>
+<template><div></div></template>
+<style></style>

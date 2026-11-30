@@ -10,6 +10,17 @@ import androidx.health.connect.client.PermissionController;
 import androidx.health.connect.client.records.ExerciseSessionRecord;
 import androidx.health.connect.client.records.Record;
 import androidx.health.connect.client.records.WeightRecord;
+import androidx.health.connect.client.records.RestingHeartRateRecord;
+import androidx.health.connect.client.records.HeartRateRecord;
+import androidx.health.connect.client.records.StepsCadenceRecord;
+import androidx.health.connect.client.records.OxygenSaturationRecord;
+import androidx.health.connect.client.records.StepsRecord;
+import androidx.health.connect.client.records.DistanceRecord;
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord;
+import androidx.health.connect.client.records.metadata.Device;
+import androidx.health.connect.client.units.Percentage;
+import androidx.health.connect.client.units.Length;
+import androidx.health.connect.client.units.Energy;
 import androidx.health.connect.client.records.metadata.Metadata;
 import androidx.health.connect.client.units.Mass;
 import com.getcapacitor.JSArray;
@@ -84,6 +95,13 @@ public class HealthConnectPlugin extends Plugin {
         return p;
     }
 
+    private static Set<String> watchPermissions() {
+        Set<String> p = new HashSet<>();
+        for (String name : new String[]{"RESTING_HEART_RATE", "OXYGEN_SATURATION", "STEPS", "DISTANCE", "TOTAL_CALORIES_BURNED", "HEART_RATE"})
+            p.add("android.permission.health.WRITE_" + name);
+        return p;
+    }
+
     private String sdkStatus() {
         if (!supported()) return "unsupported";
         int s = HealthConnectClient.Companion.getSdkStatus(getContext(), PROVIDER);
@@ -118,7 +136,9 @@ public class HealthConnectPlugin extends Plugin {
             try {
                 JSObject r = new JSObject();
                 r.put("status", status);
-                r.put("granted", granted().containsAll(permissions()));
+                Set<String> got = granted();
+                r.put("granted", got.containsAll(permissions()));
+                r.put("watchGranted", got.containsAll(watchPermissions()));
                 call.resolve(r);
             } catch (Exception e) {
                 call.reject(e.getMessage(), "failed");
@@ -153,6 +173,89 @@ public class HealthConnectPlugin extends Plugin {
                 call.reject(e.getMessage(), "failed");
             }
         });
+    }
+
+    @PluginMethod
+    public void requestWatchPermissions(PluginCall call) {
+        if (!"available".equals(sdkStatus())) { call.reject("Health Connect is not available", "unavailable"); return; }
+        ActivityResultContract<Set<String>, Set<String>> contract = PermissionController.createRequestPermissionResultContract(PROVIDER);
+        startActivityForResult(call, contract.createIntent(getContext(), watchPermissions()), "watchPermissionsResult");
+    }
+
+    @ActivityCallback
+    private void watchPermissionsResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        worker.execute(() -> {
+            try {
+                JSObject r = new JSObject();
+                r.put("granted", granted().containsAll(watchPermissions()));
+                call.resolve(r);
+            } catch (Exception e) { call.reject(e.getMessage(), "failed"); }
+        });
+    }
+
+    // Separate write-only opt-in from workouts/weight. No Health Connect reads or re-export.
+    @PluginMethod
+    public void writeWatchHealth(PluginCall call) {
+        if (!"available".equals(sdkStatus())) { call.reject("Health Connect is not available", "unavailable"); return; }
+        JSArray rows = call.getArray("records", new JSArray());
+        worker.execute(() -> {
+            try {
+                if (!granted().containsAll(watchPermissions())) throw new SecurityException("Watch health permissions required");
+                List<Record> records = new ArrayList<>();
+                for (int i = 0; i < rows.length(); i++) records.add(watchRecord(rows.getJSONObject(i)));
+                for (int from = 0; from < records.size(); from += CHUNK) {
+                    List<Record> part = records.subList(from, Math.min(records.size(), from + CHUNK));
+                    BuildersKt.runBlocking(EmptyCoroutineContext.INSTANCE, (scope, cont) -> client().insertRecords(part, cont));
+                }
+                call.resolve();
+            } catch (SecurityException e) { call.reject(e.getMessage(), "permission"); }
+            catch (Exception e) { call.reject(e.getMessage(), "failed"); }
+        });
+    }
+
+    private static Record watchRecord(JSONObject row) throws JSONException {
+        String id = row.getString("id"), type = row.getString("type");
+        if (!id.startsWith("opengym-watch-health-") || !"blueos-local".equals(row.getString("source")))
+            throw new IllegalArgumentException("Unverified watch source");
+        Instant end = Instant.ofEpochMilli(row.getLong("at"));
+        double value = row.getDouble("value");
+        if (!Double.isFinite(value) || value < 0) throw new IllegalArgumentException("Invalid value");
+        Metadata metadata = Metadata.autoRecorded(new Device(Device.TYPE_WATCH, "vivo", null), id, row.getLong("at"));
+        if ("HEART_RATE".equals(type) || "WALKING_SPEED".equals(type)) {
+            JSONObject prev = row.getJSONObject("previous");
+            Instant start = Instant.ofEpochMilli(prev.getLong("at"));
+            double before = prev.getDouble("value");
+            if (!start.isBefore(end) || start.toEpochMilli() / 300000 != end.toEpochMilli() / 300000 || !Double.isFinite(before) || before < 0)
+                throw new IllegalArgumentException("Invalid paired samples");
+            if ("HEART_RATE".equals(type)) {
+                if (before < 30 || before > 240 || value < 30 || value > 240 || before != Math.rint(before) || value != Math.rint(value))
+                    throw new IllegalArgumentException("Invalid pulse");
+                List<HeartRateRecord.Sample> samples = new ArrayList<>();
+                samples.add(new HeartRateRecord.Sample(start, (long)before));
+                samples.add(new HeartRateRecord.Sample(end, (long)value));
+                return new HeartRateRecord(start, offsetAt(start), end, offsetAt(end), samples, metadata);
+            }
+            List<StepsCadenceRecord.Sample> samples = new ArrayList<>();
+            samples.add(new StepsCadenceRecord.Sample(start, before));
+            samples.add(new StepsCadenceRecord.Sample(end, value));
+            return new StepsCadenceRecord(start, offsetAt(start), end, offsetAt(end), samples, metadata);
+        }
+        if ("HEART_RATE_RESTING".equals(type)) {
+            if (value < 30 || value > 240 || value != Math.rint(value)) throw new IllegalArgumentException("Invalid pulse");
+            return new RestingHeartRateRecord(end, offsetAt(end), (long)value, metadata);
+        }
+        if ("SPO2".equals(type)) return new OxygenSaturationRecord(end, offsetAt(end), new Percentage(value), metadata);
+        Instant start = Instant.ofEpochMilli(row.getLong("startTime"));
+        if (!start.isBefore(end)) throw new IllegalArgumentException("Invalid interval");
+        switch (type) {
+            case "STEP_COUNT":
+                if (value != Math.rint(value)) throw new IllegalArgumentException("Invalid steps");
+                return new StepsRecord(start, offsetAt(start), end, offsetAt(end), (long)value, metadata);
+            case "DISTANCE": return new DistanceRecord(start, offsetAt(start), end, offsetAt(end), Length.meters(value), metadata);
+            case "CALORIES": return new TotalCaloriesBurnedRecord(start, offsetAt(start), end, offsetAt(end), Energy.kilocalories(value), metadata);
+            default: throw new IllegalArgumentException("Unsupported watch health type");
+        }
     }
 
     @PluginMethod

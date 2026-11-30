@@ -690,16 +690,22 @@ export function addSet(state, exIdx) {
   save(state)
 }
 
-// 当前动作减一组（去掉最后一组；已完成的组不可删，先撤销）
-export function removeSet(state, exIdx) {
+// 当前动作减一组（支持按 setId 或下标定向删除未完成组；默认删最后一组；已完成的组不可删，先撤销）
+export function removeSet(state, exIdx, target) {
   const rows = state.workout.rows[exIdx]
-  if (!rows || rows.length <= 1) return // 至少留一组
-  const last = rows[rows.length - 1]
-  if (last.done) return
-  rows.pop()
+  if (!rows || rows.length <= 1) return null // 至少留一组
+  let idx = rows.length - 1
+  if (typeof target === 'string' && target) idx = rows.findIndex(r => r.setId === target)
+  else if (Number.isInteger(target)) idx = target
+  if (idx < 0 || idx >= rows.length || rows[idx].done) return null
+  const [removed] = rows.splice(idx, 1)
   state.workout.exercises[exIdx].sets = rows.length
-  if (state.exIdx === exIdx && state.setIdx >= rows.length) state.setIdx = rows.length - 1
+  if (state.exIdx === exIdx) {
+    if (idx < state.setIdx) state.setIdx = Math.max(0, state.setIdx - 1)
+    else if (state.setIdx >= rows.length) state.setIdx = rows.length - 1
+  }
   save(state)
+  return { removed, index: idx }
 }
 
 // 休息累计（本次训练的组间休息总秒数，休息页显示"总计"）

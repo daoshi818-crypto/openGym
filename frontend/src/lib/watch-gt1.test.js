@@ -167,7 +167,9 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     const src=watchSource('Workout/index.ux')
     for(const action of ['askAbandon','abandonEnd','openExercises','openEffort','confirmEffort','clearEffort']) expect(src).toContain('onclick="'+action+'"')
     expect(src).toContain("closeMode === 'abandon'")
-    for (const action of ['openLastEffort','onMenuAddSet','onMenuRemoveSet','onPause','openLast']) expect(src).not.toContain('onclick="'+action+'"')
+    for (const action of ['openLastEffort','onPause','openLast']) expect(src).not.toContain('onclick="'+action+'"')
+    for (const action of ['openSetMenu','closeSetMenu','onMenuAddSet']) expect(src).toContain('onclick="'+action+'"')
+    expect(src).toContain('onclick="onMenuRemoveSet(item)"')
     expect(src).not.toContain('class="flag"')
   })
   it('guards rest buttons for 1s after completion and switches to Overview after the last set', async () => {

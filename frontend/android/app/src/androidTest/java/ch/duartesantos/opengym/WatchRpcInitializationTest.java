@@ -1,6 +1,8 @@
 package ch.duartesantos.opengym;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
@@ -50,6 +52,25 @@ public class WatchRpcInitializationTest {
     public void restoreSdkSingletons() throws Exception {
         managerContext.set(manager, savedContext);
         coreClient.set(core, savedClient);
+    }
+
+    @Test
+    public void healthAndTrainingJoinTheSameInitializationWithoutLosingIntent() throws Exception {
+        WatchRpcPlugin plugin = new WatchRpcPlugin();
+        field(WatchRpcPlugin.class, "initInFlight").set(plugin, true);
+        Method ensure = WatchRpcPlugin.class.getDeclaredMethod("ensureInit",
+                com.getcapacitor.PluginCall.class, Runnable.class, boolean.class);
+        ensure.setAccessible(true);
+        java.util.concurrent.atomic.AtomicInteger completed = new java.util.concurrent.atomic.AtomicInteger();
+        ensure.invoke(plugin, null, (Runnable) completed::incrementAndGet, false);
+        assertFalse(field(WatchRpcPlugin.class, "sessionActive").getBoolean(plugin));
+        ensure.invoke(plugin, null, (Runnable) completed::incrementAndGet, true);
+        assertTrue(field(WatchRpcPlugin.class, "sessionActive").getBoolean(plugin));
+        java.util.List<?> waiters = (java.util.List<?>) field(WatchRpcPlugin.class, "initWaiters").get(plugin);
+        assertEquals(2, waiters.size());
+        for (Object waiter : waiters) ((Runnable) waiter).run();
+        assertEquals(2, completed.get());
+        assertNull("Joining initialization must not create a premature RPC client", coreClient.get(core));
     }
 
     @Test

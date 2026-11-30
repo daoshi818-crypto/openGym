@@ -53,12 +53,16 @@ import java.nio.charset.StandardCharsets;
 public class WatchRpcPlugin extends Plugin {
     private static final String TARGET_PACKAGE = "com.vivo.health";
     private static final String WATCH_PACKAGE = "com.zcode.gymtimer";
+    private static final String HEALTH_WATCH_PACKAGE = "com.zcode.gymhealth";
+    private final Map<String, Request> healthRequests = new java.util.concurrent.ConcurrentHashMap<>();
     private static final String WATCH_ROUTER = "Index";
     private static final String APP_ID = "106163226";
     private static final String SDK_KEY = "376a3ae868544f4cadaa070ca93b451a";
 
     private volatile boolean initialized = false;
     private volatile boolean initInFlight = false;
+    private final List<Runnable> initWaiters = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final List<PluginCall> initWaitingCalls = new java.util.concurrent.CopyOnWriteArrayList<>();
     private volatile boolean sessionActive = false;
     private volatile boolean watchConnected = false;
     private String lastError = null;
@@ -152,6 +156,38 @@ public class WatchRpcPlugin extends Plugin {
             synchronized (this) { ret.put("json", new String(new AtomicFile(new File(getContext().getFilesDir(), "opengym-state.json")).readFully(), StandardCharsets.UTF_8)); }
             call.resolve(ret);
         } catch (Exception e) { call.reject("state read failed", e); }
+    }
+
+    // Fixed filename matches the historical Capacitor Directory.Data file. AtomicFile
+    // recovers its backup after interrupted replacement; callers cannot choose a path.
+    private AtomicFile healthHistoryFile() {
+        return new AtomicFile(new File(getContext().getFilesDir(), "opengym-watch-health.json"));
+    }
+
+    @PluginMethod
+    public void readHealthHistory(PluginCall call) {
+        try {
+            JSObject result = new JSObject();
+            synchronized (this) {
+                AtomicFile file = healthHistoryFile();
+                boolean exists = file.getBaseFile().exists() || new File(file.getBaseFile() + ".bak").exists();
+                result.put("json", exists ? new String(file.readFully(), StandardCharsets.UTF_8) : "");
+            }
+            call.resolve(result);
+        } catch (Exception e) { call.reject("health history read failed", e); }
+    }
+
+    @PluginMethod
+    public void writeHealthHistory(PluginCall call) {
+        try {
+            String json = call.getString("json", "");
+            JSONObject value = new JSONObject(json);
+            if (value.optInt("version") != 1 || !"blueos-local".equals(value.optString("source")) || value.optJSONArray("records") == null) {
+                call.reject("invalid health history"); return;
+            }
+            synchronized (this) { atomicWrite(healthHistoryFile(), json.getBytes(StandardCharsets.UTF_8)); }
+            call.resolve();
+        } catch (Exception e) { call.reject("health history write failed", e); }
     }
 
     // Snapshot sender metadata is separate from training state and Native Inbox.
@@ -249,7 +285,14 @@ public class WatchRpcPlugin extends Plugin {
                 // 就永远到不了 JS（手机能下发计划、收不到完成组的形状）。收到的包一律交给
                 // JS 决定是否应用；JS 不在或已断开时由手表的 outbox 继续重试。
                 if (!sessionActive) log("RX business while inactive: forwarding to JS");
-                emit(request.getData(), "request");
+                if (!isHealthData(request.getData())) emit(request.getData(), "request");
+            }
+            if (isHealthData(request.getData())) {
+                String id = Long.toString(request.getSeqId());
+                if (healthRequests.size() >= 64) healthRequests.remove(healthRequests.keySet().iterator().next());
+                healthRequests.put(id, request);
+                emitHealth(request.getData(), id, "request");
+                return; // terminal health ACK only after JS private-file persistence
             }
             // 手表用 connect.send 发请求时，回一个传输层 ack；业务含义仍由 data 表达。
             try {
@@ -268,10 +311,67 @@ public class WatchRpcPlugin extends Plugin {
                 if (sessionActive) handleDeviceDynamic(notification.getData());
             } else {
                 if (!sessionActive) log("RX notification while inactive: forwarding to JS");
-                emit(notification.getData(), "notification");
+                if (isHealthData(notification.getData())) emitHealth(notification.getData(), "", "notification");
+                else emit(notification.getData(), "notification");
             }
         }
     };
+
+    private boolean isHealthData(String json) {
+        try { return json != null && new JSONObject(json).optString("t").startsWith("health_"); }
+        catch (Exception e) { return false; }
+    }
+
+    private void emitHealth(String json, String requestId, String kind) {
+        try {
+            JSObject data = JSObject.fromJSONObject(new JSONObject(json));
+            if (!HEALTH_WATCH_PACKAGE.equals(data.optString("appPackage"))) {
+                log("health packet rejected: missing or wrong appPackage"); return;
+            }
+            data.put("_healthRequestId", requestId); data.put("_kind", kind);
+            notifyListeners("watchHealthEvent", data);
+        } catch (Exception e) { log("invalid health packet"); }
+    }
+
+    @PluginMethod
+    public void replyHealthBatch(PluginCall call) {
+        Request request = healthRequests.remove(call.getString("requestId", ""));
+        if (request == null) { call.reject("health request expired; wait for watch retry"); return; }
+        try {
+            JSONObject ack = new JSONObject(call.getString("json", "{}"));
+            JSONObject batch = new JSONObject(request.getData());
+            if (!"health_batch_ack".equals(ack.optString("t")) || !HEALTH_WATCH_PACKAGE.equals(ack.optString("targetPackage")) || !batch.optString("batchId").equals(ack.optString("batchId"))) {
+                call.reject("health reply identity mismatch"); return;
+            }
+            DeviceRpcManager.getInstance().onResponse(Util.responseData(request, ack.toString()));
+            JSObject result = new JSObject(); result.put("ok", true); call.resolve(result);
+        } catch (Exception e) { call.reject("health response failed", e); }
+    }
+
+    @PluginMethod
+    public void sendHealthAck(PluginCall call) {
+        String json = call.getString("json", "");
+        try {
+            JSONObject ack = new JSONObject(json);
+            if (!"health_batch_ack".equals(ack.optString("t")) ||
+                    !HEALTH_WATCH_PACKAGE.equals(ack.optString("targetPackage")) || ack.optString("batchId").isEmpty()) {
+                call.reject("only explicitly targeted health ACK is allowed"); return;
+            }
+        } catch (Exception e) { call.reject("invalid health ACK"); return; }
+        ensureInit(call, () -> {
+            try {
+                // pkgName addresses the Android Health service. SDK 1.0.0.17 has no
+                // documented watch-package selector: targetPackage is application-level.
+                Request request = new Request.Builder().action(Constant.Action.ACTION_DEVICE_BUSINESS_DATA)
+                        .pkgName(TARGET_PACKAGE).data(json).timeout(Constant.DEFAULT_TIMEOUT).build();
+                RpcClient.getInstance().callAsync(request, response -> {
+                    JSObject result = new JSObject();
+                    result.put("ok", response != null && response.getCode() == 0);
+                    result.put("packageDownlinkConfirmed", false); call.resolve(result);
+                });
+            } catch (Exception e) { call.reject("health ACK send failed", e); }
+        }, false);
+    }
 
     private void emit(String json, String kind) {
         if (json == null || json.isEmpty()) { log("RX business empty"); return; }
@@ -471,14 +571,20 @@ public class WatchRpcPlugin extends Plugin {
     }
 
     private void ensureInit(PluginCall call, Runnable after) {
-        sessionActive = true;
+        ensureInit(call, after, true);
+    }
+
+    private synchronized void ensureInit(PluginCall call, Runnable after, boolean training) {
+        if (training) sessionActive = true;
         if (initialized) {
             log("already initialized");
-            after.run();
+            if (training) notifyState("ready", null);
+            runAfterInit(call, after);
             return;
         }
         if (initInFlight) {
-            call.reject("watch RPC is initializing");
+            if (call != null) initWaitingCalls.add(call);
+            initWaiters.add(() -> runAfterInit(call, after));
             return;
         }
         initInFlight = true;
@@ -487,7 +593,7 @@ public class WatchRpcPlugin extends Plugin {
         log("environment=" + environmentDiagnostics());
         log("app signature sha256=" + appSignatureSha256());
         logMeta();
-        notifyState("connecting", null);
+        if (sessionActive) notifyState("connecting", null);
         try {
             // 4 参 init 的第一个 String 是健康应用包名，第二个是 SDK 密钥。
             DeviceRpcManager.getInstance().init(getContext().getApplicationContext(), TARGET_PACKAGE, SDK_KEY, (success, message) -> {
@@ -503,7 +609,7 @@ public class WatchRpcPlugin extends Plugin {
         }
     }
 
-    private void finishInit(PluginCall call, Runnable after, String how) {
+    private synchronized void finishInit(PluginCall call, Runnable after, String how) {
         try {
             DeviceRpcManager.getInstance().registerDataReceiver(receiver);
             log("receiver registered");
@@ -515,11 +621,18 @@ public class WatchRpcPlugin extends Plugin {
         initialized = true;
         lastError = null;
         log("init success via " + how);
-        notifyState("ready", null);
-        after.run();
+        if (sessionActive) notifyState("ready", null);
+        runAfterInit(call, after);
+        for (Runnable waiter : initWaiters) waiter.run();
+        initWaiters.clear(); initWaitingCalls.clear();
     }
 
-    private void failInit(PluginCall call, String message) {
+    private void runAfterInit(PluginCall call, Runnable after) {
+        try { after.run(); }
+        catch (Exception e) { if (call != null) call.reject("watch operation failed after initialization", e); }
+    }
+
+    private synchronized void failInit(PluginCall call, String message) {
         initInFlight = false;
         initialized = false;
         watchConnected = false;
@@ -527,9 +640,11 @@ public class WatchRpcPlugin extends Plugin {
                 ? "SDK init failed without detail; check environment and REGISTER code (8: health RPC unavailable; 9: permission denied)"
                 : message;
         log("init failed: " + lastError);
-        notifyState("error", lastError);
+        if (sessionActive) notifyState("error", lastError);
         probeRegistration();
-        call.reject(lastError);
+        if (call != null) call.reject(lastError);
+        for (PluginCall waiting : initWaitingCalls) waiting.reject(lastError);
+        initWaiters.clear(); initWaitingCalls.clear();
     }
 
     private boolean safeIsVivo() {
@@ -765,13 +880,32 @@ public class WatchRpcPlugin extends Plugin {
         boolean requireOnline = Boolean.TRUE.equals(call.getBoolean("requireOnline", false));
         String workoutToken = call.getString("workoutStartToken", "");
         if (requireOnline && !isConnectedInternal()) { workoutOffline(call); return; }
+        openApp(call, WATCH_PACKAGE, true, requireOnline, workoutToken);
+    }
+
+    @PluginMethod
+    public void connectHealth(PluginCall call) {
+        ensureInit(call, () -> {
+            JSObject result = new JSObject(); result.put("state", "ready");
+            result.put("watchPackage", HEALTH_WATCH_PACKAGE);
+            result.put("packageDownlink", false); result.put("ackTransport", "request-response");
+            call.resolve(result);
+        }, false);
+    }
+
+    @PluginMethod
+    public void openHealthWatchApp(PluginCall call) {
+        openApp(call, HEALTH_WATCH_PACKAGE, false, false, "");
+    }
+
+    private void openApp(PluginCall call, String targetPackage, boolean training, boolean requireOnline, String workoutToken) {
         ensureInit(call, () -> {
             try {
                 // SDK 常量与参考应用一致，包名和路由来自本项目手表 manifest。
                 JSONObject payload = new JSONObject();
-                payload.put("package", WATCH_PACKAGE);
+                payload.put("package", targetPackage);
                 payload.put("router", WATCH_ROUTER);
-                log("LAUNCH package=" + WATCH_PACKAGE + " router=" + WATCH_ROUTER);
+                log("LAUNCH package=" + targetPackage + " router=" + WATCH_ROUTER);
                 Request request = new Request.Builder()
                         .action(Constant.Action.ACTION_PULL_UP_WATCH)
                         .pkgName(TARGET_PACKAGE)
@@ -785,7 +919,7 @@ public class WatchRpcPlugin extends Plugin {
                     ret.put("ok", lastLaunchCode == 0);
                     ret.put("code", lastLaunchCode);
                     ret.put("data", response == null || response.getData() == null ? "" : response.getData());
-                    ret.put("watchPackage", WATCH_PACKAGE);
+                    ret.put("watchPackage", targetPackage);
                     ret.put("router", WATCH_ROUTER);
                     call.resolve(ret);
                 }, 0, requireOnline, workoutToken);
@@ -794,7 +928,7 @@ public class WatchRpcPlugin extends Plugin {
                 log("LAUNCH failed: " + e.getMessage());
                 call.reject("open watch app failed: " + e.getMessage());
             }
-        });
+        }, training);
     }
 
     @PluginMethod

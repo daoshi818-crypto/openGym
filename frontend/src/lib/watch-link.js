@@ -1317,3 +1317,78 @@ export async function pushEffortToWatch(sid, ex, set, scale, value, version) {
   await sendWatchEvent({ t: 'effort', sid, ex, set, scale, value: value == null ? null : Number(value),
     clear: value == null, effortVersion: version, baseEffortVersion: 0 })
 }
+
+// Health readiness reflects the shared Android SDK binding, never a confirmed app route.
+let healthState = 'off', healthError = '', healthLastReceivedAt = 0, healthReceptionEnabled = true
+const healthListeners = new Set()
+export function healthWatchState() { return healthState }
+export function healthWatchLastError() { return healthError }
+export function onHealthWatchState(cb) {
+  healthListeners.add(cb); cb(healthState)
+  return () => healthListeners.delete(cb)
+}
+function setHealthState(next, error = '') {
+  healthState = next; healthError = error
+  for (const cb of healthListeners) { try { cb(next) } catch { /* isolated view */ } }
+}
+export function healthWatchDiagnostics() {
+  return { state: healthState, lastError: healthError, lastReceivedAt: healthLastReceivedAt,
+    watchPackage: 'com.zcode.gymhealth', packageDownlinkConfirmed: false,
+    ackTransport: 'request-response-and-targeted-business-data' }
+}
+async function onNativeHealthEvent(ev) {
+  if (!healthReceptionEnabled || !ev || ev.appPackage !== 'com.zcode.gymhealth') return
+  healthLastReceivedAt = Date.now()
+  setHealthState('receiving')
+  if (ev.t !== 'health_batch') { setHealthState('ready'); return }
+  try {
+    const { receiveWatchHealth } = await import('./watch-health.js')
+    const receipt = await receiveWatchHealth(ev, { reply: async msg => {
+      const p = await watchPlugin()
+      if (!p) throw new Error('health transport unavailable')
+      // The SDK documents no watch-package selector. The application target prevents an
+      // unintended consumer accepting this ACK; actual delivery needs device validation.
+      const responses = []
+      if (ev._healthRequestId) responses.push(p.WatchRpc.replyHealthBatch({ requestId: ev._healthRequestId, json: JSON.stringify(msg) }))
+      responses.push(p.WatchRpc.sendHealthAck({ json: JSON.stringify(msg) }))
+      const results = await Promise.allSettled(responses)
+      if (!results.some(r => r.status === 'fulfilled' && r.value?.ok)) throw new Error('health ACK transport failed; watch will retry')
+    } })
+    setHealthState(receipt?.status === 'saved' ? 'ready' : 'error', receipt?.status === 'saved' ? '' : (receipt?.status || 'health receive unconfirmed'))
+  } catch (e) { setHealthState('error', e?.message || 'health receive failed') }
+}
+export async function connectHealthWatch() {
+  healthReceptionEnabled = true
+  await bindHealthNative()
+  const p = await watchPlugin()
+  if (!p || !healthHandle) { setHealthState('error', healthError || 'web'); return false }
+  setHealthState('connecting')
+  try {
+    const supported = await p.WatchRpc.isSupported()
+    if (!supported?.available) { setHealthState('error', supported?.reason || 'unsupported'); return false }
+    await p.WatchRpc.connectHealth(); setHealthState('ready'); return true
+  }
+  catch (e) { setHealthState('error', e?.message || 'health connect failed'); return false }
+}
+export async function openHealthWatchApp() {
+  if (!(await connectHealthWatch())) return { ok: false, data: healthError }
+  const p = await watchPlugin()
+  try { return await p.WatchRpc.openHealthWatchApp() }
+  catch (e) { setHealthState('error', e?.message || 'health launch failed'); return { ok: false, data: healthError } }
+}
+
+let healthHandle = null, healthBinding = null
+export function pauseWatchHealthReception() { healthReceptionEnabled = false; setHealthState('off') }
+export async function initWatchHealthReception() { return connectHealthWatch() }
+async function bindHealthNative() {
+  if (!MOBILE || healthHandle) return
+  if (healthBinding) return healthBinding
+  healthBinding = (async () => {
+    try {
+      const p = await watchPlugin()
+      if (p) healthHandle = await p.WatchRpc.addListener('watchHealthEvent', onNativeHealthEvent)
+    } catch (e) { setHealthState('error', e?.message || 'health listener failed') }
+    finally { healthBinding = null }
+  })()
+  return healthBinding
+}

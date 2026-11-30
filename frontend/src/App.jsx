@@ -1,4 +1,7 @@
 import { broadcastPhoneRest } from './lib/watch-rest-broadcast.js'
+import { initWatchHealthReception, pauseWatchHealthReception } from './lib/watch-link.js'
+import WatchHealthData from './components/WatchHealthData.jsx'
+import { initWatchHealthConnect, syncWatchHealthConnect } from './lib/watch-health-connect.js'
 import { isOn } from './lib/modules.js'
 import ModulesPage from './views/Modules.jsx'
 import IntegrationsPage from './views/Integrations.jsx'
@@ -93,6 +96,24 @@ function Shell() {
   const navType = useNavigationType()
   const { S, user, ready } = useStore()
   const langV = useLang()
+  const healthOn = isOn(S, 'health')
+  useEffect(() => {
+    if (ready) {
+      initWatchHealthConnect(() => useStore.getState().S)
+      if (healthOn) void syncWatchHealthConnect().catch(() => {})
+    }
+  }, [ready, healthOn])
+  useEffect(() => {
+    if (!MOBILE || !ready || !healthOn) { pauseWatchHealthReception(); return }
+    const connect = () => { void initWatchHealthReception().catch(() => {}) }
+    connect()
+    let handle, gone = false
+    import('@capacitor/app').then(async ({ App }) => {
+      const next = await App.addListener('appStateChange', ({ isActive }) => { if (isActive) connect() })
+      if (gone) next.remove(); else handle = next
+    }).catch(() => {})
+    return () => { gone = true; handle?.remove() }
+  }, [ready, healthOn])
   const watchOn = isOn(S, 'watch')
   const watchForeground = useRef(false)
   const watchActiveSid = S.active && !S.active.editingWorkoutId ? watchSidOf(S.active) : ''
@@ -403,6 +424,7 @@ function Shell() {
               <Route path="/measurements" element={isOn(S, 'body') ? <Measurements /> : <Navigate to="/settings/modules" replace />} />
               <Route path="/settings/modules" element={<ModulesPage />} />
               <Route path="/settings/integrations" element={<IntegrationsPage />} />
+              <Route path="/settings/watch-health" element={<WatchHealthData />} />
               <Route path="/exercise-merge" element={<ExerciseMergePage />} />
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/settings" element={<SettingsRoute />} />

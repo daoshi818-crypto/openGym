@@ -1,0 +1,80 @@
+<script>
+import brightness from '@blueos.hardware.display.brightness'
+import { bindRuntime, runtime } from '../lib/runtime.js'
+import { startCapture, stopCapture, scheduler } from '../lib/service.js'
+import { isConnected } from '../lib/rpc.js'
+import { HEALTH_METRICS, healthValueLabel, healthDay } from '../lib/health-data.js'
+export default {
+  data: { status: '准备读取', progress: '', rows: [], scheduleText: '每小时快照：关闭', scheduleNotice: '', scheduleEnabled: false },
+  onInit() { bindRuntime(this.$app.$def); this.visible = false; this.ready = false },
+  onReady() { this.ready = true; this.activate() },
+  onShow() { this.visible = true; this.activate() },
+  onHide() { this.visible = false; this.releaseScreen(); stopCapture(); runtime().scheduleChanged = null },
+  onDestroy() { this.visible = false; this.releaseScreen(); stopCapture(); runtime().scheduleChanged = null },
+  activate() {
+    if (!this.ready || !this.visible) return
+    scheduler(s => this.renderSchedule(s)).refresh()
+    startCapture(s => this.render(s))
+    try { brightness.setKeepScreenOn({ keepScreenOn: true, fail: () => { this.scheduleNotice = '无法保持常亮，退出前台会停止订阅' } }) } catch {}
+  },
+  releaseScreen() { try { brightness.setKeepScreenOn({ keepScreenOn: false }) } catch {} },
+  renderSchedule(s) {
+    if (!this.visible) return
+    this.scheduleEnabled = s.enabled
+    this.scheduleText = '每小时快照：' + (s.busy ? '处理中' : s.enabled ? '已开启' : '关闭')
+    this.scheduleNotice = s.notice || (s.registering ? '注册状态未知，保持禁用' : '系统调度，实际执行取决于设备')
+  },
+  toggleSchedule() { const manager = scheduler(); if (manager.status().enabled || manager.status().id != null) manager.disable(); else manager.enable() },
+  render(s) {
+    if (!this.visible) return
+    this.status = s.notice || (!s.running ? '读取已停止' : isConnected() ? '读取中 · 自动上传' : '读取中 · 等待手机')
+    this.progress = '本次手机已保存 ' + s.uploaded + ' 项 · 待传 ' + s.pending + ' 项'
+    this.rows = HEALTH_METRICS.map(metric => {
+      const key = metric.type + (metric.total ? ':sum' : ':sample'), row = s.latest[key]
+      return { type: metric.type, label: metric.label, value: healthValueLabel(row),
+        detail: row ? healthDay(row.at) + ' ' + new Date(row.at).toTimeString().slice(0, 5) + (metric.total ? ' 截至此时' : ' 最近读数') : s.errors[key] || '无数据或尚未读取' }
+    })
+  },
+}
+</script>
+<template>
+<div class="page"><div class="content">
+  <text class="title">openGym 健康</text>
+  <text class="status">{{ status }}</text><text class="progress">{{ progress }}</text>
+  <list class="metrics"><list-item class="metric" type="metric" for="{{ row in rows }}" tid="type">
+    <div class="values"><text class="label">{{ row.label }}</text><text class="value">{{ row.value }}</text></div><text class="detail">{{ row.detail }}</text>
+  </list-item></list>
+  <input class="toggle" type="button" value="{{ scheduleText }}" onclick="toggleSchedule" />
+  <text class="hint">{{ scheduleNotice }}</text>
+  <text class="hint">退出停止前台订阅；快照非日终完整数据</text>
+</div></div>
+</template>
+<style>
+.page { width: 100%; height: 100%; background-color: #000000; align-items: center; justify-content: center; }
+.content { width: 330px; height: 400px; flex-direction: column; align-items: center; }
+.title { width: 330px; height: 34px; color: #FFFFFF; text-align: center; font-size: 24px; }
+.status { width: 330px; height: 28px; color: #30D158; text-align: center; font-size: 16px; }
+.progress { width: 330px; height: 24px; color: #AAAAAA; text-align: center; font-size: 13px; }
+.metrics { width: 330px; height: 212px; }
+.metric { width: 330px; height: 62px; padding: 6px; margin-bottom: 4px; background-color: #1C1C1E; border-radius: 12px; flex-direction: column; }
+.values { width: 318px; height: 26px; flex-direction: row; }
+.label { width: 145px; color: #FFFFFF; font-size: 16px; }
+.value { width: 173px; text-align: right; color: #30D158; font-size: 16px; }
+.detail { width: 318px; height: 22px; color: #AAAAAA; font-size: 12px; }
+.toggle { width: 310px; height: 44px; color: #000000; background-color: #30D158; font-size: 17px; border-radius: 12px; }
+.hint { width: 320px; height: 26px; color: #AAAAAA; text-align: center; font-size: 12px; lines: 2; }
+@media screen and (min-width: 450px) {
+ .content { width: 280px; height: 304px; }
+ .title { width: 280px; height: 28px; font-size: 20px; }
+ .status { width: 280px; height: 24px; font-size: 14px; }
+ .progress { width: 280px; height: 20px; font-size: 12px; }
+ .metrics { width: 280px; height: 140px; }
+ .metric { width: 280px; height: 58px; }
+ .values { width: 268px; }
+ .label { width: 120px; font-size: 14px; }
+ .value { width: 148px; font-size: 14px; }
+ .detail { width: 268px; font-size: 11px; }
+ .toggle { width: 264px; height: 40px; font-size: 15px; }
+ .hint { width: 280px; height: 24px; font-size: 11px; }
+}
+</style>
