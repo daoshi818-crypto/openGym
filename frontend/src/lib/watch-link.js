@@ -9,7 +9,7 @@ import { persistentSender } from '../../../watch-app/src/lib/persistent-transfer
 // 协议仍是 plan / set / end / rest / weight / unset / ack，只是底层从 GATT 换成 RPC。
 import { MOBILE, isAndroid } from './mobile.js'
 import { isWarmupRow } from './workout-model.js'
-import { splitWire, compactWire, canonicalWire, wireHash } from '../../../watch-app/src/lib/sync-wire.js'
+import { splitWire, compactWire, canonicalWire, wireHash, v4StateHash } from '../../../watch-app/src/lib/sync-wire.js'
 import { watchSnapshotOf, watchWorkoutDTOOf } from './watch-workout.js'
 
 let pluginP = null
@@ -100,15 +100,16 @@ let peerNegotiated = false
 let sessionPresenceSupported = false
 let negotiationKey = ''
 let syncProtocol = 2
-let v4Link = null, v4Start = null
+let v4Link = null, v4Start = null, v4SyncEpoch = 0
 const liveEdits = new Set(['weight', 'reps', 'set', 'unset', 'effort', 'rest', 'pause', 'focus', 'add_set', 'remove_set'])
 const legacySessionWire = obj => ['plan', 'sync', 'sync_delta', 'sync_inline'].includes(obj.t) ||
-  (obj.t.startsWith('sync_') && !/^(?:c:|start:)/.test(obj.transferId || ''))
+  (obj.t.startsWith('sync_') && !/^(?:c:|start:|syncv4:)/.test(obj.transferId || ''))
 const v4MatchesSession = sid => !!sid && !!v4Link?.snapshot?.active && v4Link.snapshot.sid === sid
 function v4Current(link) {
   return link && v4Link === link && peerNegotiated && targetReady() && ['ready', 'connected'].includes(state)
 }
 function resetV4() {
+  v4SyncEpoch++
   clearTimeout(v4Link?.timer); v4Link = null
   if (v4Start) finishV4Plan(v4Start.plan, 'rejected', 'watch_disconnected')
   if (pendingPlan?.v4Link) {
@@ -149,6 +150,12 @@ function receiveV4Snapshot(ev) {
   link.snapshotReceipt = { requestId: value.requestId, sid: value.sid, wireHash: hash }
   onWatchLifecycle({ ...value, wireHash: hash, sourceInstallationId, _inboxId })
   emitConnection()
+  if (value.active === true && value.sid && typeof value.stateHash === 'string' && value.stateHash && trainingStore) {
+    const phoneSnapshot = watchSnapshotOf(trainingStore.getState(), trainingStore.getTimer?.())
+    if (phoneSnapshot?.sid === value.sid && v4StateHash(phoneSnapshot) !== value.stateHash) {
+      Promise.resolve().then(() => pushV4SyncState(value.sid))
+    }
+  }
   if (pendingPlan) void flushPendingPlan()
 }
 function finishV4Plan(plan, status, reason = '') {
@@ -500,10 +507,17 @@ function onNativeWatchEvent(ev, fromInbox = false) {
   try {
     if (!ev || (disconnectRequested && ['hello', 'link_probe_ack', 'STATE_SNAPSHOT', 'SESSION_ACCEPTED'].includes(ev.t))) return
     const source = ev.sourceInstallationId || ev.installationId
-    if (fromInbox && ev.protocolVersion >= 4 && (ev.t === 'hello' || ev.phoneLed === true)) {
-      // The native inbox can outlive the RPC generation. Let the current route's query reconcile v4 progress.
+    if (fromInbox && ev.protocolVersion >= 4 && ev.t === 'hello') {
       completeLinkInbox(ev)
       return
+    }
+    if (fromInbox && ev.protocolVersion >= 4 && ev.phoneLed === true) {
+      const active = trainingStore?.getState()?.active
+      const activeSid = active && !active.editingWorkoutId && active.watchStarted !== true ? String(active.watchSid || active.start || '') : ''
+      if (!activeSid || ev.sid !== activeSid) {
+        completeLinkInbox(ev)
+        return
+      }
     }
     if (!['hello', 'device', 'link_probe_ack'].includes(ev.t) && devices.read().selectedId && source !== devices.read().selectedId) return
     if (source && !['hello', 'device', 'link_probe_ack'].includes(ev.t) && (!peerNegotiated || !targetReady())) return
@@ -534,7 +548,7 @@ function onNativeWatchEvent(ev, fromInbox = false) {
     if (ev.watchVersion) watchVersion = String(ev.watchVersion)
     if (ev.t === 'STATE_SNAPSHOT') { receiveV4Snapshot(ev); return }
     if (ev.t === 'SESSION_ACCEPTED') { receiveV4Acceptance(ev); return }
-    if (syncProtocol === 4 && ev.phoneLed === true && ev.protocolVersion >= 4 && (!v4Current(v4Link) || !v4MatchesSession(ev.sid))) {
+    if (syncProtocol === 4 && ev.phoneLed === true && ev.protocolVersion >= 4 && !fromInbox && (!v4Current(v4Link) || !v4MatchesSession(ev.sid))) {
       completeLinkInbox(ev)
       return
     }
@@ -1073,7 +1087,7 @@ async function sendWatchEvent(obj, stillCurrent = () => true, workoutStartToken)
   if (!modern && trainingStore?.currentWorkoutOnly && (legacySessionWire(obj) || liveEdits.has(obj.t)) &&
       (A?.watchStarted !== true || (obj.sid && obj.sid !== String(A.watchSid || A.start)))) return false
   if (modern && (legacySessionWire(obj) || (live && (!v4Current(link) || !v4MatchesSession(obj.sid))))) return false
-  if (A?.watchPhoneSession && !['session_presence', 'START_SESSION', 'STATE_SNAPSHOT_ACK'].includes(obj.t) && obj.sid === String(A.watchSid || A.start)) obj = { ...obj, phoneSessionGeneration: A.watchSessionGeneration }
+  if (A?.watchPhoneSession && !['session_presence', 'START_SESSION', 'SYNC_STATE', 'STATE_SNAPSHOT_ACK'].includes(obj.t) && obj.sid === String(A.watchSid || A.start)) obj = { ...obj, phoneSessionGeneration: A.watchSessionGeneration }
   if (A && obj.sid === String(A.watchSid || A.start) && Number.isInteger(obj.ex)) {
     const entry = A.entries[obj.ex], rows = entry?.sets.filter(r => !isWarmupRow(r)) || [], row = rows[obj.set - 1]
     obj = { ...obj, protocolVersion: modern ? 4 : 2, entryInstanceId: entry?.entryInstanceId, setId: row?.setId,
@@ -1090,7 +1104,7 @@ async function sendWatchEvent(obj, stillCurrent = () => true, workoutStartToken)
   const p = await watchPlugin()
   if (!p) return false
   try {
-    if (!obj.t.startsWith('sync') && !['link_probe', 'link_discover', 'hello_ack', 'ack', 'committed', 'received', 'effort_ack', 'event_rejected', 'watch_start_ack', 'session_presence', 'STATE_QUERY', 'STATE_SNAPSHOT_ACK', 'START_SESSION'].includes(obj.t)) await trainingStore?.checkpoint?.()
+    if (!obj.t.startsWith('sync') && !['link_probe', 'link_discover', 'hello_ack', 'ack', 'committed', 'received', 'effort_ack', 'event_rejected', 'watch_start_ack', 'session_presence', 'STATE_QUERY', 'STATE_SNAPSHOT_ACK', 'START_SESSION', 'SYNC_STATE'].includes(obj.t)) await trainingStore?.checkpoint?.()
     if (epoch !== selectionEpoch || !stillCurrent() || !targetReady() && !['link_probe', 'link_discover'].includes(obj.t)) return false
     if (sessionMessage && modern !== (syncProtocol === 4)) return false
     if (syncProtocol === 4 && (legacySessionWire(obj) || (live && (!v4Current(link) || !v4MatchesSession(obj.sid))))) return false
@@ -1230,6 +1244,28 @@ export async function continueOnWatch(snapshot, onStatus) {
   const confirmed = await confirmation
   onStatus(confirmed ? '手表已确认，可继续训练' : result.ok ? '手表未确认，请检查连接' : '手表未连接：' + (result.data || result.code))
   return confirmed
+}
+
+/** V4 单次权威状态对齐（重连发现哈希分叉，或手机中途增/删/换动作时下发一次，无队列无重放风暴）。 */
+export async function pushV4SyncState(sid) {
+  if (!MOBILE || !sid || syncProtocol !== 4 || !trainingStore || v4Start) return false
+  const link = v4Link
+  if (!v4Current(link) || !v4MatchesSession(sid)) return false
+  const snapshot = watchSnapshotOf(trainingStore.getState(), trainingStore.getTimer?.())
+  if (!snapshot || snapshot.sid !== sid) return false
+  const requestId = 'syncv4-' + Date.now().toString(36) + '-' + (++planSequence)
+  const baseDto = watchWorkoutDTOOf({ ...snapshot, name: snapshot.workout }, sid, requestId)
+  if (!baseDto) return false
+  const dto = { ...baseDto, t: 'SYNC_STATE', exIdx: snapshot.exIdx, setIdx: snapshot.setIdx }
+  let frames
+  try { frames = splitWire(dto, 'syncv4:' + requestId) } catch { return false }
+  const epoch = ++v4SyncEpoch
+  const current = () => epoch === v4SyncEpoch && syncProtocol === 4 && v4Current(link) && v4MatchesSession(sid) && !v4Start
+  for (const frame of frames) {
+    if (!current()) return false
+    if (!(await sendWatchEvent(frame, current))) return false
+  }
+  return true
 }
 
 /** 重连后的权威快照。snapshot 由训练页从活动会话生成。 */

@@ -13,7 +13,7 @@ function training(scale) {
   const { ctx } = watchPersistence()
   Object.assign(ctx, { ...protocol, console, Date })
   loadWatchModule('event-id', ctx, ['allocateEventIdentity', 'rememberEventAt'])
-  loadWatchModule('session', ctx, ['loadState', 'save', 'startSession', 'nextUndone', 'calories'])
+  loadWatchModule('session', ctx, ['loadState', 'save', 'startSession', 'toggleSet', 'addRestTime', 'nextUndone', 'calories'])
   const s = ctx.startSession({ sid: 'gt1', name: '推日', exercises: [{ entryInstanceId: 'e', name: '卧推', sets: 4, reps: '8', weight: '62.5' }] })
   s.effortScale = scale; ctx.save(s)
   Object.assign(ctx, watchInteractionDeps, effort, { lastTimeView,
@@ -169,5 +169,139 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     expect(src).toContain("closeMode === 'abandon'")
     for (const action of ['openLastEffort','onMenuAddSet','onMenuRemoveSet','onPause','openLast']) expect(src).not.toContain('onclick="'+action+'"')
     expect(src).not.toContain('class="flag"')
+  })
+  it('guards rest buttons for 1s after completion and switches to Overview after the last set', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T02:00:00Z'))
+    const { p, ctx } = training('none')
+    const s = ctx.loadState()
+    s.workout.exercises[0].sets = 2
+    s.workout.exercises[0].restSec = 60
+    s.workout.rows[0] = s.workout.rows[0].slice(0, 2)
+    ctx.save(s); p.stateOf(ctx.loadState()); p.refresh()
+    await p.onComplete()
+    expect(p.isRest).toBe(true)
+    expect(p.pageIndex).toBe(1)
+    const initialRest = ctx.loadState().restUntil
+    // Within 1s after completing a set, accidental taps on -15s / Skip / +15s are ignored.
+    p.onRestMinus()
+    p.onRestPlus()
+    expect(await p.onSkipRest()).toBeUndefined()
+    expect(ctx.loadState().restUntil).toBe(initialRest)
+    vi.advanceTimersByTime(1001)
+    expect(await p.onSkipRest()).toBe(true)
+    expect(p.isRest).toBe(false)
+    vi.advanceTimersByTime(1001)
+    // Completing the final set switches directly to Overview (page 0).
+    await p.onComplete()
+    expect(p.allFinished).toBe(true)
+    expect(p.pageIndex).toBe(0)
+  })
+  it('shows warmup and per-side badges on Set and Up Next and supports timed-hold countdown cues', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T02:00:00Z'))
+    const { p, ctx } = training('none')
+    const cues = vi.fn()
+    ctx.holdTick = cues
+    const s = ctx.loadState()
+    s.workout.exercises[0].reps = '8秒'
+    s.workout.rows[0][0].r = '8'
+    s.workout.rows[0][0].side = 'L'
+    s.workout.rows[0][1].r = '8'
+    s.workout.rows[0][1].warmup = true
+    s.workout.rows[0][1].side = 'R'
+    ctx.save(s)
+    p.stateOf(ctx.loadState())
+    p.refresh()
+    expect(p.groupLabel).toContain('左侧')
+    expect(p.holdTimed).toBe(true)
+
+    // Tapping primary starts the timed hold instead of immediately marking done.
+    p.onCurrentSetAction()
+    expect(p.holdActive).toBe(true)
+    expect(p.holdWarn).toBe(false)
+    vi.advanceTimersByTime(4000)
+    p.tickClock()
+    expect(p.holdWarn).toBe(true)
+    expect(cues).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1000)
+    p.tickClock()
+    expect(cues).toHaveBeenCalledTimes(1)
+    // Finishing mid-hold logs the actual seconds held (5s) and advances to next set with Up Next badges.
+    await p.onCurrentSetAction()
+    expect(p.holdActive).toBe(false)
+    expect(ctx.loadState().workout.rows[0][0]).toMatchObject({ done: true, r: '5' })
+    expect(p.nextSetLabel).toContain('热身 · 右侧')
+  })
+  it('undoes the last completed set from the minimalist rest screen after the 1s guard', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T02:00:00Z'))
+    const { p, ctx } = training('none')
+    const s = ctx.loadState(); s.workout.exercises[0].restSec = 60; ctx.save(s)
+    p.stateOf(ctx.loadState()); p.refresh()
+    await p.onComplete()
+    expect(p.isRest).toBe(true)
+    const sent = []
+    const emit = p.emitEvent.bind(p)
+    p.emitEvent = e => { sent.push(e.t); return emit(e) }
+    expect(p.onUndoLastSet()).toBeUndefined()
+    expect(ctx.loadState().workout.rows[0][0].done).toBe(true)
+    vi.advanceTimersByTime(1001)
+    await p.onUndoLastSet()
+    const after = ctx.loadState()
+    expect(after.workout.rows[0][0].done).toBe(false)
+    expect(after.restUntil || 0).toBe(0)
+    expect(after.setIdx).toBe(0)
+    expect(p.isRest).toBe(false)
+    expect(sent).toEqual(['unset', 'rest', 'focus'])
+    expect(watchSource('Workout/index.ux')).toContain('onclick="onUndoLastSet"')
+  })
+  it('names the superset partner, applies the custom accent and prompts after 20 idle minutes', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T02:00:00Z'))
+    const { p, ctx } = training('none')
+    const s = ctx.loadState()
+    s.workout.exercises[0].sg = 'A'
+    s.workout.exercises.push({ entryInstanceId: 'b', name: '划船', sg: 'A', sets: 1, reps: '10' })
+    s.workout.rows.push([{ setId: 'b1', w: '30', r: '10', done: false }])
+    s.accent = '#38BDF8'; s.accentInk = '#0C0E12'
+    ctx.save(s); p.stateOf(ctx.loadState()); p.refresh()
+    expect(p.supersetPartner(ctx.loadState(), 0)).toBe('划船')
+    expect(p.supersetPartner(ctx.loadState(), 1)).toBe('卧推')
+    expect(p.accentColor).toBe('#38BDF8')
+    p.markActivity()
+    vi.advanceTimersByTime(19 * 60 * 1000); p.tickClock()
+    expect(p.idlePromptOn).toBe(false)
+    vi.advanceTimersByTime(60 * 1000 + 1); p.tickClock()
+    expect(p.idlePromptOn).toBe(true)
+    p.dismissIdlePrompt()
+    expect(p.idlePromptOn).toBe(false)
+    vi.advanceTimersByTime(20 * 60 * 1000 + 1); p.tickClock()
+    expect(p.idlePromptOn).toBe(true)
+    p.finishFromIdlePrompt()
+    expect(p.idlePromptOn).toBe(false); expect(p.pageIndex).toBe(0)
+  })
+  it('rotates focus round-robin within superset groups in session nextUndone', () => {
+    const { ctx } = watchPersistence()
+    Object.assign(ctx, { ...protocol, console, Date })
+    loadWatchModule('event-id', ctx, ['allocateEventIdentity', 'rememberEventAt'])
+    loadWatchModule('session', ctx, ['loadState', 'save', 'startSession', 'toggleSet', 'nextUndone'])
+    const s = ctx.startSession({
+      sid: 'sg1',
+      name: '超级组',
+      exercises: [
+        { entryInstanceId: 'e1', name: '卧推', sg: 'A', sets: 2, reps: '8', weight: '60' },
+        { entryInstanceId: 'e2', name: '划船', sg: 'A', sets: 2, reps: '8', weight: '50' },
+        { entryInstanceId: 'e3', name: '侧平举', sets: 1, reps: '12', weight: '10' },
+      ],
+    })
+    ctx.toggleSet(s, true)
+    expect(ctx.nextUndone(s)).toEqual({ exIdx: 1, setIdx: 0 })
+    s.exIdx = 1; s.setIdx = 0; ctx.toggleSet(s, true)
+    expect(ctx.nextUndone(s)).toEqual({ exIdx: 0, setIdx: 1 })
+    s.exIdx = 0; s.setIdx = 1; ctx.toggleSet(s, true)
+    expect(ctx.nextUndone(s)).toEqual({ exIdx: 1, setIdx: 1 })
+    s.exIdx = 1; s.setIdx = 1; ctx.toggleSet(s, true)
+    expect(ctx.nextUndone(s)).toEqual({ exIdx: 2, setIdx: 0 })
   })
 })

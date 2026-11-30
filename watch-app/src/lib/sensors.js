@@ -92,16 +92,24 @@ export function stopHr() {
   } catch (e) { /* 未订阅时忽略 */ }
 }
 
-// One brief pulse per crown detent; leave a quiet gap without delaying input.
+// One crisp linear pulse per committed crown step; 12ms @ priority 3 matches detent feel.
 let lastCrownVibrationAt = 0
 export function crownTick() {
   const now = Date.now()
-  if (now - lastCrownVibrationAt < 140) return
+  if (now - lastCrownVibrationAt < 80) return
   lastCrownVibrationAt = now
   try {
-    vibrator.start({ priority: 8, duration: 24, interval: 140, count: 1,
+    vibrator.start({ priority: 3, duration: 12, interval: 80, count: 1,
       fail: (msg, code) => console.log('crown vibration failed', msg, code) })
   } catch (e) { /* Haptics must not block workout input. */ }
+}
+
+// 计时坚持动作最后 3 秒倒计时轻震（3-2-1）
+export function holdTick() {
+  try {
+    vibrator.start({ priority: 2, duration: 20, interval: 100, count: 1,
+      fail: (msg, code) => console.log('hold vibration failed', msg, code) })
+  } catch (e) { /* Haptics must not block workout timer. */ }
 }
 
 // 记一组的轻反馈

@@ -297,7 +297,36 @@ public class WatchRpcPlugin extends Plugin {
             // A v4 phone-led edit has meaning only while the current phone and watch session is live.
             // Late/undelivered edits are represented by the watch's compact state on reconnect.
             boolean v4Live = data.optInt("protocolVersion", 0) >= 4 && data.optBoolean("phoneLed", false);
-            if (!v4Live && java.util.Arrays.asList("hello", "watch_start", "session_close", "session_close_ack", "pause", "rest", "effort", "weight", "reps", "set", "unset", "add_set", "remove_set", "focus", "end", "summary").contains(type)) {
+            if (v4Live && java.util.Arrays.asList("session_close", "pause", "rest", "effort", "weight", "reps", "set", "unset", "add_set", "remove_set", "focus", "SET_COMPLETED", "SET_UNDONE").contains(type)) {
+                // Buffer live v4 events while the WebView may be paused (e.g. phone locked).
+                // State-only fields coalesce per slot using a unique event key so rapid edits
+                // never bloat the inbox and completing an older event never deletes a newer one.
+                try {
+                    String sid = data.optString("sid", "");
+                    String eventId = data.optString("eventId", "");
+                    String uniqueSeed = eventId.isEmpty() ? json : eventId;
+                    byte[] eventHash = MessageDigest.getInstance("SHA-256").digest((sid + "\n" + uniqueSeed).getBytes(StandardCharsets.UTF_8));
+                    StringBuilder eventKey = new StringBuilder(); for (byte b : eventHash) eventKey.append(String.format(Locale.US, "%02x", b & 255));
+                    boolean stateSlot = java.util.Arrays.asList("weight", "reps", "focus", "rest", "pause").contains(type);
+                    String inboxKey;
+                    if (stateSlot) {
+                        String slotSeed = "v4slot\n" + sid + "\n" + type + "\n" + data.optString("entryInstanceId", "") + "\n" + data.optString("setId", "");
+                        byte[] slotHash = MessageDigest.getInstance("SHA-256").digest(slotSeed.getBytes(StandardCharsets.UTF_8));
+                        StringBuilder slotPrefix = new StringBuilder("v4s:");
+                        for (int i = 0; i < 12; i++) slotPrefix.append(String.format(Locale.US, "%02x", slotHash[i] & 255));
+                        slotPrefix.append(':');
+                        inboxKey = slotPrefix.toString() + eventKey.substring(0, 24);
+                        inbox().putOrReplaceSlot(slotPrefix.toString(), inboxKey, json);
+                    } else {
+                        inboxKey = "v4e:" + eventKey.toString();
+                        inbox().put(inboxKey, json);
+                    }
+                    data.put("_inboxId", inboxKey);
+                    inboxError = "";
+                } catch (Exception e) {
+                    inboxError = "inbox persistence failed"; log(inboxError);
+                }
+            } else if (!v4Live && java.util.Arrays.asList("hello", "watch_start", "session_close", "session_close_ack", "pause", "rest", "effort", "weight", "reps", "set", "unset", "add_set", "remove_set", "focus", "end", "summary").contains(type)) {
                 try {
                     String identity = data.optString("eventId", "");
                     if (identity.isEmpty()) identity = json;

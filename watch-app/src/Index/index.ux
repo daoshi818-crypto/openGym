@@ -9,7 +9,8 @@ import { WATCH_VERSION } from '../lib/version.js'
 export default {
   staticData: { linkOwner: { rpcDetach: null } },
   data: { version: WATCH_VERSION, status: '', workoutName: '', exerciseCount: 0, setCount: 0, canResume: false,
-    conflict: null, conflictBusy: false, conflictWaiting: false, conflictHint: '', hasSummary: false, phoneLinkLabel: '手机未连接' },
+    conflict: null, conflictBusy: false, conflictWaiting: false, conflictHint: '', hasSummary: false, phoneLinkLabel: '手机未连接',
+    accentColor: '#A3E635', accentInk: '#0C0E12' },
   onInit() {
     if (this.$app && this.$app.$def) bindRuntime(this.$app.$def)
     this.visible = true
@@ -48,10 +49,14 @@ export default {
       this.workoutName = s.workout.name; this.exerciseCount = s.workout.exercises.length
       this.setCount = (s.workout.rows || []).reduce((n, rows) => n + rows.length, 0)
       this.status = s.pendingStart ? '离线训练 · 待同步' : '训练进行中'
+      this.accentColor = typeof s.accent === 'string' && /^#[0-9a-f]{6}$/i.test(s.accent) ? s.accent : '#A3E635'
+      this.accentInk = typeof s.accentInk === 'string' && /^#[0-9a-f]{6}$/i.test(s.accentInk) ? s.accentInk : '#0C0E12'
     } else {
       const notice = storage.getSync({ key: 'last_notice' })
       this.status = notice === '存在同步冲突，离线操作及其依赖已保留，请核对手机训练记录'
         ? '两端状态以手机为准' : notice || ''
+      this.accentColor = '#A3E635'
+      this.accentInk = '#0C0E12'
     }
     return s
   },
@@ -114,7 +119,7 @@ export default {
   showSummary() { router.push({ uri: '/Summary' }) },
 }
 </script>
-<template><div class="page"><list class="home-scroll" if="{{ !conflict }}"><list-item type="workout" class="home-section"><div class="workout-card" if="{{ canResume }}"><text class="card-name">{{ workoutName }}</text><div class="stats"><div class="stat"><text class="stat-number">{{ exerciseCount }}</text><text class="quiet">动作</text></div><div class="stat"><text class="stat-number">{{ setCount }}</text><text class="quiet">组数</text></div></div><input class="primary" type="button" value="继续训练" onclick="onResume" /></div><div class="empty-state" else><image class="logo" src="/common/icons/wear-logo.svg" /><text class="empty-title">请打开手机端的 OpenGym</text><text class="quiet empty-hint">连接手表并在手机上开始训练。</text></div></list-item><list-item type="status" class="home-section"><text class="quiet sync-line">{{ phoneLinkLabel }}</text><text class="quiet sync-line" if="{{ status }}">{{ status }}</text><text class="version">v{{ version }}</text><input class="row-button" type="button" if="{{ hasSummary }}" value="最近训练结果" onclick="showSummary" /></list-item></list><div class="overlay" if="{{ conflict }}"><list class="modal-scroll"><list-item type="conflict" class="home-section"><text class="empty-title">当前存在冲突训练</text><text class="quiet empty-hint">{{ conflictHint || '手机训练将继续，请保存或放弃手表训练。' }}</text><input class="primary" type="button" if="{{ !conflictWaiting }}" disabled="{{ conflictBusy }}" value="保存手表训练" onclick="saveConflict" /><input class="row-button" type="button" if="{{ !conflictWaiting }}" disabled="{{ conflictBusy }}" value="放弃手表训练" onclick="discardConflict" /><input class="row-button" type="button" if="{{ conflictWaiting }}" disabled="{{ conflictBusy }}" value="重试同步" onclick="retryConflict" /></list-item></list></div></div></template>
+<template><div class="page"><list class="home-scroll" if="{{ !conflict }}"><list-item type="workout" class="home-section"><div class="workout-card" if="{{ canResume }}"><text class="card-name">{{ workoutName }}</text><div class="stats"><div class="stat"><text class="stat-number">{{ exerciseCount }}</text><text class="quiet">动作</text></div><div class="stat"><text class="stat-number">{{ setCount }}</text><text class="quiet">组数</text></div></div><input class="primary" style="background-color: {{ accentColor }}; color: {{ accentInk }}" type="button" value="继续训练" onclick="onResume" /></div><div class="empty-state" else><image class="logo" src="/common/icons/wear-logo.svg" /><text class="empty-title">请打开手机端的 OpenGym</text><text class="quiet empty-hint">连接手表并在手机上开始训练。</text></div></list-item><list-item type="status" class="home-section"><text class="quiet sync-line">{{ phoneLinkLabel }}</text><text class="quiet sync-line" if="{{ status }}">{{ status }}</text><text class="version">v{{ version }}</text><input class="row-button" type="button" if="{{ hasSummary }}" value="最近训练结果" onclick="showSummary" /></list-item></list><div class="overlay" if="{{ conflict }}"><list class="modal-scroll"><list-item type="conflict" class="home-section"><text class="empty-title">当前存在冲突训练</text><text class="quiet empty-hint">{{ conflictHint || '手机训练将继续，请保存或放弃手表训练。' }}</text><input class="primary" type="button" if="{{ !conflictWaiting }}" disabled="{{ conflictBusy }}" value="保存手表训练" onclick="saveConflict" /><input class="row-button" type="button" if="{{ !conflictWaiting }}" disabled="{{ conflictBusy }}" value="放弃手表训练" onclick="discardConflict" /><input class="row-button" type="button" if="{{ conflictWaiting }}" disabled="{{ conflictBusy }}" value="重试同步" onclick="retryConflict" /></list-item></list></div></div></template>
 <style>
 /* Screens.kt IdleScreen; source dp/sp ×1.6. */
 .page { width: 100%; height: 100%; background-color: #000000; flex-direction: column; align-items: center; }
@@ -123,8 +128,8 @@ export default {
 .home-section { width: 336px; flex-direction: column; align-items: center; }
 .workout-card { width: 336px; flex-direction: column; align-items: center; margin-bottom: 8px; }
 .card-name { width: 336px; min-height: 68px; line-height: 34px; font-size: 28px; color: #FFFFFF; font-weight: bold; text-align: center; lines: 2; }
-.stats { width: 230px; height: 70px; flex-direction: row; justify-content: center; margin-top: 6px; margin-bottom: 10px; }
-.stat { width: 103px; height: 70px; flex-direction: column; align-items: center; }
+.stats { width: 256px; height: 74px; flex-direction: row; justify-content: center; margin-top: 8px; margin-bottom: 12px; }
+.stat { width: 114px; height: 74px; border-radius: 16px; background-color: #141416; border-width: 1px; border-color: #262629; margin-left: 6px; margin-right: 6px; flex-direction: column; align-items: center; justify-content: center; }
 .stat-number { color: #FFFFFF; font-size: 30px; font-weight: bold; }
 .quiet { color: #8D8D93; font-size: 19px; text-align: center; lines: 3; }
 .primary { width: 336px; height: 64px; border-radius: 32px; background-color: #A3E635; color: #0C0E12; font-size: 22px; font-weight: bold; margin-top: 10px; margin-bottom: 8px; }
@@ -133,8 +138,8 @@ export default {
 .empty-title { width: 336px; min-height: 52px; font-size: 26px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 2; }
 .empty-hint { width: 316px; margin-top: 5px; margin-bottom: 16px; }
 .sync-line { width: 316px; margin-top: 10px; }
-.version { color: #4C4C4F; font-size: 19px; text-align: center; margin-top: 5px; margin-bottom: 8px; }
-.row-button { width: 336px; height: 64px; border-radius: 22px; background-color: #1C1C1E; color: #FFFFFF; font-size: 22px; margin-bottom: 8px; }
+.version { color: #636366; font-size: 19px; text-align: center; margin-top: 5px; margin-bottom: 8px; }
+.row-button { width: 336px; height: 64px; border-radius: 22px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C2E; color: #FFFFFF; font-size: 22px; margin-bottom: 8px; }
 .overlay { position: absolute; top: 0px; left: 0px; width: 100%; height: 100%; background-color: #000000; flex-direction: column; align-items: center; }
 .modal-scroll { width: 336px; height: 354px; padding-top: 0px; padding-bottom: 16px; margin-top: 48px; margin-bottom: 48px; }
 </style>

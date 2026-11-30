@@ -1,4 +1,4 @@
-import { isWarmupRow } from './workout-model.js'
+import { isWarmupRow, isSideSet } from './workout-model.js'
 import { exOr } from './exercises.js'
 import { exerciseNameFor } from './i18n-core.js'
 import { watchSidOf, elapsedMsOf } from './session-resume.js'
@@ -6,6 +6,7 @@ import { effortOf, entryRoutineId } from './history.js'
 import { EFFORT_CAPABILITY } from '../../../watch-app/src/lib/effort-scale.js'
 import { watchLastTimeOf } from './watch-last-time.js'
 import { loadOf, MUSCLES } from './muscles.js'
+import { accentValue, accentPair, readableIn, cleanHex } from './accent.js'
 
 /**
  * 活动条目只存 id；计划与重连快照必须和手机界面解析出相同名称。
@@ -24,6 +25,7 @@ export function watchExercisesOf(S, entries, { routineId = null, sourceWorkout =
     return { id: e.id, entryInstanceId: e.entryInstanceId, weightUnit: S.unit || 'kg', setIds: rows.map(r => r.setId), name: e.id ? exerciseNameFor(ex) : e.name || '', sets: rows.length,
       reps: rows[0]?.sec != null ? rows[0].sec + '秒' : rows[0]?.r ?? rows[0]?.reps ?? '',
       restSec: e.target?.restSec > 0 ? e.target.restSec : S.restSec || 60, weight: rows[0]?.w ?? '',
+      ...(e.sg ? { sg: String(e.sg).slice(0, 64) } : {}),
       ...(Object.keys(muscles).length ? { muscles } : {}), lastTime: watchLastTimeOf(S, e, source) }
   })
 }
@@ -33,9 +35,13 @@ export function watchPlanOf(S) {
   const A = S.active
   if (!A?.start || A.editingWorkoutId) return null
   const profile = watchProfileOf(S)
+  const pair = accentPair(accentValue(S))
+  const accent = readableIn(pair.accent, 'dark')
+  const accentInk = pair.ink
   return {
     sid: watchSidOf(A), ...(A.watchSessionGeneration ? { sessionGeneration: A.watchSessionGeneration } : {}),
     protocolVersion: 2, weightUnit: S.unit || 'kg', structureRevision: A.structureRevision,
+    accent, accentInk,
     // 强度量表跟随手机设置；手表只显示这一种，关闭（'none'）时隐藏入口。
     effortScale: effortOf(S), capabilities: { setEffort: EFFORT_CAPABILITY },
     profile,
@@ -60,6 +66,8 @@ export function watchWorkoutDTOOf(workout, sid, requestId) {
       sets.add(setId)
       return { setId, weight: row.w ?? row.weight ?? ex.weight ?? '', reps: String(row.r ?? row.reps ?? ex.reps ?? ''),
         ...(row.done ? { done: true, at: row.at || 0 } : {}),
+        ...(row.side === 'L' || row.side === 'R' ? { side: row.side } : {}),
+        ...(row.warmup === true ? { warmup: true } : {}),
         ...(row.rpe != null ? { rpe: row.rpe } : {}), ...(row.rir != null ? { rir: row.rir } : {}),
         ...(row.effortVersion != null ? { effortVersion: row.effortVersion } : {}) }
     })
@@ -67,11 +75,17 @@ export function watchWorkoutDTOOf(workout, sid, requestId) {
       ? Object.fromEntries(Object.entries(ex.muscles).filter(([key, weight]) => /^[a-z][a-z0-9_-]{0,31}$/.test(key) && Number.isFinite(Number(weight)) && Number(weight) > 0))
       : null
     return workSets.includes(null) ? null : { exerciseId: ex.id || ex.exerciseId || '', entryInstanceId: ex.entryInstanceId,
-      name: ex.name || '', restSec: Number(ex.restSec) || 60, ...(muscles && Object.keys(muscles).length ? { muscles } : {}), sets: workSets }
+      name: ex.name || '', restSec: Number(ex.restSec) || 60,
+      ...(ex.sg ? { sg: String(ex.sg).slice(0, 64) } : {}),
+      ...(muscles && Object.keys(muscles).length ? { muscles } : {}), sets: workSets }
   })
   if (exercises.includes(null)) return null
   const birthYear = Number.isInteger(workout.profile?.birthYear) ? workout.profile.birthYear : null
+  const accent = cleanHex(workout.accent)
+  const accentInk = cleanHex(workout.accentInk)
   return { t: 'START_SESSION', protocolVersion: 4, requestId, sid, workout: workout.name || '', weightUnit: workout.weightUnit || 'kg',
+    ...(accent ? { accent } : {}),
+    ...(accentInk ? { accentInk } : {}),
     ...(birthYear !== null ? { profile: { birthYear } } : {}),
     structureRevision: workout.structureRevision || 0,
     ...(workout.sessionGeneration ? { sessionGeneration: workout.sessionGeneration } : {}),
@@ -82,12 +96,16 @@ export function watchSnapshotOf(S, timer, now = Date.now()) {
   const A = S.active, plan = watchPlanOf(S)
   if (!plan) return null
   const ex = Number.isInteger(A.watchFocus?.ex) ? A.watchFocus.ex : (A.cur || 0)
-  const rows = A.entries.map(e => e.sets.filter(r => !isWarmupRow(r)).map(r => ({
-    setId: r.setId, w: r.w ?? '', r: r.sec ?? r.reps ?? r.r ?? '', done: !!r.done, at: r.at || 0,
-    // 评分与它的独立版本一起进快照：缺字段 ≠ 清除，清除由版本号表达。
-    ...(r.rpe != null ? { rpe: r.rpe } : {}), ...(r.rir != null ? { rir: r.rir } : {}),
-    ...(r.effortVersion != null ? { effortVersion: r.effortVersion } : {}),
-  })))
+  const rows = A.entries.map(e => e.sets.filter(r => !isWarmupRow(r)).map(r => {
+    const side = r.side === 'L' || r.side === 'R' ? r.side : (isSideSet(r) ? (!r.sides?.L?.done ? 'L' : !r.sides?.R?.done ? 'R' : 'L') : '')
+    return {
+      setId: r.setId, w: r.w ?? '', r: r.sec ?? r.reps ?? r.r ?? '', done: !!r.done, at: r.at || 0,
+      ...(side ? { side } : {}),
+      // 评分与它的独立版本一起进快照：缺字段 ≠ 清除，清除由版本号表达。
+      ...(r.rpe != null ? { rpe: r.rpe } : {}), ...(r.rir != null ? { rir: r.rir } : {}),
+      ...(r.effortVersion != null ? { effortVersion: r.effortVersion } : {}),
+    }
+  }))
   const first = (rows[ex] || []).findIndex(r => !r.done)
   return { ...plan, workout: A.name, exercises: plan.workout.exercises, rows,
     rev: now, startedAt: now - elapsedMsOf(A, now) - (A.pausedMs || 0) - (A.pausedAt ? now - A.pausedAt : 0),

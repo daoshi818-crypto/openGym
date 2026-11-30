@@ -4,7 +4,7 @@ import { selectReadyEvent } from './event-dependencies.js'
 import { appTimeout, cancelAppTimeout, appInterval, cancelAppInterval } from './app-timers.js'
 import { runtime } from './runtime.js'
 import { readStored, writeStored, writeStoredConfirmed, writeStoredAtomic, retryStorage } from './persistence.js'
-import { wireHash, wireBytes, acceptWireChunk, expandWireDelta } from './sync-wire.js'
+import { wireHash, wireBytes, acceptWireChunk, expandWireDelta, v4StateHash } from './sync-wire.js'
 // 手表侧传输层：vivo 智能终端 SDK（穿戴业务 Kit）。
 //
 // 手机是唯一权威；手机发起的会话在同 sid 的 App 在线租约内实时同步。
@@ -18,9 +18,9 @@ import { wireHash, wireBytes, acceptWireChunk, expandWireDelta } from './sync-wi
 //    日志重建 outbox，而不是依赖打烊前是否调用过 sendEvent。
 import interconnect from '@blueos.bluexlink.connectionManager'
 import storage from '@blueos.storage.storage'
-import { commitPhoneStart, loadState, buildSessionSummary, summaryEventOf, closeSession, save, stageSessionEvent, recoverLocalClose, commitWireSnapshot, reconcileCommittedSnapshot, phoneConflict, recordPhoneConflict, completePhoneConflict } from './session.js'
+import { commitPhoneStart, commitPhoneSyncV4, loadState, buildSessionSummary, summaryEventOf, closeSession, save, stageSessionEvent, recoverLocalClose, commitWireSnapshot, reconcileCommittedSnapshot, phoneConflict, recordPhoneConflict, completePhoneConflict } from './session.js'
 import { allocateEventIdentity, rememberEventAt } from './event-id.js'
-import { confirmPhoneSession, applyPhonePresence, isPhoneSessionLive } from './session-presence.js'
+import { confirmPhoneSession, applyPhonePresence, isPhoneSessionLive, isV4PhoneSessionLive } from './session-presence.js'
 import { pendingSummaries, pendingCloseEvents, pendingEntry, journalEntry, prepareClose, releaseCandidate, markPhase, markEntry, markDelivered } from './close-journal.js'
 import { WATCH_VERSION } from './version.js'
 import { recordDiagnostic, diagnosticLog, diagnosticLogPage } from './diagnostic-log.js'
@@ -243,7 +243,7 @@ const V4_EVENT_PAYLOAD = Object.assign(Object.create(null), {
 
 function sendLiveEvent(event) {
   const r = rpcState()
-  if (!r.v4Ready || !r.connected || event.liveGeneration !== r.connectionGeneration || !isPhoneSessionLive({ sid: event.sid }, runtime().phoneSessionPresence)) return false
+  if (!r.v4Ready || !r.connected || event.liveGeneration !== r.connectionGeneration || !isV4PhoneSessionLive({ sid: event.sid }, runtime().phoneSessionPresence, r.connected)) return false
   // Completion is an edge: only its stable target and revision cross the wire.
   const fields = [...V4_EVENT_FIELDS, ...(V4_EVENT_PAYLOAD[event.t] || [])]
   const msg = Object.fromEntries(fields.filter(key => event[key] !== undefined).map(key => [key, event[key]]))
@@ -287,11 +287,24 @@ function handleV4(msg) {
       const marker = readStored('phone_terminal_v4')
       const terminal = marker && (!entry || marker.closedAt >= entry.closedAt) ? marker : entry ? { sid: last, disposition: entry.disposition, closedAt: entry.closedAt || 0 } : null
       const value = { t: 'STATE_SNAPSHOT', protocolVersion: 4, requestId: msg.requestId, sid: s.active ? s.sid : terminal?.sid || last || '', active: !!s.active,
+        stateHash: s.active ? v4StateHash(s) : '',
         terminal, workout: s.workout?.name || '', exercises: ex ? [{ id: ex.id, entryInstanceId: ex.entryInstanceId, name: ex.name }] : [], rows: row ? [[row]] : [],
         exIdx: s.exIdx || 0, setIdx: s.setIdx || 0, startedAt: s.startedAt || 0, pausedAt: s.pausedAt || 0, pausedMs: s.pausedMs || 0,
         restUntil: s.restUntil || 0, restTargetSec: s.restTargetSec || 0, restLeftSec: s.restLeftSec || 0,
         rev: Math.max(s.rev || 0, r.liveRevisionSid === s.sid ? r.liveRevision || 0 : 0), commitRev: s.commitRev || 0, structureRevision: s.structureRevision || null }
       sendControl({ ...value, wireHash: wireHash(value) })
+    }); return true
+  }
+  if (msg.t === 'SYNC_STATE') {
+    if (!r.v4Ready || msg.protocolVersion !== 4) return true
+    serial(async () => {
+      if (!r.connected || r.connectionGeneration !== generation) return
+      const result = await commitPhoneSyncV4(msg)
+      if (result.updated) {
+        const latest = loadState()
+        try { r.handlers.onSync?.({ sid: latest.sid, exercises: latest.workout?.exercises || [] }, { persisted: true }) }
+        catch (error) { trace('page_sync_error', msg, error) }
+      }
     }); return true
   }
   if (msg.t === 'START_SESSION') {
@@ -454,7 +467,7 @@ function flush() {
   if (!rpcState().connected || !rpcState().connect || rpcState().sending) return
   if (!(rpcState().controls || []).some(e => Date.now() >= (e.nextAttemptAt || 0)) && Date.now() < (rpcState().nextSendAt || 0)) { scheduleFlush(rpcState().nextSendAt - Date.now()); return }
   const r = rpcState()
-  if (r.v4Ready && !isPhoneSessionLive(runtime().phoneSessionPresence, runtime().phoneSessionPresence)) r.controls = (r.controls || []).filter(e => !e.live)
+  if (r.v4Ready && !isV4PhoneSessionLive(runtime().phoneSessionPresence, runtime().phoneSessionPresence, r.connected)) r.controls = (r.controls || []).filter(e => !e.live)
   let control = (r.controls ||= []).find(e => Date.now() >= (e.nextAttemptAt || 0))
   const current = loadState('rpc'), phoneSession = current.phoneSession
   // Legacy/outstanding phone-led events are retained in place for history and
@@ -754,8 +767,8 @@ export function startServer(h) {
     if (!rpcState().connected) resumeConnection()
     rpcState().lastPhoneAt = Date.now()
     if (msg.t === 'sync_chunk' && rpcState().v4Ready) {
-      if (!msg.transferId?.startsWith('start:')) return
-      try { msg = acceptWireChunk(rpcState().transfers ||= {}, msg, Date.now()); if (msg?.t !== 'START_SESSION') return }
+      if (!msg.transferId?.startsWith('start:') && !msg.transferId?.startsWith('syncv4:')) return
+      try { msg = acceptWireChunk(rpcState().transfers ||= {}, msg, Date.now()); if (!msg || (msg.t !== 'START_SESSION' && msg.t !== 'SYNC_STATE')) return }
       catch (error) { trace('invalid_start_chunk', {}, error); return }
     }
     if (handleV4(msg)) return
@@ -1151,7 +1164,7 @@ export function sendControl(obj) {
 const V4_LIVE_IN_FLIGHT_LIMIT = 8
 function dispatchV4Live(r, msg) {
   const presence = runtime().phoneSessionPresence
-  if (!r.v4Ready || !isPhoneSessionLive(msg, presence) ||
+  if (!r.v4Ready || !isV4PhoneSessionLive(msg, presence, r.connected) ||
       msg.phoneSessionGeneration != null && msg.phoneSessionGeneration !== presence.generation) return false
 
   const stateFrame = ['focus', 'weight', 'reps', 'rest', 'pause', 'row_value'].includes(msg.t)
@@ -1201,7 +1214,7 @@ export function sendLiveValue(value) {
   const r = rpcState(), s = loadState('rpc'), sid = String(value.sid || '')
   const presence = runtime().phoneSessionPresence
   if (!sid || !r.connected || !r.v4Ready || !s.active || s.sessionOrigin !== 'phone' || s.sid !== sid ||
-      !isPhoneSessionLive({ sid }, presence)) return false
+      !isV4PhoneSessionLive({ sid }, presence, r.connected)) return false
   const number = value[value.t] === '' ? '' : Number(value[value.t])
   if (number !== '' && (!Number.isFinite(number) || number < 0 ||
       (value.t === 'weight' ? number > 99999.999 : number > 99999 || !Number.isInteger(number)))) return false
@@ -1221,10 +1234,11 @@ export function sendLiveValue(value) {
 export function pendingCount() { initialize(); return rpcState().outbox.length }
 export function persistenceStatus() { return { pending: rpcState().writeBusy || rpcState().writeDirty, failed: rpcState().persistFailed } }
 export function isConnected() { return rpcState().connected }
-export function isPhoneConnected() { const r = rpcState(); return !!r.connected && !!r.lastPhoneAt && Date.now() - r.lastPhoneAt < 15000 }
+export function isPhoneConnected() { const r = rpcState(); return !!r.connected && (!!r.v4Ready || !!r.lastPhoneAt && Date.now() - r.lastPhoneAt < 15000) }
 export function isPhoneSessionConnected(sid) {
-  const state = loadState(), session = state.phoneSession
-  return !!rpcState().connected && state.sid === sid && session?.sid === sid && isPhoneSessionLive(session, runtime().phoneSessionPresence)
+  const r = rpcState(), state = loadState(), session = state.phoneSession
+  return !!r.connected && state.sid === sid && session?.sid === sid &&
+    (r.v4Ready ? isV4PhoneSessionLive(session, runtime().phoneSessionPresence, r.connected) : isPhoneSessionLive(session, runtime().phoneSessionPresence))
 }
 export function synchronizationStatus() {
   initialize()

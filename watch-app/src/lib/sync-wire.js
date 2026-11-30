@@ -6,6 +6,48 @@ export function wireHash(value) {
   for (let i = 0; i < text.length; i++) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 16777619) }
   return (hash >>> 0).toString(16)
 }
+const normalizeScalar = value => {
+  if (value == null || value === '') return ''
+  const num = Number(value)
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(num) && String(num) === value.trim()) return String(num)
+  return String(value)
+}
+// Deterministic compact hash of exercises + work sets shared by watch and phone.
+// Used on V4 reconnect to detect divergence without shipping all rows in STATE_SNAPSHOT.
+export function v4StateHash(source) {
+  if (!source || typeof source !== 'object') return ''
+  const exercises = Array.isArray(source.workout?.exercises) ? source.workout.exercises : Array.isArray(source.exercises) ? source.exercises : null
+  if (!exercises || !exercises.length) return ''
+  const rowsList = Array.isArray(source.workout?.rows) ? source.workout.rows : Array.isArray(source.rows) ? source.rows : null
+  const scale = source.effortScale === 'rpe' || source.effortScale === 'rir' ? source.effortScale : 'none'
+  const accent = typeof source.accent === 'string' && /^#[0-9a-f]{6}$/i.test(source.accent) ? source.accent.toLowerCase() : '#a3e635'
+  const canonical = {
+    unit: source.weightUnit || source.profile?.weightUnit || 'kg',
+    effortScale: scale,
+    accent,
+    exercises: exercises.map((ex, i) => {
+      const rows = rowsList ? (rowsList[i] || []) : Array.isArray(ex.sets) ? ex.sets : []
+      return {
+        id: ex.entryInstanceId || '',
+        name: ex.name || '',
+        restSec: Number(ex.restSec) || 60,
+        sg: ex.sg || '',
+        sets: rows.map(r => [
+          r.setId || '',
+          normalizeScalar(r.w ?? r.weight),
+          normalizeScalar(r.r ?? r.reps),
+          r.done ? 1 : 0,
+          r.side || '',
+          r.warmup ? 1 : 0,
+          r.rpe != null ? r.rpe : '',
+          r.rir != null ? r.rir : '',
+        ]),
+      }
+    }),
+  }
+  return wireHash(canonical)
+}
 // One canonical encoding for transfers and inline command receipts.
 export function canonicalWire(snapshot) {
   const { wireHash: ignored, ...value } = { ...snapshot, t: 'sync', protocolVersion: 3,
@@ -54,7 +96,7 @@ export function acceptWireChunk(pending, msg, now) {
   delete pending[msg.transferId]
   if (wireHash(text) !== transfer.hash) throw new Error('snapshot_checksum')
   const message = JSON.parse(text)
-  if (!(msg.transferId.startsWith('start:') ? message.t === 'START_SESSION' : ['sync', 'sync_delta'].includes(message.t)) || message.sid !== msg.sid) throw new Error('invalid_snapshot')
+  if (!(msg.transferId.startsWith('start:') ? message.t === 'START_SESSION' : msg.transferId.startsWith('syncv4:') ? message.t === 'SYNC_STATE' : ['sync', 'sync_delta'].includes(message.t)) || message.sid !== msg.sid) throw new Error('invalid_snapshot')
   return message
 }
 const exerciseStructure = exercise => {

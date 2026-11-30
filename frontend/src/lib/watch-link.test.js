@@ -1091,4 +1091,95 @@ describe('WATCH GT v4 selected route', () => {
     expect(report).not.toHaveBeenCalledWith('手表已确认，可继续训练')
     expect(sent().filter(msg => msg.t === 'START_SESSION')).toHaveLength(1)
   })
+  it('stays live without heartbeat while locked, aligns diverged state on reconnect via single-shot SYNC_STATE, and syncs mid-workout exercise changes', async () => {
+    vi.useFakeTimers({ now: new Date('2026-11-30T02:00:00Z') })
+    const first = { setId: 'r1', w: 60, r: '8', done: false }
+    const S = { unit: 'kg', workouts: [], active: { start: Date.now(), watchSid: 'a', watchPhoneSession: true,
+      watchSessionGeneration: 'a', entries: [{ entryInstanceId: 'e1', id: 'bench', name: '卧推', sets: [first] }], cur: 0 } }
+    const update = mut => mut(S)
+    const receive = createDurableWatchLifecycle({ getState: () => S, update, send: link.sendToWatch,
+      isForeground: () => false, checkpoint: async () => {} })
+    const off = link.bindWatchLifecycle(receive, { getState: () => S, update, currentWorkoutOnly: true })
+    const { ctx: watch } = watchPersistence()
+    const frames = []
+    let watchOnSyncCalls = 0
+    const sdk = {
+      getReadyState: () => {},
+      send({ data, success }) {
+        const wire = JSON.parse(JSON.stringify(data))
+        frames.push(wire)
+        native.events.watchEvent({ ...wire, _kind: 'business' })
+        success()
+      },
+    }
+    Object.assign(watch, { interconnect: { instance: () => sdk }, applyEdit, applyRest })
+    loadWatchModule('session', watch, ['startSession', 'commitPhoneStart', 'commitPhoneSyncV4', 'loadState', 'save', 'toggleSet', 'setRowValue', 'addSet', 'removeSet'])
+    loadWatchModule('rpc', watch, ['startServer', 'stopServer', 'sendEvent', 'sendLiveValue', 'isPhoneConnected', 'pendingCount'])
+    native.connect.mockResolvedValue({ connected: true })
+    native.sendEvent.mockReset().mockImplementation(async ({ json }) => {
+      sdk.onMessage(JSON.parse(json))
+      return { ok: true }
+    })
+    await link.connectWatch()
+    watch.startServer({ onSync: () => { watchOnSyncCalls++ } })
+    try {
+      sdk.onOpen()
+      await vi.advanceTimersByTimeAsync(200)
+      const started = link.continueOnWatch({ ...workout, rows: [[first]] })
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(await started).toBe(true)
+
+      // 1. Lockscreen: advance 90 seconds with zero presence heartbeats — V4 stays connected and live.
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(watch.isPhoneConnected()).toBe(true)
+      expect(watch.sendLiveValue({ t: 'weight', sid: 'a', ex: 0, set: 1, entryInstanceId: 'e1', setId: 'r1', weight: 65 })).toBe(true)
+      await receive.idle()
+      expect(S.active.entries[0].sets[0].w).toBe(65)
+
+      // 2. Option 2A Reconnect Alignment: disconnect, edit watch locally, then reconnect.
+      sdk.onClose()
+      native.events.watchState({ state: 'ready', connected: false })
+      const watchStartedAt = watch.loadState().startedAt
+      const offline = watch.loadState()
+      offline.workout.rows[0][0].w = 99
+      offline.workout.rows[0][0].done = true
+      offline.restUntil = Date.now() + 45_000
+      watch.save(offline)
+
+      // Reconnect: STATE_SNAPSHOT hash diverges from phone (65kg undone vs 99kg done) -> single SYNC_STATE snaps watch back.
+      const beforeSyncCount = sent().filter(m => m.t === 'SYNC_STATE').length
+      native.events.watchState({ state: 'connected', connected: true })
+      sdk.onOpen()
+      await vi.advanceTimersByTimeAsync(300)
+      await receive.idle()
+      expect(sent().filter(m => m.t === 'SYNC_STATE')).toHaveLength(beforeSyncCount + 1)
+      expect(watch.loadState().workout.rows[0][0]).toMatchObject({ setId: 'r1', w: 65, done: false })
+      expect(watch.loadState().startedAt).toBe(watchStartedAt)
+      expect(watch.loadState().restUntil).toBe(offline.restUntil)
+      expect(S.active.entries[0].sets[0]).toMatchObject({ w: 65, done: false })
+      expect(watchOnSyncCalls).toBeGreaterThanOrEqual(1)
+
+      // Second reconnect with matching stateHash -> 0 additional SYNC_STATE messages.
+      const afterFirstSync = sent().filter(m => m.t === 'SYNC_STATE').length
+      sdk.onClose()
+      native.events.watchState({ state: 'ready', connected: false })
+      native.events.watchState({ state: 'connected', connected: true })
+      sdk.onOpen()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(sent().filter(m => m.t === 'SYNC_STATE')).toHaveLength(afterFirstSync)
+
+      // 3. Mid-workout exercise change on phone: add a second exercise and push single-shot SYNC_STATE.
+      S.active.entries.push({ entryInstanceId: 'e2', id: 'squat', name: '深蹲', sets: [{ setId: 's2-1', w: 100, r: '5', done: false }] })
+      expect(await link.pushV4SyncState('a')).toBe(true)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(watch.loadState().workout.exercises.map(e => e.entryInstanceId)).toEqual(['e1', 'e2'])
+      expect(watch.loadState().workout.rows[1][0]).toMatchObject({ setId: 's2-1', w: 100, r: '5', done: false })
+      expect(watch.loadState().exIdx).toBe(0)
+      expect(watch.pendingCount()).toBe(0)
+    } finally {
+      watch.stopServer()
+      off()
+      receive.dispose()
+    }
+  })
 })

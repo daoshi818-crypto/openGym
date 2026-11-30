@@ -103,6 +103,7 @@ describe('watch completed sets and rest clock', () => {
     await workout.onRotation({delta:1,state:2})
     const flush=workout.flushRestNudge()
     expect(delayed).toHaveLength(1); expect(sendEvent).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(120)
     await workout.onRotation({delta:1,state:2})
     const pause=workout.onPause()
     original(delayed[0]); for(let i=0;i<20;i++) await Promise.resolve()
@@ -141,15 +142,18 @@ describe('watch completed sets and rest clock', () => {
   it('updates a crown burst immediately and saves/sends only after rotation settles', async () => {
     const { workout, sessions, writes, sendEvent: sendControl } = resting()
     const initial = workout.state.restUntil
-    for (let i = 0; i < 80; i++) await workout.onRotation({ delta: 1, state: 2 })
+    for (let i = 0; i < 80; i++) {
+      await workout.onRotation({ delta: 1, state: 2 })
+      if (i < 79) vi.advanceTimersByTime(120)
+    }
     expect(workout.state.restUntil).toBe(initial + 400000)
-    expect(workout.restLabel).toBe('7:40')
+    expect(workout.restLabel).toBe('7:31')
     expect(writes).not.toHaveBeenCalled()
     expect(sendControl).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(300)
     expect(writes.mock.calls.filter(([w]) => w.key === 'session_state')).toHaveLength(1)
     expect(sendControl).toHaveBeenCalledOnce()
-    expect(sendControl.mock.calls[0][0]).toMatchObject({ t: 'rest', leftSec: 460 })
+    expect(sendControl.mock.calls[0][0]).toMatchObject({ t: 'rest', leftSec: 451 })
   })
 
   it('keeps crown edits responsive during a pending write and flushes only the latest value', async () => {
@@ -188,6 +192,7 @@ describe('watch completed sets and rest clock', () => {
     workout.onInit(); workout.showCurrent(); workout.editReps()
     const writes = vi.spyOn(sessions.storage, 'set')
     workout.onRotation({ delta: 1, state: 2 })
+    vi.advanceTimersByTime(120)
     workout.onRotation({ delta: 1, state: 2 })
     expect(writes).not.toHaveBeenCalled()
 
@@ -406,7 +411,7 @@ describe('watch completed sets and rest clock', () => {
 
   it('sends zero when crown adjustment ends the rest and does not resurrect it', async () => {
     const { workout, sendEvent: sendControl, brightness } = resting()
-    for (let i = 0; i < 12; i++) await workout.onRotation({ delta: -1, state: 2 })
+    for (let i = 0; i < 12; i++) { await workout.onRotation({ delta: -1, state: 2 }); vi.advanceTimersByTime(120) }
     expect(workout.state.restUntil).toBe(0)
     await vi.advanceTimersByTimeAsync(300)
     expect(sendControl).toHaveBeenCalledOnce()
@@ -416,7 +421,7 @@ describe('watch completed sets and rest clock', () => {
 
   it('clamps long crown rotations to the phone maximum of fifteen minutes', async () => {
     const { workout, sendEvent: sendControl } = resting()
-    for (let i = 0; i < 500; i++) await workout.onRotation({ delta: 1, state: 2 })
+    for (let i = 0; i < 200; i++) { await workout.onRotation({ delta: 1, state: 2 }); vi.advanceTimersByTime(120) }
     expect(workout.restLabel).toBe('15:00')
     await vi.advanceTimersByTimeAsync(300)
     expect(sendControl.mock.calls[0][0].leftSec).toBe(900)

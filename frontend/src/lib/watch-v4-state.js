@@ -137,7 +137,7 @@ export function applyWatchV4Lifecycle(deps, ev, now = Date.now()) {
   const { getState, update } = deps
   if (ev.t === 'STATE_SNAPSHOT') return reconcileSnapshot(deps, ev, now)
   const A = getState().active
-  if (ev.phoneLed !== true || deps.isForeground?.() === false || !sameSession(A, ev.sid) ||
+  if (ev.phoneLed !== true || !sameSession(A, ev.sid) ||
       watchTerminalOf(getState(), ev.sid) || !revision(ev.rev) || !validId(ev.eventId) ||
       ev.rev <= (A.watchV4SnapshotRev ?? -1) ||
       (ev.phoneSessionGeneration != null && ev.phoneSessionGeneration !== (A.watchSessionGeneration || ev.sid))) return {}

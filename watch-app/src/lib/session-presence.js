@@ -47,4 +47,11 @@ export function isPhoneSessionLive(session, presence, at = Date.now()) {
     presence.active === true && Number.isFinite(presence.lastSeenAt) && at >= presence.lastSeenAt && at - presence.lastSeenAt < LEASE_MS
 }
 
+// V4 live sessions stay active across phone screen lock / background while the
+// Bluetooth transport remains connected and the session has not been explicitly revoked.
+export function isV4PhoneSessionLive(session, presence, connected = true) {
+  return !!connected && !!session?.sid && session.sid === presence?.sid &&
+    sessionGenerationOf(presence) !== '' && presence.active === true
+}
+
 export function phonePresenceLeaseMs() { return LEASE_MS }

@@ -238,7 +238,9 @@ export default {
           <div class="exhead">
             <text class="exname {{ item.current ? 'current-name' : '' }}" onclick="pickExercise(item)">{{ item.name }}</text>
             <text class="cnt {{ item.doneCount === item.totalCount && item.totalCount > 0 ? 'cnt-done' : '' }}">{{ item.doneCount }}/{{ item.totalCount }}</text>
-            <input class="expand-hit" type="button" value="{{ expanded === item.idx ? '⌃' : '⌄' }}" onclick="toggleEx(item.idx)" />
+            <div class="expand-hit {{ expanded === item.idx ? 'expand-open' : '' }}" onclick="toggleEx(item.idx)">
+              <image class="expand-icon" src="{{ expanded === item.idx ? '/common/icons/chevron-up.svg' : '/common/icons/chevron-down.svg' }}" />
+            </div>
           </div>
           <div class="rows" if="{{ expanded === item.idx }}">
             <text class="full-name">{{ item.readableName }}</text>
@@ -279,29 +281,31 @@ export default {
 .hint-line { width: 314px; height: 44px; margin-top: 0px; font-size: 18px; color: #FF9F0A; lines: 2; line-height: 22px; }
 .body { width: 336px; height: 222px; margin-bottom: 6px; }
 .scroll { width: 336px; height: 222px; }
-.exrow { width: 336px; padding: 12px; margin-bottom: 5px; border-radius: 19px; background-color: #1C1C1E; flex-direction: column; }
-.current { background-color: #2C2C2E; border-width: 2px; border-color: #A3E635; }
-.exhead { width: 308px; min-height: 76px; flex-direction: row; align-items: center;  justify-content: space-between;}
-.exname { width: 192px; min-height: 64px; font-size: 20px; color: #FFFFFF; lines: 2;  line-height: 28px;}
+.exrow { width: 336px; padding: 12px; margin-bottom: 6px; border-radius: 19px; background-color: #1C1C1E; border-width: 1px; border-color: #2A2A2D; flex-direction: column; }
+.current { background-color: #23281A; border-width: 2px; border-color: #A3E635; }
+.exhead { width: 308px; min-height: 76px; flex-direction: row; align-items: center; justify-content: space-between; }
+.exname { width: 196px; min-height: 64px; font-size: 20px; color: #FFFFFF; lines: 2; line-height: 28px; }
 .current-name { color: #FFFFFF; }
-.cnt { width: 46px; font-size: 20px; color: #8D8D93; text-align: right; }
+.cnt { width: 50px; font-size: 19px; color: #8D8D93; text-align: right; }
 .cnt-done { color: #A3E635; }
-.expand-hit { width: 56px; height: 56px; border-radius: 19px; font-size: 24px; background-color: #2C2C2E; color: #8D8D93; }
-.rows { width: 308px; flex-direction: column; }
+.expand-hit { width: 48px; height: 48px; border-radius: 24px; background-color: #242428; border-width: 1px; border-color: #36363B; justify-content: center; align-items: center; }
+.expand-open { background-color: #1F2E0B; border-color: #4B6D16; }
+.expand-icon { width: 24px; height: 24px; }
+.rows { width: 308px; flex-direction: column; margin-top: 6px; padding-top: 6px; border-top-width: 1px; border-top-color: #2C2C2E; }
 .full-name { width: 308px; min-height: 64px; font-size: 22px; line-height: 28px; color: #FFFFFF; lines: 0; }
-.rrow { width: 308px; min-height: 64px; flex-direction: row; align-items: center; }
+.rrow { width: 308px; min-height: 60px; padding-left: 6px; padding-right: 4px; border-radius: 12px; flex-direction: row; align-items: center; }
 .rno { width: 38px; font-size: 22px; color: #8D8D93; text-align: center; }
-.rtxt { width: 238px; font-size: 23px; color: #FFFFFF; lines: 2;  line-height: 28px;}
+.rtxt { width: 238px; font-size: 23px; color: #FFFFFF; lines: 2; line-height: 28px; }
 .done { color: #8D8D93; }
 .done-no { color: #A3E635; }
 .chev { width: 22px; font-size: 24px; color: #8D8D93; }
 .foot { width: 314px; height: 122px; margin-bottom: 0px; flex-direction: column; justify-content: space-between; }
-.endbtn { width: 314px; height: 58px; font-size: 22px; border-radius: 30px; background-color: #2C2C2E; color: #FFFFFF; }
-.save { background-color: #1D290A; color: #A3E635; }
+.endbtn { width: 314px; height: 58px; font-size: 22px; border-radius: 30px; background-color: #2C2C2E; border-width: 1px; border-color: #3A3A3E; color: #FFFFFF; }
+.save { background-color: #1D290A; border-color: #3B5512; color: #A3E635; }
 .exit-row { width: 314px; height: 58px; flex-direction: row; justify-content: space-between; }
 .compact-action { width: 152px; }
-.abandon { color: #FF453A; }
-.armed { background-color: #FF453A; color: #000000; }
+.abandon { background-color: #241416; border-color: #4A2326; color: #FF453A; }
+.armed { background-color: #FF453A; border-color: #FF453A; color: #000000; }
 .end-panel { width: 100%; height: 100%; flex-direction: column; align-items: center; justify-content: center; }
 .end-spaced { margin-top: 14px; }
 .hint { width: 314px; height: 64px; font-size: 20px; color: #8D8D93; text-align: center; lines: 2; line-height: 26px; }
@@ -317,7 +321,8 @@ export default {
  .title, .hint-line { width: 220px; margin-top: 30px; }
  .body, .scroll, .exrow, .foot, .exit-row, .hint, .endbtn { width: 300px; }
  .exhead, .rows, .rrow, .full-name { width: 276px; }
- .exname { width: 166px; }
+ .exname { width: 170px; }
+ .cnt { width: 46px; }
  .rtxt { width: 204px; }
  .foot { margin-bottom: 58px; }
  .compact-action { width: 144px; }

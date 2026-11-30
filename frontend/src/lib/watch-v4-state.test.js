@@ -183,6 +183,15 @@ describe('v4 phone session reconciliation', () => {
     expect(a.deps.finish).not.toHaveBeenCalled()
   })
 
+  it('accepts V4 live edits even while the phone app is in background or locked', async () => {
+    const S = state()
+    const a = rig(S)
+    a.deps.isForeground = () => false
+    await a.dispatch(snapshot())
+    await a.dispatch(live({ eventId: 'bg-set', rev: 11, weight: 75, reps: '8' }))
+    expect(a.S.active.entries[1].sets[0]).toMatchObject({ done: true, w: 75, r: '8' })
+  })
+
   it('retries a failed phone checkpoint without replaying the finish or acknowledging it early', async () => {
     const a = rig()
     a.deps.checkpoint.mockRejectedValueOnce(new Error('storage failed'))

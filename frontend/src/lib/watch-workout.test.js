@@ -113,4 +113,25 @@ describe('Last time is resolved for the active workout', () => {
     expect(plan.workout.exercises.map(e => e.lastTime)).toEqual([null, null])
     expect(watchSnapshotOf(fresh, null).exercises.map(e => e.lastTime)).toEqual([null, null])
   })
+
+  it('forwards superset groups and custom theme accent without breaking plans', () => {
+    const active = {
+      start: 10,
+      name: 'Superset',
+      entries: [
+        { id: LT_LIFT, sg: 'A', sets: [{ w: 50, r: 10 }] },
+        { id: LT_LIFT, sg: 'A', sets: [{ w: 20, r: 12 }] },
+      ],
+    }
+    ensureWatchIdentity(active)
+    const styled = { ...S, accent: 'cobalt', active }
+    const snap = watchSnapshotOf(styled, null, 1000)
+    expect(snap.exercises.map(e => e.sg)).toEqual(['A', 'A'])
+    expect(snap.accent).toMatch(/^#[0-9a-f]{6}$/i)
+    expect(snap.accentInk).toMatch(/^#[0-9a-f]{6}$/i)
+    const dto = watchWorkoutDTOOf({ ...snap, name: snap.workout }, snap.sid, 'start')
+    expect(dto.accent).toBe(snap.accent)
+    expect(dto.accentInk).toBe(snap.accentInk)
+    expect(dto.exercises.map(e => e.sg)).toEqual(['A', 'A'])
+  })
 })

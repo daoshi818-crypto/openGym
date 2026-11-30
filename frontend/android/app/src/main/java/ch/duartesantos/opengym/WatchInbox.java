@@ -53,6 +53,14 @@ final class WatchInbox {
         LinkedHashMap<String, String> next = new LinkedHashMap<>(pending);
         next.put(id, json); commit(next);
     }
+    synchronized void putOrReplaceSlot(String slotPrefix, String id, String json) throws IOException {
+        if (json.equals(pending.get(id))) return;
+        LinkedHashMap<String, String> next = new LinkedHashMap<>();
+        for (Map.Entry<String, String> item : pending.entrySet()) {
+            if (!item.getKey().startsWith(slotPrefix) && !item.getKey().equals(id)) next.put(item.getKey(), item.getValue());
+        }
+        next.put(id, json); commit(next);
+    }
     synchronized void complete(String id) throws IOException {
         if (!pending.containsKey(id)) return;
         LinkedHashMap<String, String> next = new LinkedHashMap<>(pending);

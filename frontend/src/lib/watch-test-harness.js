@@ -5,14 +5,14 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { persistentReceiver } from '../../../watch-app/src/lib/persistent-transfer.js'
 import { commitPageAction } from '../../../watch-app/src/lib/local-action.js'
-import { rotationStep, valueStep } from '../../../watch-app/src/lib/value-step.js'
+import { rotationStep, crownDetentStep, valueStep } from '../../../watch-app/src/lib/value-step.js'
 import { captureRow, rowTarget, setDotWindow, createSetDotPicker } from '../../../watch-app/src/lib/workout-interaction.js'
 import { zoneView, muscleView } from '../../../watch-app/src/lib/official-metrics.js'
 import { numberDraft, changeNumber, applyNumberDraft, keypadPress } from '../../../watch-app/src/lib/number-draft.js'
 import { summarizeWorkoutRows } from '../../../watch-app/src/lib/workout-summary.js'
 
 // Real page imports, not stubs: keep VM tests in sync with the shipped page modules.
-export const watchInteractionDeps = { numberDraft, changeNumber, applyNumberDraft, keypadPress, zoneView, muscleView, summarizeWorkoutRows, isPhoneConnected: () => false, replayPendingEvents: () => {}, sendLiveValue: () => true, commitPageAction, rotationStep, valueStep, captureRow, rowTarget, setDotWindow, createSetDotPicker, crownTick: () => {} }
+export const watchInteractionDeps = { numberDraft, changeNumber, applyNumberDraft, keypadPress, zoneView, muscleView, summarizeWorkoutRows, isPhoneConnected: () => false, replayPendingEvents: () => {}, sendLiveValue: () => true, commitPageAction, rotationStep, crownDetentStep, valueStep, captureRow, rowTarget, setDotWindow, createSetDotPicker, crownTick: () => {}, holdTick: () => {} }
 
 export const watchSource = path => readFileSync(new URL('../../../watch-app/src/' + path, import.meta.url), 'utf8')
 export const stripImports = code => code
@@ -30,26 +30,26 @@ export function loadWatchModule(name, ctx, names) {
     ctx.recordPhoneConflict ||= async () => ({ ok: false, error: 'no_session' })
   }
   if (name === 'rpc' && !ctx.allocateEventIdentity) loadWatchModule('event-id', ctx, ['allocateEventIdentity', 'rememberEventAt'])
-  if (name === 'rpc' && !ctx.isPhoneSessionLive) loadWatchModule('session-presence', ctx, ['isPhoneSessionLive', 'applyPhonePresence', 'confirmPhoneSession'])
+  if (['rpc', 'session'].includes(name) && !ctx.isV4PhoneSessionLive) loadWatchModule('session-presence', ctx, ['isPhoneSessionLive', 'isV4PhoneSessionLive', 'applyPhonePresence', 'confirmPhoneSession'])
   if (name === 'rpc' && !ctx.journalEntry) loadWatchModule('close-journal', ctx, ['journalEntry', 'pendingCloseEvents', 'pendingSummaries', 'pendingEntry', 'prepareClose', 'releaseCandidate', 'markPhase', 'markEntry', 'markDelivered'])
   if (['rpc', 'session'].includes(name) && !ctx.compactStartEvent) {
-    if (!ctx.wireBytes) loadWatchModule('sync-wire', ctx, ['wireHash', 'wireBytes', 'acceptWireChunk', 'expandWireDelta'])
+    if (!ctx.wireBytes || !ctx.v4StateHash) loadWatchModule('sync-wire', ctx, ['wireHash', 'wireBytes', 'acceptWireChunk', 'expandWireDelta', 'v4StateHash'])
     loadWatchModule('event-wire', ctx, ['compactStartEvent', 'createEventWire', 'nextEventFrame', 'EVENT_FRAME_BYTES'])
   }
   if (name === 'rpc' && !ctx.recordDiagnostic) loadWatchModule('diagnostic-log', ctx, ['recordDiagnostic', 'flushDiagnosticLog', 'diagnosticLog', 'diagnosticLogPage'])
   if (name === 'diagnostic-log') ctx.WATCH_VERSION ||= 'test'
   if (name === 'diagnostic-log' && !ctx.appTimeout) loadWatchModule('app-timers', ctx, ['appTimeout', 'cancelAppTimeout', 'appInterval', 'cancelAppInterval'])
-  if (name === 'diagnostic-log' && !ctx.wireBytes) loadWatchModule('sync-wire', ctx, ['wireHash', 'wireBytes', 'acceptWireChunk', 'expandWireDelta'])
+  if (name === 'diagnostic-log' && !ctx.wireBytes) loadWatchModule('sync-wire', ctx, ['wireHash', 'wireBytes', 'acceptWireChunk', 'expandWireDelta', 'v4StateHash'])
   if (['rpc', 'persistence'].includes(name) && !ctx.appTimeout) loadWatchModule('app-timers', ctx, ['appTimeout', 'cancelAppTimeout', 'appInterval', 'cancelAppInterval'])
   if (name === 'rpc') ctx.persistentReceiver = persistentReceiver
-  if (name === 'rpc' && !ctx.acceptWireChunk) loadWatchModule('sync-wire', ctx, ['wireHash', 'wireBytes', 'acceptWireChunk', 'expandWireDelta'])
+  if (name === 'rpc' && (!ctx.acceptWireChunk || !ctx.v4StateHash)) loadWatchModule('sync-wire', ctx, ['wireHash', 'wireBytes', 'acceptWireChunk', 'expandWireDelta', 'v4StateHash'])
   if (['rpc', 'session'].includes(name) && !ctx.selectReadyEvent) loadWatchModule('event-dependencies', ctx, ['dependenciesFor', 'selectReadyEvent', 'dependencyDecision'])
   if (['rpc', 'session', 'close-journal'].includes(name) && !ctx.writeStoredAtomic && ctx.storage) loadWatchModule('persistence', ctx, ['writeStoredAtomic'])
   if (name === 'close-journal' && !ctx.wireBytes) loadWatchModule('sync-wire', ctx, ['wireBytes'])
   if (name === 'close-journal') names = [...new Set([...names, 'pendingCloseEvents', 'markEntry'])]
   if (name === 'rpc' && !ctx.pendingCloseEvents) ctx.pendingCloseEvents = () => [] // Legacy isolated transport fixtures.
   if (name === 'session' && !ctx.wireHash) loadWatchModule('sync-wire', ctx, ['wireHash', 'expandWireDelta'])
-  if (name === 'session') names = [...new Set([...names, 'readSessionHr', 'commitSessionAction', 'stageSessionEvent', 'commitLocalClose', 'commitWireSnapshot', 'commitSessionStart', 'recoverLocalClose', 'reconcileCommittedSnapshot', 'phoneConflict', 'recordPhoneConflict', 'completePhoneConflict'])]
+  if (name === 'session') names = [...new Set([...names, 'readSessionHr', 'commitSessionAction', 'stageSessionEvent', 'commitLocalClose', 'commitPhoneSyncV4', 'commitWireSnapshot', 'commitSessionStart', 'recoverLocalClose', 'reconcileCommittedSnapshot', 'phoneConflict', 'recordPhoneConflict', 'completePhoneConflict'])]
   const body = stripImports(watchSource('lib/' + name + '.js'))
   // Each module gets its own function scope, like a real ES module: the flattened global
   // would otherwise let one module's top-level `save`/`loadState` overwrite another's.

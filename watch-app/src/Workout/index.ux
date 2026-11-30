@@ -7,7 +7,7 @@ import { recordDiagnostic, flushDiagnosticLog } from '../lib/diagnostic-log.js'
 // BlueOS design pixels use 1.6 px per source dp/sp; no new visual system.
 import router from '@blueos.app.appmanager.router'
 import storage from '@blueos.storage.storage'
-import { rotationStep, valueStep } from '../lib/value-step.js'
+import { rotationStep, crownDetentStep, valueStep } from '../lib/value-step.js'
 import { numberDraft, changeNumber, applyNumberDraft, keypadPress } from '../lib/number-draft.js'
 import { captureRow, rowTarget, setDotWindow, createSetDotPicker } from '../lib/workout-interaction.js'
 import brightness from '@blueos.hardware.display.brightness'
@@ -19,7 +19,7 @@ import {
   effortScaleOf, effortValueOf, effortKindOf, stepEffortValue, effortMeaning,
   formatEffort,
 } from '../lib/effort-scale.js'
-import { startSessionHr, stopSessionHr, tick, restOver, crownTick } from '../lib/sensors.js'
+import { startSessionHr, stopSessionHr, tick, restOver, crownTick, holdTick } from '../lib/sensors.js'
 import { startServer, sendEvent, replayPendingEvents, sendControl, pendingCount, persistenceStatus, synchronizationStatus, transportDiagnostics } from '../lib/rpc.js'
 import { storageStatus, readStored } from '../lib/persistence.js'
 import { journalEntry } from '../lib/close-journal.js'
@@ -31,11 +31,12 @@ import { summarizeWorkoutRows } from '../lib/workout-summary.js'
 const NUMBER_STEP_MS = 70
 const NUMBER_CATCHUP_MS = 16
 const NUMBER_IDLE_MS = 350
+const IDLE_PROMPT_MS = 20 * 60 * 1000
 
 const pageDefinition = {
   // Native reactiveMap retains proxies until Page destruction. Business documents
   // must stay in staticData; only the small display projection belongs in data.
-  staticData: { sessionModel: { current: null, restFlush: null, numberDraft: null, numberFlush: null, numberTimer: null, numberGeneration: 0, numberCrown: null, keypadDraft: null, touchPoints: { start: { x: 0, y: 0 }, last: { x: 0, y: 0 } } } },
+  staticData: { sessionModel: { current: null, restFlush: null, numberDraft: null, numberFlush: null, numberTimer: null, numberGeneration: 0, numberCrown: null, keypadDraft: null, crownFilter: { active: false, dir: 0, ticks: 0, lastStepAt: null }, touchPoints: { start: { x: 0, y: 0 }, last: { x: 0, y: 0 } } } },
   stateOf(value) {
     // Detached transaction drafts (and legacy page callers) own their state.
     if (this.sessionActionDraft || !this.sessionModel) {
@@ -81,6 +82,14 @@ const pageDefinition = {
     const owner = this.sessionModel || this
     if (arguments.length) owner.keypadDraft = value
     return owner.keypadDraft
+  },
+  crownFilterOf() {
+    const owner = this.sessionModel || this
+    return owner.crownFilter ||= { active: false, dir: 0, ticks: 0, lastStepAt: null }
+  },
+  resetCrownFilter() {
+    const f = this.crownFilterOf()
+    f.active = false; f.dir = 0; f.ticks = 0; f.lastStepAt = null
   },
   updateNumbers() {
     const draft = numberDraft(this.stateOf(), this.numberDraftOf())
@@ -128,6 +137,9 @@ const pageDefinition = {
     doneTotal: '0/0', nextOfficial: '', hrNumber: '--', hrAverage: '--', hrMaximum: '--', hrMinimum: '--',
     zoneRows: [], hasAge: false, muscleRows: [], muscleMore: 0, muscleEmpty: '还没有组',
     restPercent: '100%', restWarn: false,
+    holdActive: false, holdWarn: false, holdLabel: '0:00', holdPercent: '0%', holdTimed: false,
+    accentColor: '#A3E635', accentInk: '#0C0E12',
+    idlePromptOn: false, idleMinutes: 20,
     closeMode: '', closeError: '', closeSaving: false, closeFrozen: false,
     paused: false,
     pauseLabel: '暂停训练',
@@ -174,6 +186,11 @@ const pageDefinition = {
     this.restSeq = 0
     this.remoteRestSeq = 0
     this.restStartAt = 0
+    this.restGuardUntil = 0
+    this.lastActivityAt = Date.now()
+    this.idlePromptOn = false
+    this.resetHold()
+    this.resetCrownFilter()
     this.hrLast = 0
     this.hrDirty = false
     this.hrActive = false
@@ -257,35 +274,46 @@ const pageDefinition = {
   onRotation(ev) {
     if (this.closeSaving || this.stateOf()?.closeIntent) return
     ev = ev?.detail && typeof ev.detail === 'object' ? ev.detail : ev
-    if (!ev || this.visible === false || ev.state === 3) return
+    if (!ev || this.visible === false) return
+    if (ev.state === 3) { crownDetentStep(this.crownFilterOf(), ev, Date.now()); return }
+    const filter = this.crownFilterOf()
     if (this.keypadOn) {
-      const direction = rotationStep(ev)
+      const direction = crownDetentStep(filter, ev, Date.now())
       if (direction) {
-        crownTick()
         this.keypadBuffer = valueStep(this.keypadBuffer, this.keypadField, direction, this.weightStep)
         this.keypadValue = this.keypadBuffer; this.keypadReplace = false
+        crownTick()
       }
       return
     }
     this.logInteraction('crown_input', { detail: this.selectedField || (this.isRest ? 'rest' : 'page'), type: String(this.pageIndex) })
     if (this.pageIndex === 2 && !this.effortOn && !this.closeMode && !this.diagnosticOn) {
-      const direction = rotationStep(ev); if (direction) { crownTick(); this.stepMetrics(direction) } return
+      const direction = crownDetentStep(filter, ev, Date.now())
+      if (direction) { crownTick(); this.stepMetrics(direction) }
+      return
     }
     if (this.diagnosticOn) return
-    if (ev && this.effortOn && ev.state !== 3) {
-      const d = rotationStep(ev)
+    if (ev && this.effortOn) {
+      const d = crownDetentStep(filter, ev, Date.now())
       if (d) { crownTick(); this.effortMove(d > 0 ? 1 : -1) }
       return
     }
-    if (!ev || this.visible === false || ev.state === 3 || this.menuOn || this.closeMode || this.pageIndex !== 1 || this.paused || this.lastOpen || this.finishOn) return
-    const delta = rotationStep(ev)
+    if (this.menuOn || this.closeMode || this.pageIndex !== 1 || this.paused || this.lastOpen || this.finishOn) return
+    if (this.isRest || this.restCrownDirty) {
+      const delta = crownDetentStep(filter, ev, Date.now())
+      if (!delta) return
+      crownTick()
+      this.queueRestNudge(delta > 0 ? 5 : -5)
+      return
+    }
+    if (!this.selectedField || !this.fieldTarget) return
+    const delta = crownDetentStep(filter, ev, Date.now())
     if (!delta) return
-    crownTick()
-    if (this.isRest || this.restCrownDirty) this.queueRestNudge(delta > 0 ? 5 : -5)
-    else return this.adjustSelectedField(delta)
+    return this.adjustSelectedField(delta)
   },
   onBackPress() {
     if (this.closeSaving || this.stateOf()?.closeIntent) return true
+    if (this.idlePromptOn) { this.dismissIdlePrompt(); return true }
     if (this.keypadOn) { this.closeNumberKeypad(); return true }
     if (this.diagnosticOn) { this.closeDiagnostics(); return true }
     if (this.effortOn) { this.closeEffort(); return true }
@@ -303,6 +331,7 @@ const pageDefinition = {
   openActions() { this.pageIndex = 0; this.menuOn = false },
   resetInteraction() {
     this.logInteraction('interaction_reset')
+    this.resetCrownFilter()
     this.cancelSetDotPick()
     this.touchCancel()
     this.trailingTapBlockedUntil = 0
@@ -460,6 +489,7 @@ const pageDefinition = {
   stopHrCapture() { stopSessionHr() },
 
   touchStart(e) {
+    this.markActivity()
     const t = e.touches && e.touches[0]
     if (t) { this.autoFocusIgnoreUntil = 0; this.trailingTapBlockedUntil = 0 }
     const points = this.sessionModel?.touchPoints || this.touchPoints || (this.touchPoints = { start: { x: 0, y: 0 }, last: { x: 0, y: 0 } })
@@ -512,6 +542,7 @@ const pageDefinition = {
     const axis = axisAtRelease || (Math.abs(dx) > Math.abs(dy) ? 'x' : 'y')
     if (axis === 'x') {
       this.pageIndex = (this.pageIndex + (dx < 0 ? 1 : 2)) % 3
+      if (this.pageIndex === 2 && typeof readSessionHr === 'function') this.tickMetrics(true)
       this.focusCrown()
     } else if (this.pageIndex === 2) this.stepMetrics(dy < 0 ? 1 : -1)
     // Vertical gestures belong to the visible native list; horizontal swipes navigate pages.
@@ -612,7 +643,119 @@ const pageDefinition = {
   onPrevSet() { this.stepSet(-1) },
   onNextSet() { this.stepSet(1) },
 
-  clearFieldSelection() { this.selectedField = null; this.fieldTarget = null },
+  clearFieldSelection() { this.selectedField = null; this.fieldTarget = null; this.resetCrownFilter() },
+  resetHold() {
+    this.holdUntil = 0
+    this.holdStartedAt = 0
+    this.holdTotalSec = 0
+    this.holdTarget = null
+    this.holdLastCueSec = 0
+    if (this.holdActive) this.holdActive = false
+    if (this.holdWarn) this.holdWarn = false
+    if (this.holdPercent !== '0%') this.holdPercent = '0%'
+  },
+  startHold() {
+    const s = this.stateOf()
+    if (!s || !s.workout || this.isRest || this.paused || this.closeMode) return false
+    const ex = s.workout.exercises[s.exIdx]
+    const row = s.workout.rows[s.exIdx]?.[s.setIdx]
+    if (!ex || !row || row.done || !this.isTimed(ex)) return false
+    const draft = this.numberDraftOf()
+    const rawSec = draft && draft.target?.setId === row.setId ? draft.r : row.r
+    const sec = Math.max(0, Math.round(Number(rawSec) || 0))
+    if (sec <= 0) return this.onComplete(captureRow(s))
+    this.clearFieldSelection()
+    const now = Date.now()
+    this.holdStartedAt = now
+    this.holdTotalSec = sec
+    this.holdUntil = now + sec * 1000
+    this.holdTarget = captureRow(s)
+    this.holdLastCueSec = 0
+    this.holdActive = true
+    this.holdWarn = sec <= 5
+    this.holdLabel = this.mmss(sec)
+    this.holdPercent = '100%'
+    this.setRestScreenLock(true)
+    this.syncClockTimer()
+    tick()
+    return true
+  },
+  finishHold(early = false) {
+    if (!this.holdActive) return false
+    const target = this.holdTarget
+    const heldSec = early
+      ? Math.max(1, Math.round((Date.now() - (this.holdStartedAt || Date.now())) / 1000))
+      : Math.max(1, this.holdTotalSec || 1)
+    this.resetHold()
+    const draft = this.updateNumbers()
+    if (draft && target && draft.target?.setId === target.setId) {
+      changeNumber(draft, 'r', String(heldSec))
+      this.repsNum = String(heldSec)
+    }
+    return this.onComplete(target)
+  },
+  restButtonsLocked() {
+    return !!(this.restGuardUntil && Date.now() < this.restGuardUntil)
+  },
+  rowTag(row) {
+    if (!row) return ''
+    const parts = []
+    if (row.warmup) parts.push('热身')
+    if (row.side === 'L' || row.side === 'left') parts.push('左侧')
+    else if (row.side === 'R' || row.side === 'right') parts.push('右侧')
+    return parts.join(' · ')
+  },
+  supersetPartner(s, idx) {
+    const list = s?.workout?.exercises || []
+    const sg = list[idx]?.sg
+    if (!sg) return ''
+    let left = idx, right = idx
+    while (left > 0 && list[left - 1]?.sg === sg) left--
+    while (right + 1 < list.length && list[right + 1]?.sg === sg) right++
+    if (right === left) return ''
+    const partnerIdx = idx < right ? idx + 1 : left
+    return list[partnerIdx]?.name || ''
+  },
+  markActivity() {
+    this.lastActivityAt = Date.now()
+    if (this.idlePromptOn) this.idlePromptOn = false
+  },
+  dismissIdlePrompt() {
+    this.markActivity()
+    this.focusCrown()
+  },
+  finishFromIdlePrompt() {
+    this.markActivity()
+    this.pageIndex = 0
+    this.focusCrown()
+  },
+  onUndoLastSet() {
+    if (this.restButtonsLocked() || this.interactionBlocked()) return
+    this.markActivity()
+    return commitPageAction(this, function() {
+      const s = this.stateOf()
+      const completed = this.lastCompletedFromState(s)
+      if (!completed) return
+      const row = s.workout.rows[completed.exIdx]?.[completed.setIdx]
+      if (!row || !row.done) return
+      s.exIdx = completed.exIdx
+      s.setIdx = completed.setIdx
+      toggleSet(s, false)
+      this.cancelRestNudge()
+      this.restStartAt = 0
+      this.restGuardUntil = 0
+      this.allFinished = false
+      this.setRestScreenLock(false)
+      s.restVersion = Math.max(Date.now(), (s.restVersion || 0) + 1)
+      s.restTargetSec = 0
+      s.restLeftSec = 0
+      this.emitEvent({ t: 'unset', sid: s.sid, ex: completed.exIdx, set: completed.setIdx + 1, at: Date.now() })
+      this.emitEvent({ t: 'rest', sid: s.sid, ...restOf(s) })
+      this.emitEvent({ t: 'focus', sid: s.sid, ex: completed.exIdx, set: completed.setIdx + 1, at: Date.now(), source: 'watch' })
+      save(s)
+      this.refresh()
+    }, { commitSessionAction, loadState, replayPendingEvents, pageDefinition })
+  },
   numberDraftDirty() {
     const draft = this.numberDraftOf()
     return !!(draft && (draft.dirtyW || draft.dirtyR))
@@ -737,6 +880,7 @@ const pageDefinition = {
       this.openNumberKeypad(field); return
     }
     this.finishNumberCrown()
+    this.resetCrownFilter()
     this.weightStep = storage.getSync({ key: 'weight_step' })
     this.updateNumbers()
     this.selectedField = field; this.fieldTarget = target; this.inputNotice = ''
@@ -768,18 +912,12 @@ const pageDefinition = {
     }
     if (!changeNumber(draft, field, value)) return
     this.numberGenerationOf(this.numberGenerationOf() + 1)
-    // Keep one target and advance the display one increment at a time.
-    if (!crown) {
-      crown = { draft, field, shown: previous, target: value, timer: null }
-      this.numberCrownOf(crown)
-    }
-    crown.target = value
-    if (crown.timer == null) {
-      crown.shown = value
-      if (field === 'w') this.weightNum = value
-      else this.repsNum = value
-      this.paceNumberCrown(crown)
-    }
+    // Apply 1:1 with the detent filter so the number stops the instant the finger stops
+    // and every visible increment pairs with one crisp linear haptic pulse.
+    this.cancelNumberCrown()
+    if (field === 'w') this.weightNum = value
+    else this.repsNum = value
+    crownTick()
     this.scheduleNumberDraftFlush()
   },
   openNumberKeypad(field) {
@@ -945,6 +1083,7 @@ const pageDefinition = {
   },
 
   onComplete(expectedTarget) {
+    this.markActivity()
     this.logInteraction('complete_tap')
     if (this.keypadOn || this.numberEditLocked) return
     const pending = this.numberFlushOf()
@@ -989,6 +1128,8 @@ const pageDefinition = {
       setId: row.setId, completedAt: row.at, exIdx, setIdx,
       name: s.workout.exercises[exIdx]?.name || '', setNo: setIdx + 1 }
     this.restStartAt = Date.now()
+    this.restGuardUntil = s.restUntil ? this.restStartAt + 1000 : 0
+    this.resetHold()
     this.setRestScreenLock(!!s.restUntil)
     const phoneLedV4 = s.protocolVersion === 4 && s.sessionOrigin === 'phone' && s.phoneSession?.sid === s.sid
     // Legacy sessions carry the saved row values with the completion event.
@@ -1001,7 +1142,10 @@ const pageDefinition = {
       s.exIdx = next.exIdx; s.setIdx = next.setIdx; save(s)
       this.emitEvent({ t: 'focus', sid: s.sid, ex: next.exIdx, set: next.setIdx + 1, at: Date.now(), source: 'watch' })
     }
-    else this.allFinished = true
+    else {
+      this.allFinished = true
+      this.pageIndex = 0
+    }
     this.refresh()
     }, { commitSessionAction, loadState, replayPendingEvents, pageDefinition })
     return Promise.resolve(completion).then(ok => {
@@ -1023,6 +1167,9 @@ const pageDefinition = {
     toggleSet(s, false)
     this.cancelRestNudge()
     this.restStartAt = 0
+    this.restGuardUntil = 0
+    this.resetHold()
+    this.resetCrownFilter()
     this.allFinished = false
     this.emitEvent({ t: 'unset', sid: s.sid, ex: exIdx, set: setIdx + 1, at: Date.now() })
     this.refresh()
@@ -1048,12 +1195,15 @@ const pageDefinition = {
       return waiting
     }
     if (this.closeMode || this.paused || this.interactionBlocked() || Date.now() < (this.completionIgnoreUntil || 0)) return
+    if (this.holdActive) return this.finishHold(true)
     const target = captureRow(this.stateOf())
     if (this.rowDone) return this.onUndo(target)
+    if (this.holdTimed) return this.startHold()
     else return this.onComplete(target)
   },
 
   onRemoteSet(msg) {
+    this.markActivity()
     const s = this.stateOf()
     if (!msg || msg.sid !== s.sid) return
     const row = s.workout.rows[msg.ex] && s.workout.rows[msg.ex][msg.set - 1]
@@ -1074,6 +1224,7 @@ const pageDefinition = {
   },
 
   onRemoteUnset(msg) {
+    this.markActivity()
     const s = this.stateOf()
     if (!msg || msg.sid !== s.sid) return
     const row = s.workout.rows[msg.ex] && s.workout.rows[msg.ex][msg.set - 1]
@@ -1088,6 +1239,7 @@ const pageDefinition = {
   },
 
   onRemoteValue(msg, field) {
+    this.markActivity()
     const s = this.stateOf()
     if (!msg || msg.sid !== s.sid) return
     const value = field === 'w' ? msg.weight : msg.reps
@@ -1171,6 +1323,8 @@ const pageDefinition = {
       this.adoptSession(this.withRestPreview(latest))
     }
     this.profile = this.stateOf().profile || this.profile
+    this.restGuardUntil = 0
+    this.markActivity()
     if (this.stateOf().pausedAt) this.stopHrCapture()
     else this.startHrCapture()
     this.allFinished = (this.stateOf().workout.rows || []).every(rows => rows.every(r => r.done))
@@ -1199,6 +1353,7 @@ const pageDefinition = {
   },
 
   onSkipRest() {
+    if (this.restButtonsLocked()) return
     return commitPageAction(this, function() {
     if (Date.now() < (this.autoFocusIgnoreUntil || 0)) return
     this.cancelRestNudge()
@@ -1206,6 +1361,9 @@ const pageDefinition = {
     if (s.restUntil && this.restStartAt) addRestTime(s, (Date.now() - this.restStartAt) / 1000)
     s.restUntil = 0
     this.restStartAt = 0
+    this.restGuardUntil = 0
+    this.resetHold()
+    this.resetCrownFilter()
     this.setRestScreenLock(false)
     this.restSeq += 1
     s.restVersion = Math.max(Date.now(), (s.restVersion || 0) + 1); s.restTargetSec = 0; s.restLeftSec = 0
@@ -1293,6 +1451,9 @@ const pageDefinition = {
       if (this.restStartAt) addRestTime(s, (Date.now() - this.restStartAt) / 1000)
       s.restUntil = 0
       this.restStartAt = 0
+    this.restGuardUntil = 0
+    this.resetHold()
+    this.resetCrownFilter()
       this.setRestScreenLock(false)
       this.isRest = false
       this.syncClockTimer()
@@ -1302,8 +1463,8 @@ const pageDefinition = {
     this.restLabel = this.mmss(Math.max(0, Math.ceil((s.restUntil - now) / 1000)))
   },
 
-  onRestMinus() { this.nudgeRest(-15) },
-  onRestPlus() { this.nudgeRest(15) },
+  onRestMinus() { if (this.restButtonsLocked()) return; this.nudgeRest(-15) },
+  onRestPlus() { if (this.restButtonsLocked()) return; this.nudgeRest(15) },
 
   reconcileRestClock() {
     const s = this.stateOf()
@@ -1312,6 +1473,9 @@ const pageDefinition = {
     this.cancelRestNudge()
     s.restUntil = 0
     this.restStartAt = 0
+    this.restGuardUntil = 0
+    this.resetHold()
+    this.resetCrownFilter()
     this.setRestScreenLock(false)
     save(s)
     restOver()
@@ -1612,9 +1776,15 @@ const pageDefinition = {
     const cursorKey = s.sid + ':' + (ex && ex.entryInstanceId || s.exIdx) + ':' + (row && row.setId || s.setIdx)
     this.refreshSetDots(cursorKey === this.dotCursorKey ? this.dotPage : undefined); this.dotCursorKey = cursorKey
     this.exName = ex ? ex.name : ''
+    const accent = typeof s.accent === 'string' && /^#[0-9a-f]{6}$/i.test(s.accent) ? s.accent : '#A3E635'
+    const accentInk = typeof s.accentInk === 'string' && /^#[0-9a-f]{6}$/i.test(s.accentInk) ? s.accentInk : '#0C0E12'
+    if (this.accentColor !== accent) this.accentColor = accent
+    if (this.accentInk !== accentInk) this.accentInk = accentInk
     const exerciseRows = s.workout.rows[s.exIdx] || []
     this.remainingLabel = '余 ' + exerciseRows.filter(r => !r.done).length + ' 组'
-    this.groupLabel = ex ? '第 ' + (s.setIdx + 1) + ' 组，共 ' + exerciseRows.length + ' 组' : ''
+    const tag = this.rowTag(row)
+    const partner = this.supersetPartner(s, s.exIdx)
+    this.groupLabel = ex ? (tag ? tag + ' · ' : '') + '第 ' + (s.setIdx + 1) + ' 组，共 ' + exerciseRows.length + ' 组' + (partner ? ' · 超级组: ' + partner : '') : ''
     this.weightVal = row && row.w !== '' && row.w != null ? row.w + ' ' + (s.weightUnit || 'kg') : '—'
     this.repsVal = row && row.r !== '' && row.r != null ? row.r + (this.isTimed(ex) ? ' 秒' : ' 次') : '—'
     // 数值与单位分开渲染：数字大、单位弱一级。
@@ -1622,6 +1792,8 @@ const pageDefinition = {
     this.weightSuffix = s.weightUnit || 'kg'
     this.repsNum = row && row.r !== '' && row.r != null ? String(row.r) : '—'
     this.repsSuffix = this.isTimed(ex) ? '秒' : '次'
+    this.holdTimed = !!(this.isTimed(ex) && row && !row.done && Number(row.r) > 0)
+    if (this.holdActive && (!this.holdTarget || this.holdTarget.setId !== row?.setId || row?.done || s.pausedAt || s.restUntil)) this.resetHold()
     this.updateNumbers()
     this.isRest = !!s.restUntil
     this.paused = !!s.pausedAt
@@ -1648,20 +1820,29 @@ const pageDefinition = {
       const w = nr && nr.w !== '' && nr.w != null ? nr.w + (s.weightUnit || 'kg') : ''
       const timed = ne && String(ne.reps || '').indexOf('秒') >= 0
       const r = nr && nr.r !== '' && nr.r != null ? nr.r + (timed ? '秒' : '次') : ''
+      const nextTag = this.rowTag(nr)
       this.nextTargetLabel = '下一组 · ' + ne.name
       this.nextExerciseName = ne.name
-      this.nextSetLabel = '第 ' + (next.setIdx + 1) + ' / ' + (s.workout.rows[next.exIdx] || []).length + ' 组'
+      this.nextSetLabel = (nextTag ? nextTag + ' · ' : '') + '第 ' + (next.setIdx + 1) + ' / ' + (s.workout.rows[next.exIdx] || []).length + ' 组'
       this.nextValuesLabel = w && r ? w + ' × ' + r : (w || r || '待填写')
       this.nextLabel = next.exIdx !== (completed ? completed.exIdx : s.exIdx) ? '下一动作 · ' + ne.name : '下一组'
       this.nextDetails = '第 ' + (next.setIdx + 1) + ' / ' + (s.workout.rows[next.exIdx] || []).length + ' 组 · ' + (w && r ? w + ' × ' + r : (w || r || '待填写'))
     } else { this.nextLabel = '本次训练已完成'; this.nextExerciseName = '所有组已完成'; this.nextDetails = this.restProgLabel; this.nextTargetLabel = this.nextLabel; this.nextSetLabel = ''; this.nextValuesLabel = this.nextDetails }
+
+    const completedEx = completed ? s.workout.exercises[completed.exIdx] : null
+    const completedRow = completed ? (s.workout.rows[completed.exIdx] || [])[completed.setIdx] : null
+    const lastDone = completed && completedRow ? {
+      sid: s.sid, entryInstanceId: completedEx?.entryInstanceId, setId: completedRow.setId,
+      completedAt: completed.at || 0, exIdx: completed.exIdx, setIdx: completed.setIdx,
+      name: completedEx?.name || '', setNo: completed.setIdx + 1,
+    } : null
 
     // 展示目标跟随当前页面，编辑目标只在打开时固定，绝不把上一组评分带入下一组。
     this.effortScale = s.effortScale === 'rpe' || s.effortScale === 'rir' ? s.effortScale : 'none'
     if (!this.effortOn) this.effortScaleLabel = effortScaleOf(this.effortScale)?.label || ''
     if (!this.effortOn) {
       if (this.isRest || this.closeMode === 'complete') {
-        this.effortTarget = this.lastCompletedFromState(s)
+        this.effortTarget = lastDone
       } else {
         this.effortTarget = row && ex ? { sid: s.sid, entryInstanceId: ex.entryInstanceId,
           setId: row.setId, exIdx: s.exIdx, setIdx: s.setIdx,
@@ -1701,8 +1882,7 @@ const pageDefinition = {
       : '全部 ' + totalSets + ' 组已完成'
     // 末组评分入口：目标是最近一次实际完成的组；没有完成组或量表关闭则隐藏。
     // 量表关闭时 effortScaleOf('none') 返回 null，所以标签只在有量表时才取。
-    const lastDone = this.lastCompletedFromState(s)
-    const lastDoneRow = lastDone ? (s.workout.rows[lastDone.exIdx] || [])[lastDone.setIdx] : null
+    const lastDoneRow = completedRow
     const lastDoneKind = lastDoneRow ? effortKindOf(lastDoneRow) : null
     const lastDoneValue = lastDoneRow && lastDoneKind ? effortValueOf(lastDoneRow, lastDoneKind) : null
     const scaleLabel = this.effortScale === 'none' ? '' : (effortScaleOf(this.effortScale)?.label || '')
@@ -1739,7 +1919,8 @@ const pageDefinition = {
     this.displayRows('overviewRows', s.workout.exercises.map((ex, i) => {
       const rows = s.workout.rows[i] || [], n = rows.filter(r => r.done).length
       done += n; total += rows.length
-      return { key: ex.entryInstanceId || String(i), index: i, name: ex.name, count: n + '/' + rows.length,
+      const partner = this.supersetPartner(s, i)
+      return { key: ex.entryInstanceId || String(i), index: i, name: ex.name, count: n + '/' + rows.length + (partner ? ' · 超级组' : ''),
         current: i === s.exIdx, finished: rows.length > 0 && n === rows.length }
     }))
     this.doneTotal = done + '/' + total
@@ -1817,7 +1998,7 @@ const pageDefinition = {
     if (this.visible === false) return
     // The UI displays whole seconds; 500ms keeps expiry responsive without rendering the
     // complete watch page four times a second during every rest interval.
-    const period = this.stateOf() && this.stateOf().restUntil ? 500 : 1000
+    const period = (this.stateOf() && this.stateOf().restUntil) || this.holdActive ? 500 : 1000
     if (this.timer && this.clockPeriod === period) return
     if (this.timer) clearInterval(this.timer)
     this.clockPeriod = period
@@ -1843,6 +2024,28 @@ const pageDefinition = {
     const elapsedLabel = mins + ':' + String(secs).padStart(2, '0')
     if (this.elapsedLabel !== elapsedLabel) this.elapsedLabel = elapsedLabel
 
+    if (this.holdActive && this.holdUntil) {
+      const holdLeft = Math.ceil((this.holdUntil - Date.now()) / 1000)
+      if (holdLeft <= 0) {
+        restOver()
+        this.finishHold(false)
+        return
+      }
+      const holdLabel = this.mmss(holdLeft)
+      if (this.holdLabel !== holdLabel) this.holdLabel = holdLabel
+      const holdWarn = holdLeft <= 5
+      if (this.holdWarn !== holdWarn) this.holdWarn = holdWarn
+      const holdPercent = String(Math.round(Math.max(0, Math.min(100, (this.holdUntil - Date.now()) * 100 / Math.max(1, (this.holdTotalSec || 1) * 1000))))) + '%'
+      if (this.holdPercent !== holdPercent) this.holdPercent = holdPercent
+      if (holdLeft <= 3 && holdLeft !== this.holdLastCueSec) {
+        this.holdLastCueSec = holdLeft
+        holdTick()
+      }
+    } else if (!this.idlePromptOn && !s.restUntil && !s.pausedAt && !this.closeMode && !this.effortOn && !this.keypadOn && !this.lastOpen && !this.diagnosticOn && !this.allFinished && this.lastActivityAt && Date.now() - this.lastActivityAt >= IDLE_PROMPT_MS) {
+      this.idleMinutes = Math.max(20, Math.floor((Date.now() - this.lastActivityAt) / 60000))
+      this.idlePromptOn = true
+    }
+
     const left = s.restUntil ? Math.ceil((s.restUntil - Date.now()) / 1000) : 0
     if (s.restUntil && left <= 0) {
       this.reconcileRestClock()
@@ -1851,10 +2054,15 @@ const pageDefinition = {
     }
     const restLabel = this.mmss(left)
     if (this.restLabel !== restLabel) this.restLabel = restLabel
-    this.restWarn = left > 0 && left <= 5
-    const total = Math.max(1, (s.restUntil - (this.restStartAt || s.restUntil - 90000)))
-    const percent = String(Math.max(0, Math.min(100, (s.restUntil - Date.now()) * 100 / total))) + '%'
-    if (percent !== this.restPercent) this.restPercent = percent
+    const restWarn = left > 0 && left <= 5
+    if (this.restWarn !== restWarn) this.restWarn = restWarn
+    if (s.restUntil) {
+      const total = Math.max(1, (s.restUntil - (this.restStartAt || s.restUntil - 90000)))
+      const percent = String(Math.round(Math.max(0, Math.min(100, (s.restUntil - Date.now()) * 100 / total)))) + '%'
+      if (percent !== this.restPercent) this.restPercent = percent
+    } else if (this.restPercent !== '0%') {
+      this.restPercent = '0%'
+    }
     this.tickMetrics(force === true)
     this.tickSyncStatus(force === true)
   },
@@ -1870,12 +2078,24 @@ const pageDefinition = {
       const hrLabel = s.hr?.last && at - (s.hr.sampleAt || 0) < 15000 && !s.pausedAt ? '心率 ' + s.hr.last : '心率 --'
       if (this.hrLabel !== hrLabel) this.hrLabel = hrLabel
       this.updateMetricPages(!!s.hr?.count)
-      this.hrNumber = hrLabel.replace('心率 ', '')
-      this.hrAverage = s.hr?.count ? String(Math.round(s.hr.sum / s.hr.count)) : '--'
-      this.hrMaximum = s.hr?.max ? String(s.hr.max) : '--'
-      this.hrMinimum = s.hr?.min ? String(s.hr.min) : '--'
-      const zones = zoneView(s.hr, s.profile?.birthYear)
-      this.hasAge = zones.max != null; this.displayRows('zoneRows', zones.rows)
+      const hrNumber = hrLabel.replace('心率 ', '')
+      const hrAverage = s.hr?.count ? String(Math.round(s.hr.sum / s.hr.count)) : '--'
+      const hrMaximum = s.hr?.max ? String(s.hr.max) : '--'
+      const hrMinimum = s.hr?.min ? String(s.hr.min) : '--'
+      if (this.hrNumber !== hrNumber) this.hrNumber = hrNumber
+      if (this.hrAverage !== hrAverage) this.hrAverage = hrAverage
+      if (this.hrMaximum !== hrMaximum) this.hrMaximum = hrMaximum
+      if (this.hrMinimum !== hrMinimum) this.hrMinimum = hrMinimum
+      const hrCount = s.hr?.count || 0
+      const birthYear = s.profile?.birthYear || 0
+      if (force || this.pageIndex === 2 || hrCount !== this.zoneHrCount || birthYear !== this.zoneBirthYear) {
+        this.zoneHrCount = hrCount
+        this.zoneBirthYear = birthYear
+        const zones = zoneView(s.hr, s.profile?.birthYear)
+        const hasAge = zones.max != null
+        if (this.hasAge !== hasAge) this.hasAge = hasAge
+        this.displayRows('zoneRows', zones.rows)
+      }
     }
     if (force || this.caloriesUpdatedAt == null || at - this.caloriesUpdatedAt >= 5000) {
       this.caloriesUpdatedAt = at
@@ -2068,25 +2288,26 @@ export default pageDefinition
 </script>
 <template>
 <div class="page" id="training" touch-focusable="true" vibration-effectEnabled="false" rotation-sensitivity="1" onrotation="onRotation" ontouchstart="touchStart" ontouchmove="touchMove" ontouchend="touchEnd" ontouchcancel="touchCancel">
-  <div class="topbar" if="{{ !effortOn && !lastOpen && !diagnosticOn && !keypadOn }}"><text class="top-lead" if="{{ !syncWarning }}">{{ hrLabel }}</text><text class="sync-pill" if="{{ syncWarning }}">{{ syncLabel }}</text><text class="clock">{{ clockLabel }}</text></div>
-  <div class="pager" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn }}">
+  <div class="topbar" if="{{ !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn }}"><text class="top-lead" if="{{ !syncWarning }}">{{ hrLabel }}</text><text class="sync-pill" if="{{ syncWarning }}">{{ syncLabel }}</text><text class="clock">{{ clockLabel }}</text></div>
+  <div class="pager" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn }}">
     <div class="screen overview-screen" show="{{ pageIndex === 0 }}">
       <list class="overview-scroll"><list-item type="overview-title" class="overview-head"><text class="overview-name">{{ finishName }}</text><text class="quiet">{{ doneTotal }} 组</text></list-item>
         <list-item type="exercise" class="overview-row {{ item.current ? 'overview-current' : '' }}" for="{{ item in overviewRows }}" tid="key" onclick="jumpOverview(item)"><div class="exercise-mark"><image class="mark-icon" src="/common/icons/wear-play-accent.svg" if="{{ item.current }}" /><image class="mark-icon" src="/common/icons/wear-check.svg" if="{{ !item.current && item.finished }}" /></div><div class="overview-copy"><text class="overview-ex {{ item.finished ? 'muted' : '' }}">{{ item.name }}</text><text class="overview-count">{{ item.count }}</text></div></list-item>
-        <list-item type="overview-actions" class="overview-actions"><text class="quiet sync-line" if="{{ closeError || syncLabel }}">{{ closeError || syncLabel }}</text><input class="finish-button" type="button" value="结束训练" onclick="askEnd" /><input class="row-button danger" type="button" value="放弃训练" onclick="askAbandon" /></list-item>
+        <list-item type="overview-actions" class="overview-actions"><text class="quiet sync-line" if="{{ closeError || syncLabel }}">{{ closeError || syncLabel }}</text><input class="finish-button" style="border-color: {{ accentColor }}; color: {{ accentColor }};" type="button" value="结束训练" onclick="askEnd" /><input class="row-button danger" type="button" value="放弃训练" onclick="askAbandon" /></list-item>
       </list>
     </div>
     <div class="screen live-screen" show="{{ pageIndex === 1 }}">
       <div class="training-content" if="{{ !isRest }}">
         <div class="set-lines"><text class="ex-name" onclick="openExercises">{{ exName }}</text><text class="place">{{ inputNotice || (groupLabel + (rowDone ? ' · 完成' : '')) }}</text>
-        <div class="inputs"><div class="field {{ selectedField === 'w' ? 'field-selected' : '' }}" onclick="editWeight"><text class="field-label">重量</text><div class="field-number"><text class="fval {{ weightNum.length > 4 ? 'long-value' : '' }}">{{ weightNum }}</text><text class="funit">{{ weightSuffix }}</text></div></div><div class="field {{ selectedField === 'r' ? 'field-selected' : '' }}" onclick="editReps"><text class="field-label">{{ repsSuffix === '秒' ? '保持' : '次数' }}</text><div class="field-number"><text class="fval {{ repsNum.length > 4 ? 'long-value' : '' }}">{{ repsNum }}</text><text class="funit" if="{{ repsSuffix === '秒' }}">s</text></div></div></div>
+        <div class="inputs" if="{{ !holdActive }}"><div class="field {{ selectedField === 'w' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'w' ? accentColor : '#2E4210' }};" onclick="editWeight"><text class="field-label" style="color: {{ accentColor }};">重量</text><div class="field-number"><text class="fval {{ weightNum.length > 4 ? 'long-value' : '' }}" style="color: {{ accentColor }};">{{ weightNum }}</text><text class="funit">{{ weightSuffix }}</text></div></div><div class="field {{ selectedField === 'r' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'r' ? accentColor : '#2E4210' }};" onclick="editReps"><text class="field-label" style="color: {{ accentColor }};">{{ repsSuffix === '秒' ? '保持' : '次数' }}</text><div class="field-number"><text class="fval {{ repsNum.length > 4 ? 'long-value' : '' }}" style="color: {{ accentColor }};">{{ repsNum }}</text><text class="funit" if="{{ repsSuffix === '秒' }}">s</text></div></div></div>
+        <div class="hold-box" if="{{ holdActive }}"><text class="hold-time {{ holdWarn ? 'rest-warning' : '' }}" style="color: {{ holdWarn ? '#FF9F0A' : accentColor }};">{{ holdLabel }}</text><div class="hold-track"><div class="hold-fill" style="width: {{ holdPercent }}; background-color: {{ holdWarn ? '#FF9F0A' : accentColor }};"></div></div></div>
         <text class="last-text" if="{{ lastOn }}">{{ lastLine }}</text><text class="quiet done-effort" if="{{ effortEntryOn && rowDone }}" onclick="openEffort">{{ effortEntryText }}</text></div>
-        <div class="navrow"><div class="arrow-button" onclick="onPrevSet"><image class="arrow-icon" src="/common/icons/wear-left.svg" /></div><div class="primary-button" onclick="onCurrentSetAction"><image class="button-icon" src="{{ rowDone ? '/common/icons/wear-undo-ink.svg' : '/common/icons/wear-check-ink.svg' }}" /><text class="primary-word">{{ paused ? '继续训练' : rowDone ? '撤回' : '完成' }}</text></div><div class="arrow-button" onclick="onNextSet"><image class="arrow-icon" src="/common/icons/wear-right.svg" /></div></div>
+        <div class="navrow"><div class="arrow-button" onclick="onPrevSet"><image class="arrow-icon" src="/common/icons/wear-left.svg" /></div><div class="primary-button" style="background-color: {{ accentColor }};" onclick="onCurrentSetAction"><image class="button-icon" src="{{ rowDone ? '/common/icons/wear-undo-ink.svg' : '/common/icons/wear-check-ink.svg' }}" /><text class="primary-word" style="color: {{ accentInk }};">{{ paused ? '继续训练' : holdActive ? '提前完成' : rowDone ? '撤回' : holdTimed ? '开始计时' : '完成' }}</text></div><div class="arrow-button" onclick="onNextSet"><image class="arrow-icon" src="/common/icons/wear-right.svg" /></div></div>
       </div>
-      <div class="rest-content" if="{{ isRest }}"><div class="countdown-row"><div class="arrow-button" onclick="openRestExercise"><image class="arrow-icon" src="/common/icons/wear-left.svg" /></div><text class="rest {{ restWarn ? 'rest-warning' : '' }}">{{ restLabel }}</text><div class="arrow-spacer"></div></div><div class="time-track"><div class="time-fill" style="width: {{ restPercent }};"></div></div>
+      <div class="rest-content" if="{{ isRest }}"><div class="countdown-row"><text class="rest {{ restWarn ? 'rest-warning' : '' }}" style="color: {{ restWarn ? '#FF9F0A' : accentColor }};">{{ restLabel }}</text></div><div class="time-track"><div class="time-fill" style="width: {{ restPercent }}; background-color: {{ restWarn ? '#FF9F0A' : accentColor }};"></div></div>
         <div class="rrow"><input class="edge-button" type="button" value="−15" onclick="onRestMinus" /><div class="skip-button" onclick="onSkipRest"><image class="button-icon" src="/common/icons/wear-next.svg" /><text class="button-word">跳过</text></div><input class="edge-button" type="button" value="+15" onclick="onRestPlus" /></div>
-        <div class="effort-slot" if="{{ effortEntryOn }}"><text class="quiet effort-question" if="{{ effortNumber === '—' }}">{{ effortScaleLabel }} · 这组有多吃力？</text><div class="chip-row" if="{{ effortNumber === '—' }}"><input class="effort-chip {{ item.cls }}" type="button" for="{{ item in effortChips }}" tid="key" value="{{ item.label }}" onclick="rateChip(item)" /></div><input class="rated-pill" type="button" if="{{ effortNumber !== '—' }}" value="{{ effortEntryText }}" onclick="openEffort" /></div>
-        <div class="up-next" onclick="openNextExercise"><div class="up-next-head"><text class="next-label">下一个</text><text class="quiet next-elapsed">{{ elapsedLabel }}</text></div><text class="next-name">{{ nextExerciseName }}</text><div class="next-meta"><text class="next-set">{{ nextSetLabel }}</text><text class="next-values {{ nextValuesLabel.length > 17 ? 'next-values-long' : '' }}">{{ nextValuesLabel }}</text></div></div>
+        <div class="up-next" onclick="openNextExercise"><div class="up-next-head"><text class="next-name">{{ nextExerciseName }}</text><text class="next-label" style="color: {{ accentColor }};">下一组</text></div><div class="next-meta"><text class="next-set">{{ nextSetLabel }}</text><text class="next-values {{ nextValuesLabel.length > 17 ? 'next-values-long' : '' }}">{{ nextValuesLabel }}</text></div></div>
+        <div class="effort-slot"><div class="rest-util-pill {{ effortEntryOn ? 'rest-util-half' : 'rest-util-full' }}" onclick="onUndoLastSet"><image class="util-icon" src="/common/icons/wear-undo-amber.svg" /><text class="util-undo-text">撤回上组</text></div><div class="rest-util-pill rest-util-half {{ effortNumber !== '—' ? 'rest-util-rated' : '' }}" if="{{ effortEntryOn }}" onclick="openEffort"><text class="util-effort-text" style="color: {{ effortNumber !== '—' ? accentColor : '#D1D1D6' }};">{{ effortNumber !== '—' ? effortEntryText : '登记强度 ›' }}</text></div></div>
       </div>
     </div>
     <div class="screen metrics-screen" show="{{ pageIndex === 2 }}"><div class="metrics-main" if="{{ metricKind === 'numbers' }}"><text class="metric-time {{ elapsedLabel.length > 5 ? 'metric-time-long' : '' }}">{{ elapsedLabel }}</text><div class="metric-line"><text class="metric-number red">{{ hrNumber }}</text><image class="metric-heart" src="/common/icons/wear-heart-red.svg" /></div><div class="metric-line"><text class="metric-number {{ kcalLabel.length > 5 ? 'metric-number-long' : '' }}">{{ kcalLabel }}</text><text class="metric-unit">KCAL</text></div><div class="metric-line" if="{{ volumeLabel !== '0' }}"><text class="metric-number {{ volumeLabel.length > 7 ? 'metric-number-long' : '' }}">{{ volumeLabel }}</text><text class="metric-unit">{{ weightUnit }}</text></div><div class="metric-line"><text class="metric-number {{ doneTotal.length > 8 ? 'metric-number-long' : '' }}">{{ doneTotal }}</text><text class="metric-unit">组数</text></div></div>
@@ -2097,7 +2318,8 @@ export default pageDefinition
       <div class="vertical-dots"><div class="pager-dot {{ metricKind === item.key ? 'pager-current' : '' }}" for="{{ item in metricPages }}" tid="key"></div></div>
     </div>
   </div>
-  <div class="page-dots" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn }}"><div class="pager-dot {{ pageIndex === 0 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 1 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 2 ? 'pager-current' : '' }}"></div></div>
+  <div class="page-dots" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn }}"><div class="pager-dot {{ pageIndex === 0 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 1 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 2 ? 'pager-current' : '' }}"></div></div>
+  <div class="overlay" if="{{ idlePromptOn && !closeMode && !effortOn && !keypadOn }}"><div class="idle-card"><text class="confirm-title">还在练吗？</text><text class="quiet confirm-note">已连续 {{ idleMinutes }} 分钟无记录</text><input class="primary-input" style="background-color: {{ accentColor }}; color: {{ accentInk }};" type="button" value="继续训练" onclick="dismissIdlePrompt" /><input class="row-button" type="button" value="去结束训练" onclick="finishFromIdlePrompt" /></div></div>
   <div class="overlay" if="{{ closeMode && !effortOn }}">
     <list class="modal-scroll">
       <list-item type="confirm" class="modal-content">
@@ -2124,7 +2346,7 @@ export default pageDefinition
 .topbar { position: absolute; top: 8px; left: 64px; width: 262px; height: 28px; flex-direction: row; justify-content: space-between; align-items: center; }
 .top-lead { font-size: 19px; color: #FF453A; width: 180px; lines: 1; }
 .clock { color: #FFFFFF; font-size: 19px; width: 70px; text-align: right; }
-.sync-pill { max-width: 180px; height: 26px; border-radius: 13px; background-color: #2E1D02; color: #FF9F0A; font-size: 19px; lines: 1; }
+.sync-pill { max-width: 180px; height: 26px; padding-left: 10px; padding-right: 10px; border-radius: 13px; background-color: #2E1D02; border-width: 1px; border-color: #5C3A06; color: #FF9F0A; font-size: 18px; lines: 1; }
 /* Native flex minima differ from browsers: reserve an explicit content viewport. */
 .pager { position: absolute; left: 0px; top: 44px; width: 390px; height: 356px; }
 .screen { width: 390px; height: 356px; flex-direction: column; align-items: center; }
@@ -2135,30 +2357,28 @@ export default pageDefinition
 .overview-head { width: 336px; flex-direction: column; align-items: center; margin-bottom: 5px; }
 .overview-name { width: 328px; font-size: 22px; line-height: 28px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 2; }
 .quiet { color: #8D8D93; font-size: 19px; line-height: 26px; text-align: center; lines: 2; }
-.overview-row { width: 336px; min-height: 68px; padding: 9px 11px; background-color: #1C1C1E; border-radius: 19px; margin-bottom: 5px; flex-direction: row; align-items: center; border-width: 2px; border-color: #1C1C1E; }
-.overview-current { background-color: #2C2C2E; border-color: #A3E635; }
-.exercise-mark { width: 48px; height: 48px; border-radius: 11px; background-color: #2C2C2E; align-items: center; justify-content: center; margin-right: 13px; }
+.overview-row { width: 336px; min-height: 68px; padding: 9px 11px; background-color: #1C1C1E; border-radius: 19px; margin-bottom: 6px; flex-direction: row; align-items: center; border-width: 2px; border-color: #2A2A2D; }
+.overview-current { background-color: #23281A; border-color: #A3E635; }
+.exercise-mark { width: 48px; height: 48px; border-radius: 12px; background-color: #262629; border-width: 1px; border-color: #36363A; align-items: center; justify-content: center; margin-right: 13px; }
 .mark-icon { width: 19px; height: 19px; }
 .overview-copy { flex: 1; min-width: 0px; flex-direction: column; }
-.overview-ex { font-size: 21px; font-weight: bold; color: #FFFFFF; lines: 2;  text-overflow: ellipsis; }
+.overview-ex { font-size: 21px; font-weight: bold; color: #FFFFFF; lines: 2; text-overflow: ellipsis; }
 .overview-count { font-size: 19px; color: #8D8D93; }
 .muted { color: #8D8D93; }
 .overview-actions { width: 336px; flex-direction: column; align-items: center; }
 .sync-line { margin-top: 10px; margin-bottom: 6px; }
-.finish-button { width: 100%; height: 64px; border-radius: 32px; background-color: #2C2C2E; border-width: 2px; border-color: #A3E635; color: #FFFFFF; font-size: 24px; font-weight: bold; margin-top: 6px; margin-bottom: 5px; }
+.finish-button { width: 100%; height: 64px; border-radius: 32px; background-color: #1D290A; border-width: 2px; border-color: #A3E635; color: #A3E635; font-size: 24px; font-weight: bold; margin-top: 6px; margin-bottom: 6px; }
 .button-icon { width: 22px; height: 22px; margin-right: 10px; }
 .button-word { font-size: 24px; color: #FFFFFF; font-weight: bold; lines: 1; }
-.row-button { width: 100%; height: 64px; border-radius: 22px; background-color: #1C1C1E; color: #FFFFFF; font-size: 22px; margin-bottom: 5px; }
-.danger { color: #FF453A; }
-.extension-row { width: 100%; height: 77px; flex-direction: row; justify-content: space-between; margin-bottom: 5px; }
-.extension-button { width: 173px; height: 77px; border-radius: 22px; background-color: #1C1C1E; color: #FFFFFF; font-size: 24px; }
+.row-button { width: 100%; height: 64px; border-radius: 22px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C2E; color: #FFFFFF; font-size: 22px; margin-bottom: 6px; }
+.danger { background-color: #241416; border-color: #4A2326; color: #FF453A; }
 .training-content { width: 344px; height: 356px; flex-direction: column; align-items: center; }
 .set-lines { width: 344px; height: 286px; flex-direction: column; align-items: center; }
 .ex-name { width: 336px; height: 52px; line-height: 26px; font-size: 22px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 2; text-overflow: ellipsis; }
 .place { width: 336px; min-height: 26px; line-height: 22px; font-size: 18px; color: #8D8D93; text-align: center; lines: 2; margin-top: 2px; margin-bottom: 3px; text-overflow: ellipsis; }
 .inputs { width: 344px; height: 120px; flex-direction: row; justify-content: space-between; }
-.field { width: 168px; height: 120px; border-radius: 19px; background-color: #1A2508; border-width: 3px; border-color: #1A2508; flex-direction: column; align-items: center; justify-content: center; padding: 4px 5px; }
-.field-selected { border-color: #A3E635; }
+.field { width: 168px; height: 120px; border-radius: 19px; background-color: #1A2508; border-width: 3px; border-color: #2E4210; flex-direction: column; align-items: center; justify-content: center; padding: 4px 5px; }
+.field-selected { background-color: #22310B; border-color: #A3E635; }
 .field-label { color: #A3E635; font-size: 19px; font-weight: bold; text-align: center; height: 28px; }
 .field-number { width: 152px; height: 76px; flex-direction: row; align-items: center; justify-content: center; }
 .fval { height: 76px; line-height: 72px; font-size: 56px; color: #A3E635; font-weight: bold; max-width: 152px; lines: 1; }
@@ -2167,39 +2387,40 @@ export default pageDefinition
 .last-text { width: 336px; height: 26px; color: #8D8D93; font-size: 18px; text-align: center; lines: 1; margin-top: 3px; text-overflow: ellipsis; }
 .done-effort { width: 336px; height: 26px; font-size: 18px; lines: 1; }
 .navrow { width: 332px; height: 64px; flex-direction: row; justify-content: space-between; align-items: center; margin-top: 6px; }
-.arrow-button { width: 48px; height: 64px; border-radius: 16px; background-color: #1C1C1E; justify-content: center; align-items: center; }
+.arrow-button { width: 48px; height: 64px; border-radius: 16px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C2E; justify-content: center; align-items: center; }
 .arrow-icon { width: 26px; height: 26px; }
 .primary-button { width: 220px; height: 64px; border-radius: 32px; background-color: #A3E635; align-items: center; justify-content: center; }
 .primary-word { font-size: 24px; font-weight: bold; color: #0C0E12; lines: 1; }
-.rest-content { width: 344px; height: 356px; flex-direction: column; align-items: center; }
-.countdown-row { width: 344px; flex: 1; min-height: 108px; flex-direction: row; align-items: center; }
-.rest { flex: 1; height: 108px; line-height: 104px; font-size: 88px; font-weight: bold; color: #A3E635; text-align: center; lines: 1; }
+.rest-content { width: 344px; height: 356px; flex-direction: column; align-items: center; justify-content: space-between; }
+.countdown-row { width: 344px; min-height: 104px; flex-direction: row; align-items: center; justify-content: center; }
+.rest { flex: 1; height: 100px; line-height: 98px; font-size: 90px; font-weight: bold; color: #A3E635; text-align: center; lines: 1; }
 .rest-warning { color: #FF9F0A; }
-.arrow-spacer { width: 48px; height: 64px; }
-.time-track { width: 320px; height: 8px; border-radius: 4px; background-color: #2C2C2E; margin-bottom: 6px; }
+.time-track { width: 316px; height: 8px; border-radius: 4px; background-color: #242428; margin-bottom: 10px; }
 .time-fill { height: 8px; border-radius: 4px; background-color: #A3E635; }
-.rrow { width: 344px; height: 64px; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-.edge-button { width: 56px; height: 56px; border-radius: 28px; background-color: #2C2C2E; font-size: 20px; font-weight: bold; color: #FFFFFF; align-items: center; justify-content: center; }
-.skip-button { width: 220px; height: 64px; border-radius: 22px; background-color: #1C1C1E; align-items: center; justify-content: center; }
-.effort-slot { width: 344px; height: 66px; flex-direction: column; align-items: center; justify-content: center; margin-bottom: 4px; }
-.effort-question { width: 336px; height: 22px; line-height: 22px; font-size: 17px; lines: 1; }
-.chip-row { width: 336px; height: 40px; flex-direction: row; justify-content: space-between; margin-top: 2px; }
-.effort-chip { width: 78px; height: 40px; border-radius: 20px; font-size: 20px; font-weight: bold; }
-.band-0 { color: #BF5AF2; background-color: #22102C; }
-.band-1 { color: #FF453A; background-color: #2E0C0A; }
-.band-2 { color: #FF9F0A; background-color: #2E1D02; }
-.band-3 { color: #FFD60A; background-color: #2E2702; }
-.band-4 { color: #A3E635; background-color: #1D290A; }
-.rated-pill { min-width: 136px; height: 45px; border-radius: 23px; font-size: 19px; color: #A3E635; background-color: #1D290A; }
-.up-next { width: 336px; height: 92px; flex-direction: column; align-items: center; }
-.up-next-head { width: 336px; height: 24px; flex-direction: row; justify-content: space-between; align-items: center; }
-.next-label { color: #A3E635; height: 24px; line-height: 24px; font-size: 18px; font-weight: bold; }
-.next-elapsed { height: 24px; line-height: 24px; font-size: 17px; lines: 1; }
-.next-name { width: 336px; height: 40px; line-height: 20px; font-size: 18px; color: #8D8D93; text-align: center; lines: 2; text-overflow: ellipsis; }
-.next-meta { width: 336px; height: 28px; flex-direction: row; align-items: center; justify-content: space-between; }
-.next-set { width: 108px; height: 28px; line-height: 28px; font-size: 16px; color: #8D8D93; lines: 1; }
-.next-values { width: 224px; height: 28px; line-height: 28px; color: #FFFFFF; font-size: 18px; font-weight: bold; text-align: right; lines: 1; text-overflow: ellipsis; }
+.hold-fill { height: 8px; border-radius: 4px; background-color: #A3E635; }
+.hold-box { width: 344px; height: 120px; border-radius: 19px; background-color: #141A08; border-width: 2px; border-color: #2E4210; flex-direction: column; align-items: center; justify-content: center; padding: 8px 14px; }
+.hold-time { width: 316px; height: 74px; line-height: 72px; font-size: 64px; font-weight: bold; color: #A3E635; text-align: center; lines: 1; }
+.hold-track { width: 296px; height: 8px; border-radius: 4px; background-color: #2C2C2E; margin-top: 8px; }
+.rrow { width: 344px; height: 64px; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.edge-button { width: 60px; height: 60px; border-radius: 30px; background-color: #1C1C1E; border-width: 1px; border-color: #2E2E32; font-size: 20px; font-weight: bold; color: #E5E5EA; align-items: center; justify-content: center; }
+.skip-button { width: 208px; height: 62px; border-radius: 31px; background-color: #242428; border-width: 1px; border-color: #36363B; align-items: center; justify-content: center; }
+.up-next { width: 336px; height: 76px; padding: 8px 14px; border-radius: 18px; background-color: #141416; border-width: 1px; border-color: #232327; flex-direction: column; justify-content: space-between; margin-bottom: 10px; }
+.up-next-head { width: 308px; height: 26px; flex-direction: row; justify-content: space-between; align-items: center; }
+.next-name { flex: 1; height: 26px; line-height: 26px; font-size: 18px; font-weight: bold; color: #FFFFFF; lines: 1; text-overflow: ellipsis; }
+.next-label { color: #A3E635; height: 24px; line-height: 24px; font-size: 15px; font-weight: bold; margin-left: 8px; }
+.next-meta { width: 308px; height: 26px; flex-direction: row; align-items: center; justify-content: space-between; }
+.next-set { width: 132px; height: 24px; line-height: 24px; font-size: 16px; color: #8D8D93; lines: 1; text-overflow: ellipsis; }
+.next-values { width: 172px; height: 24px; line-height: 24px; color: #E5E5EA; font-size: 17px; font-weight: bold; text-align: right; lines: 1; text-overflow: ellipsis; }
 .next-values-long { font-size: 14px; }
+.effort-slot { width: 336px; height: 48px; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 0px; }
+.rest-util-pill { height: 46px; border-radius: 23px; background-color: #18181B; border-width: 1px; border-color: #2C2C2E; flex-direction: row; align-items: center; justify-content: center; }
+.rest-util-half { width: 163px; }
+.rest-util-full { width: 336px; }
+.rest-util-rated { background-color: #1D290A; border-color: #4B6D16; }
+.util-icon { width: 19px; height: 19px; margin-right: 6px; }
+.util-undo-text { font-size: 18px; font-weight: bold; color: #FF9F0A; lines: 1; }
+.util-effort-text { font-size: 18px; font-weight: bold; color: #D1D1D6; lines: 1; }
+.idle-card { width: 336px; padding: 24px 16px; border-radius: 24px; background-color: #141416; border-width: 1px; border-color: #2C2C2E; flex-direction: column; align-items: center; }
 .metrics-main { width: 334px; height: 356px; flex-direction: column; }
 .metric-time { width: 334px; height: 94px; line-height: 94px; font-size: 80px; color: #FFD60A; font-weight: bold; lines: 1; }
 .metric-line { width: 334px; height: 56px; flex-direction: row; align-items: center; }
@@ -2210,7 +2431,7 @@ export default pageDefinition
 .metric-unit { font-size: 21px; color: #FFFFFF; margin-left: 6px; margin-top: 16px; }
 .red { color: #FF453A; }
 .metric-efforts { width: 334px; height: 356px; flex-direction: column; justify-content: center; }
-.metric-effort-row { width: 334px; min-height: 60px; padding: 8px 12px; border-radius: 26px; background-color: #1C1C1E; align-items: center; margin-bottom: 8px; }
+.metric-effort-row { width: 334px; min-height: 60px; padding: 8px 12px; border-radius: 26px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C2E; align-items: center; margin-bottom: 8px; }
 .effort-ex { flex: 1; color: #FFFFFF; font-size: 21px; lines: 2; }
 .effort-average { min-width: 61px; height: 39px; border-radius: 20px; background-color: #A3E635; color: #0C0E12; font-size: 24px; font-weight: bold; text-align: center; }
 .zone-page { width: 328px; height: 340px; margin-top: 8px; flex-direction: column; justify-content: space-between; }
@@ -2229,7 +2450,7 @@ export default pageDefinition
 .zone-yellow { background-color: #382F02; }
 .zone-green { background-color: #24330C; }
 .zone-teal { background-color: #0E2C31; }
-.no-age { position: absolute; top: 115px; left: 0px; width: 328px; min-height: 80px; padding: 10px 13px; background-color: #1C1C1E; border-radius: 26px; flex-direction: column; align-items: center; justify-content: center; }
+.no-age { position: absolute; top: 115px; left: 0px; width: 328px; min-height: 80px; padding: 10px 13px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C2E; border-radius: 26px; flex-direction: column; align-items: center; justify-content: center; }
 .no-age-title { font-size: 21px; font-weight: bold; color: #FFFFFF; text-align: center; }
 .muscles-page { width: 100%; height: 100%; }
 .muscle-list { position: absolute; left: 46px; top: 44px; width: 302px; flex-direction: column; }
@@ -2269,7 +2490,7 @@ export default pageDefinition
 .num-notice { width: 320px; font-size: 17px; color: #FF9F0A; lines: 2; line-height: 22px; }
 .num-grid { width: 334px; flex: 1; min-height: 0px; flex-direction: column; justify-content: space-between; }
 .num-key-row { width: 334px; flex: 1; min-height: 0px; flex-direction: row; justify-content: space-between; margin-bottom: 3px; }
-.num-key { width: 108px; height: 100%; border-radius: 14px; background-color: #2C2C2E; color: #FFFFFF; font-size: 27px; font-weight: bold; }
+.num-key { width: 108px; height: 100%; border-radius: 14px; background-color: #2C2C2E; border-width: 1px; border-color: #3A3A3E; color: #FFFFFF; font-size: 27px; font-weight: bold; }
 .num-symbol { justify-content: center; align-items: center; }
 .num-key-icon { width: 29px; height: 29px; }
 .num-ok { width: 304px; height: 56px; border-radius: 28px; background-color: #A3E635; justify-content: center; align-items: center; margin-top: 6px; }

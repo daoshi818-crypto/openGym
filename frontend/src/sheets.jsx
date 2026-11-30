@@ -3532,3 +3532,59 @@ function doFinishWorkout(endedAt) {
   beep(snd(), 880, 0.15); beep(snd(), 1100, 0.15, 0.18); beep(snd(), 1320, 0.3, 0.36)
   ui().openSheet(close => <FinishSummary w={shown} prs={prs} e1prs={e1prs} close={close} />, { kind: 'center', locked: true })
 }
+
+function StaleWorkoutSheet({ info, close, onContinue }) {
+  const [customOpen, setCustomOpen] = useState(false)
+  const [mins, setMins] = useState(String(info.inferredDurationMin))
+  const parsed = Number(mins)
+  const valid = Number.isFinite(parsed) && parsed >= 1 && parsed <= 1440
+  const saveCustom = () => {
+    if (!valid) { toast('请输入 1–1440 分钟'); return }
+    close()
+    doFinishWorkout(info.startedAt + Math.round(parsed) * 60_000)
+  }
+  const discard = () => {
+    const A = S().active
+    if (!A) { close(); return }
+    const sid = watchSidOf(A)
+    update(s => { s.active = null })
+    clearWatchPlan(sid, 'discarded', Date.now())
+    useUI.getState().stopRest()
+    useUI.getState().stopWork()
+    close()
+    toast('已放弃未结束的训练')
+  }
+  return (
+    <div style={{ padding: '4px 2px 6px' }}>
+      <div className="h2" style={{ marginBottom: 6 }}>上次训练尚未结束</div>
+      <div className="muted small" style={{ marginBottom: 14, lineHeight: 1.5 }}>
+        {info.name ? `「${info.name}」` : '上次训练'}已完成 <b>{info.doneSets}</b> 组，推算真实时长约 <b>{info.inferredDurationMin} 分钟</b>
+        {info.elapsedHours >= 4 ? `（若按现在结算会记成约 ${info.elapsedHours} 小时）` : ''}。
+      </div>
+      {!customOpen ? (
+        <div className="stack" style={{ gap: 8 }}>
+          <Button variant="primary" icon="flag" onClick={() => { close(); doFinishWorkout(info.inferredEnd) }}>
+            按推算时长保存（约 {info.inferredDurationMin} 分钟）
+          </Button>
+          <Button onClick={() => setCustomOpen(true)}>手动调整时长后保存</Button>
+          <Button onClick={() => { onContinue?.(); close() }}>继续本次训练</Button>
+          <Button style={{ color: 'var(--red)' }} onClick={discard}>放弃本次训练</Button>
+        </div>
+      ) : (
+        <div className="stack" style={{ gap: 10 }}>
+          <label className="small muted">实际训练时长（分钟）</label>
+          <input className="inp" type="number" inputMode="numeric" min="1" max="1440" value={mins} onChange={e => setMins(e.target.value)} />
+          <div className="row" style={{ gap: 8 }}>
+            <Button style={{ flex: 1 }} onClick={() => setCustomOpen(false)}>返回</Button>
+            <Button variant="primary" style={{ flex: 1 }} disabled={!valid} onClick={saveCustom}>保存记录</Button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function staleWorkoutRecoverySheet(info, { onContinue } = {}) {
+  if (!info) return
+  ui().openSheet(close => <StaleWorkoutSheet info={info} close={close} onContinue={onContinue} />, { kind: 'center' })
+}

@@ -18,6 +18,7 @@ import storage from '@blueos.storage.storage'
 import { applyEdit, applyRest } from './protocol.js'
 import { prepareClose, journalEntry } from './close-journal.js'
 import { allocateEventIdentity } from './event-id.js'
+import { isV4PhoneSessionLive } from './session-presence.js'
 
 const K_STATE = 'session_state'
 const K_PHONE_CONFLICT = 'phone_session_conflict_v1'
@@ -159,7 +160,7 @@ function ensureRows(s) {
     return Array.from({ length: ex.sets || 1 }, (_, k) => {
       const cell = ex.setIds?.[k] ? r.find(row => row.setId === ex.setIds[k]) : r[k]
       return cell && typeof cell === 'object'
-        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...rowEffort(cell) }
+        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...(cell.side === 'L' || cell.side === 'R' ? { side: cell.side } : {}), ...(cell.warmup === true ? { warmup: true } : {}), ...rowEffort(cell) }
         : { setId: ex.setIds?.[k], w: initWeight(ex), r: initReps(ex), done: false, at: 0 }
     })
   })
@@ -224,7 +225,8 @@ export function stageSessionEvent(state, event) {
   const live = phoneSession && presence?.active === true && presence.sid === phoneSession.sid &&
     Number.isFinite(presence.lastSeenAt) && now >= presence.lastSeenAt && now - presence.lastSeenAt < 15000
   if (phoneSession && state.protocolVersion === 4) {
-    if (event.t !== 'session_close' && (!live || !runtime().rpc?.v4Ready)) return { localOnly: true, sid: state.sid, t: event.t }
+    const v4Live = isV4PhoneSessionLive(phoneSession, presence, runtime().rpc?.connected && runtime().rpc?.v4Ready)
+    if (event.t !== 'session_close' && !v4Live) return { localOnly: true, sid: state.sid, t: event.t }
     const identity = event.eventId ? {} : allocateEventIdentity(state.sid)
     const body = event.t === 'session_close' ? { t: event.t, sid: state.sid, disposition: event.disposition, closedAt: event.closedAt } : event
     const msg = { ...identity, ...eventIdentity(state, event.ex, event.set - 1), ...body, sid: state.sid,
@@ -235,7 +237,7 @@ export function stageSessionEvent(state, event) {
       const addedId = state.workout.rows[msg.ex]?.[msg.set - 1]?.setId
       msg.newSetIds = addedId ? [addedId] : []
     }
-    if (live && runtime().rpc?.v4Ready) runtime().stagedLive?.push(msg)
+    if (v4Live) runtime().stagedLive?.push(msg)
     return msg
   }
   if (phoneSession && !live && event.t !== 'session_close')
@@ -276,6 +278,8 @@ export function startSession(workout, profile) {
   s.protocolVersion = workout.protocolVersion || 1
   s.structureRevision = workout.structureRevision || null
   s.effortScale = workout.effortScale === 'rpe' || workout.effortScale === 'rir' ? workout.effortScale : 'none'
+  if (typeof workout.accent === 'string' && /^#[0-9a-f]{6}$/i.test(workout.accent)) s.accent = workout.accent
+  if (typeof workout.accentInk === 'string' && /^#[0-9a-f]{6}$/i.test(workout.accentInk)) s.accentInk = workout.accentInk
   s.workout = { name: workout.name, exercises: JSON.parse(JSON.stringify(workout.exercises || [])), rows: JSON.parse(JSON.stringify(workout.rows || [])) }
   ensureRows(s)
   if (!runtime().buildingSession) save(s)
@@ -300,7 +304,7 @@ export async function commitPhoneStart(msg) {
     if ((readStored('closed_sessions') || []).includes(msg.sid)) { status = 'rejected'; reason = 'session_closed'; return latest || blankState() }
     const exercises = msg.exercises.map(ex => { const { sets, exerciseId, ...spec } = ex; return { ...spec, id: exerciseId, name: ex.name || '', sets: sets.length,
       setIds: sets.map(row => row.setId), reps: sets[0].reps ?? '', weight: sets[0].weight ?? '', restSec: ex.restSec ?? 60 } })
-    const rows = msg.exercises.map(ex => ex.sets.map(row => ({ setId: row.setId, w: row.weight ?? '', r: row.reps ?? '', done: !!row.done, at: row.at || 0, ...rowEffort(row) })))
+    const rows = msg.exercises.map(ex => ex.sets.map(row => ({ setId: row.setId, w: row.weight ?? '', r: row.reps ?? '', done: !!row.done, at: row.at || 0, ...(row.side === 'L' || row.side === 'R' ? { side: row.side } : {}), ...(row.warmup === true ? { warmup: true } : {}), ...rowEffort(row) })))
     runtime().buildingSession = true
     try {
       const state = startSession({ ...msg, name: msg.workout, exercises, rows }, msg.profile)
@@ -310,6 +314,72 @@ export async function commitPhoneStart(msg) {
     } finally { runtime().buildingSession = false }
   })
   return result.ok ? { status, reason, created } : { status: 'rejected', reason: 'storage_failed' }
+}
+
+// Single-shot authoritative state sync from phone (Option 2A reconnect alignment & mid-workout exercise changes).
+// Preserves active timers, HR capture, and current focus when the focused exercise/set still exists.
+export async function commitPhoneSyncV4(msg) {
+  const entries = new Set(), sets = new Set()
+  const id = v => typeof v === 'string' && v.length > 0 && v.length <= 128
+  if (!id(msg?.sid) || !id(msg?.requestId) || !Array.isArray(msg.exercises) || !msg.exercises.length || msg.exercises.some(ex => {
+    if (!id(ex?.entryInstanceId) || entries.has(ex.entryInstanceId) || !Array.isArray(ex.sets) || !ex.sets.length) return true
+    entries.add(ex.entryInstanceId)
+    return ex.sets.some(row => { if (!id(row?.setId) || sets.has(row.setId)) return true; sets.add(row.setId); return false })
+  })) return { status: 'rejected', reason: 'invalid_sync_state', updated: false }
+  let status = 'applied', updated = false
+  const result = await writeStoredAtomic(K_STATE, latest => {
+    if (!latest?.active || latest.sid !== msg.sid || latest.sessionOrigin !== 'phone' || latest.closeIntent) {
+      status = 'ignored'
+      return latest
+    }
+    const prevExId = latest.workout?.exercises?.[latest.exIdx]?.entryInstanceId || ''
+    const prevSetId = latest.workout?.rows?.[latest.exIdx]?.[latest.setIdx]?.setId || ''
+    const exercises = msg.exercises.map(ex => {
+      const { sets: workSets, exerciseId, ...spec } = ex
+      return { ...spec, id: exerciseId, name: ex.name || '', sets: workSets.length,
+        setIds: workSets.map(row => row.setId), reps: workSets[0].reps ?? '', weight: workSets[0].weight ?? '', restSec: ex.restSec ?? 60 }
+    })
+    const rows = msg.exercises.map(ex => ex.sets.map(row => ({
+      setId: row.setId, w: row.weight ?? '', r: row.reps ?? '', done: !!row.done, at: row.at || 0,
+      ...(row.side === 'L' || row.side === 'R' ? { side: row.side } : {}),
+      ...(row.warmup === true ? { warmup: true } : {}),
+      ...rowEffort(row),
+    })))
+    const next = JSON.parse(JSON.stringify(latest))
+    next.workout = { name: msg.workout || latest.workout?.name || '', exercises, rows }
+    if (msg.weightUnit) next.weightUnit = msg.weightUnit
+    if (msg.effortScale === 'rpe' || msg.effortScale === 'rir' || msg.effortScale === 'none') next.effortScale = msg.effortScale
+    if (typeof msg.accent === 'string' && /^#[0-9a-f]{6}$/i.test(msg.accent)) next.accent = msg.accent
+    if (typeof msg.accentInk === 'string' && /^#[0-9a-f]{6}$/i.test(msg.accentInk)) next.accentInk = msg.accentInk
+    if (msg.structureRevision != null) next.structureRevision = msg.structureRevision
+    if (msg.profile && typeof msg.profile === 'object') next.profile = { ...(next.profile || {}), ...msg.profile }
+    // Keep current exercise/set focus if it still exists; otherwise follow phone focus or first undone set.
+    let exIdx = prevExId ? exercises.findIndex(e => e.entryInstanceId === prevExId) : -1
+    let setIdx = -1
+    if (exIdx >= 0) {
+      setIdx = prevSetId ? rows[exIdx].findIndex(r => r.setId === prevSetId) : -1
+      if (setIdx < 0) {
+        const firstUndone = rows[exIdx].findIndex(r => !r.done)
+        setIdx = firstUndone >= 0 ? firstUndone : Math.min(Math.max(0, latest.setIdx || 0), rows[exIdx].length - 1)
+      }
+    } else if (Number.isInteger(msg.exIdx) && msg.exIdx >= 0 && msg.exIdx < exercises.length) {
+      exIdx = msg.exIdx
+      const targetRows = rows[exIdx] || []
+      setIdx = Number.isInteger(msg.setIdx) && msg.setIdx >= 0 && msg.setIdx < targetRows.length
+        ? msg.setIdx : Math.max(0, targetRows.findIndex(r => !r.done))
+    } else {
+      const first = nextUndone({ workout: { exercises, rows } })
+      exIdx = first ? first.exIdx : 0
+      setIdx = first ? first.setIdx : 0
+    }
+    next.exIdx = exIdx
+    next.setIdx = setIdx
+    next.pendingEdits = []
+    next.rev = Math.max(latest.rev || 0, runtime().rpc?.liveRevisionSid === msg.sid ? runtime().rpc.liveRevision || 0 : 0) + 1
+    updated = true
+    return next
+  })
+  return result.ok ? { status, updated } : { status: 'rejected', reason: 'storage_failed', updated: false }
 }
 
 // New watch-start follows the same one-document commit boundary as row actions.
@@ -406,7 +476,7 @@ export function replacePlan(state, workout) {
     return Array.from({ length: ex.sets || 1 }, (_, k) => {
       const cell = ex.setIds?.[k] ? r.find(row => row.setId === ex.setIds[k]) : r[k]
       return cell && typeof cell === 'object'
-        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...rowEffort(cell) }
+        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...(cell.side === 'L' || cell.side === 'R' ? { side: cell.side } : {}), ...(cell.warmup === true ? { warmup: true } : {}), ...rowEffort(cell) }
         : { setId: ex.setIds?.[k], w: initWeight(ex), r: initReps(ex), done: false, at: 0 }
     })
   })
@@ -461,7 +531,7 @@ export function applySync(state, snapshot, options) {
     return Array.from({ length: ex.sets || 1 }, (_, k) => {
       const cell = src[k]
       return cell && typeof cell === 'object'
-        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...rowEffort(cell) }
+        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...(cell.side === 'L' || cell.side === 'R' ? { side: cell.side } : {}), ...(cell.warmup === true ? { warmup: true } : {}), ...rowEffort(cell) }
         : { setId: ex.setIds?.[k], w: initWeight(ex), r: initReps(ex), done: false, at: 0 }
     })
   })
@@ -519,15 +589,39 @@ export function reconcileCommittedSnapshot(state, revision, delta) {
   finally { runtime().sessionDraft = previousDraft }
 }
 
+function supersetGroupIndices(exercises, idx) {
+  const sg = exercises?.[idx]?.sg
+  if (!sg) return null
+  let left = idx, right = idx
+  while (left > 0 && exercises[left - 1]?.sg === sg) left--
+  while (right + 1 < exercises.length && exercises[right + 1]?.sg === sg) right++
+  if (right === left) return null
+  const out = []
+  for (let i = left; i <= right; i++) out.push(i)
+  return out
+}
+
 export function nextUndoneFrom(s, exIdx = s.exIdx, setIdx = s.setIdx) {
   const count = s.workout.rows.length
   const start = Math.max(0, Math.min(Number(exIdx) || 0, Math.max(0, count - 1)))
+  const group = supersetGroupIndices(s.workout.exercises, start)
+  if (group) {
+    const pos = group.indexOf(start)
+    const partners = [...group.slice(pos + 1), ...group.slice(0, pos)]
+    for (const i of partners) {
+      const j = (s.workout.rows[i] || []).findIndex(r => !r.done)
+      if (j >= 0) return { exIdx: i, setIdx: j }
+    }
+  }
   for (let offset = 0; offset < count; offset++) {
     const i = (start + offset) % count
     const startJ = offset === 0 ? (Number(setIdx) || 0) + 1 : 0
     for (let j = startJ; j < s.workout.rows[i].length; j++) {
       if (!s.workout.rows[i][j].done) return { exIdx: i, setIdx: j }
     }
+  }
+  for (let j = 0; j < Math.min(Number(setIdx) || 0, (s.workout.rows[start] || []).length); j++) {
+    if (!s.workout.rows[start][j].done) return { exIdx: start, setIdx: j }
   }
   return null
 }
@@ -698,6 +792,8 @@ export function buildSessionSummary(state, profile, endedAt = now()) {
       return sum + (Number.isFinite(w) && Number.isFinite(r) ? w * r : 0)
     }, 0),
     sets: flat,
+    ...(state.accent ? { accent: state.accent } : {}),
+    ...(state.accentInk ? { accentInk: state.accentInk } : {}),
   }
 }
 

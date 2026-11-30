@@ -112,6 +112,7 @@ it('persists the final crown value before freezing the close intent', async () =
   p.pageIndex = 1
   p.editReps()
   p.onRotation({ delta: 1 })
+  vi.advanceTimersByTime(120)
   p.onRotation({ delta: 1 })
   p.openFinish()
   await openEndConfirmation(p)

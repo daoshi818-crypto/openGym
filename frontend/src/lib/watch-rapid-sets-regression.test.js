@@ -78,7 +78,7 @@ it('new sid does not replay inactive old pending edits, focus, pause or heart ra
 it('actual Workout 5+2 complete/skip retains every set, focus and intention through old snapshots', async () => {
   vi.useFakeTimers(); const h = boot(); h.c.startSession(plan()); const p = page(h), old = snapshot(h)
   for (let i = 0; i < 7; i++) {
-    await vi.advanceTimersByTimeAsync(750); expect(await p.onComplete()).toBe(true); expect(await p.onSkipRest()).toBe(true)
+    await vi.advanceTimersByTimeAsync(750); expect(await p.onComplete()).toBe(true); await vi.advanceTimersByTimeAsync(1001); expect(await p.onSkipRest()).toBe(true)
     expect((await h.c.commitWireSnapshot(old, transfer(old, 'p:old-' + i))).ok).toBe(true)
     p.state = h.c.loadState(); p.refresh()
     expect(p.state.workout.rows.flat().filter(r => r.done)).toHaveLength(i + 1)
@@ -90,7 +90,7 @@ it('actual Workout 5+2 complete/skip retains every set, focus and intention thro
 })
 it('set dots select a completed row for undo without completing another row', async () => {
   vi.useFakeTimers(); const h = boot(); h.c.startSession(plan()); const p = page(h)
-  await p.onComplete(); await p.onSkipRest(); p.refreshSetDots()
+  await p.onComplete(); await vi.advanceTimersByTimeAsync(1001); await p.onSkipRest(); p.refreshSetDots()
   const pick = p.pickSetDot(p.setDots[0]); await vi.advanceTimersByTimeAsync(150)
   expect(await pick).toBe(true)
   expect(p.state.setIdx).toBe(0); expect(p.state.workout.rows[0][0].done).toBe(true)
@@ -360,6 +360,7 @@ it('SDK timers release the dot gate before completing and skipping the selected 
   const { ctx: p } = bluePage(h, true)
   p.refresh()
   await p.onComplete()
+  await vi.advanceTimersByTimeAsync(1001)
   p.touchStart({ touches: [{ clientX: 100, clientY: 100 }] }); p.touchCancel()
   await p.onSkipRest()
   await vi.advanceTimersByTimeAsync(1100)
@@ -373,6 +374,7 @@ it('SDK timers release the dot gate before completing and skipping the selected 
   p.touchStart({ touches: [{ clientX: 100, clientY: 100 }] }); p.touchCancel()
   await p.onCurrentSetAction()
   expect(h.c.loadState().workout.rows[0][3].done).toBe(true)
+  await vi.advanceTimersByTimeAsync(1001)
   p.touchStart({ touches: [{ clientX: 100, clientY: 100 }] }); p.touchCancel()
   expect(await p.onSkipRest()).toBe(true)
   expect(p.state.restUntil).toBe(0)
@@ -392,6 +394,7 @@ it('BlueOS bound-method Proxy page never leaks draft flags or changes UI before 
   original(writes.shift()); expect(await action).toBe(true)
   expect(ctx.sessionActionDraft).not.toBe(true)
   expect(bound.refresh).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(1001)
   const skip = ctx.onSkipRest()
   expect(writes).toHaveLength(1)
   original(writes.shift()); expect(await skip).toBe(true)
@@ -432,6 +435,7 @@ it('SDK Proxy 5+2 with real render survives delayed disk, old downlinks and the 
     await vi.advanceTimersByTimeAsync(1100)
     p.touchStart({ touches: [{ clientX: 100, clientY: 100 }] }); p.touchCancel()
     await durable(() => p.onComplete())
+    await vi.advanceTimersByTimeAsync(1001)
     p.touchStart({ touches: [{ clientX: 100, clientY: 100 }] }); p.touchCancel()
     await durable(() => p.onSkipRest())
     const downlink = h.c.commitWireSnapshot(old, transfer(old, 'p:proxy-' + i))
@@ -604,6 +608,7 @@ it.each([false, true])('phone receipts/snapshots preserve 5+2 completion with ca
       await vi.advanceTimersByTimeAsync(710)
       a.p.touchStart({ touches: [{ clientX: 100, clientY: 100 }] }); a.p.touchCancel()
       expect(await a.p.onComplete()).toBe(true)
+      await vi.advanceTimersByTimeAsync(1001)
       a.p.touchStart({ touches: [{ clientX: 100, clientY: 100 }] }); a.p.touchCancel()
       expect(await a.p.onSkipRest()).toBe(true)
       await a.pump(i % 2 === 0)
@@ -642,6 +647,7 @@ it.each([false, true])('drains full 5+2 backlog without focus rollback with caus
       await vi.advanceTimersByTimeAsync(710)
       a.p.touchStart({ touches: [{ clientX: 100, clientY: 100 }] }); a.p.touchCancel()
       expect(await a.p.onComplete()).toBe(true)
+      await vi.advanceTimersByTimeAsync(1001)
       a.p.touchStart({ touches: [{ clientX: 100, clientY: 100 }] }); a.p.touchCancel()
       expect(await a.p.onSkipRest()).toBe(true)
     }
@@ -752,6 +758,7 @@ it('save drains after each set was already committed and snapshots consumed', as
     for (let i = 0; i < 7; i++) {
       await vi.advanceTimersByTimeAsync(710)
       expect(await a.p.onComplete()).toBe(true)
+      await vi.advanceTimersByTimeAsync(1001)
       expect(await a.p.onSkipRest()).toBe(true)
       await a.pump()
     }
@@ -814,6 +821,7 @@ it('negotiated command receipts alone converge every complete/skip across rapid 
       await vi.advanceTimersByTimeAsync(710)
       a.p.touchStart({ touches: [{ clientX: 100, clientY: 100 }] }); a.p.touchCancel()
       expect(await a.p.onComplete()).toBe(true)
+      await vi.advanceTimersByTimeAsync(1001)
       a.p.touchStart({ touches: [{ clientX: 100, clientY: 100 }] }); a.p.touchCancel()
       expect(await a.p.onSkipRest()).toBe(true)
       await a.pump(false)

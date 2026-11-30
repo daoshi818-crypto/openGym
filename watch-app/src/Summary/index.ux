@@ -18,6 +18,8 @@ export default {
     blocks: [], summaryName: '', durationLabel: '', setsLabel: '', volumeText: '', volumeUnit: '', heartText: '', caloriesText: '',
     syncLabel: '',
     clockLabel: '',
+    accentColor: '#A3E635',
+    accentInk: '#0C0E12',
   },
 
   onInit() {
@@ -45,6 +47,9 @@ export default {
     this.volumeUnit = volume ? volume.unit : ''
     this.heartText = heart ? heart.text : ''
     this.caloriesText = summaryCaloriesOf(this.summary) || ''
+    this.accentColor = typeof this.summary?.accent === 'string' && /^#[0-9a-f]{6}$/i.test(this.summary.accent) ? this.summary.accent : '#A3E635'
+    this.accentInk = typeof this.summary?.accentInk === 'string' && /^#[0-9a-f]{6}$/i.test(this.summary.accentInk) ? this.summary.accentInk : '#0C0E12'
+    this.updateClock()
     this.updateSync()
   },
 
@@ -73,10 +78,13 @@ export default {
   },
   onHide() { if (this.timer) clearInterval(this.timer); this.timer = null },
   onDestroy() { this.onHide(); const owner = this.rpcModel || this; if (typeof owner.rpcDetach === 'function') owner.rpcDetach(); owner.rpcDetach = null },
-  tick() {
+  updateClock() {
     const d = new Date()
     const clock = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
     if (this.clockLabel !== clock) this.clockLabel = clock
+  },
+  tick() {
+    this.updateClock()
     this.updateSync()
   },
   updateSync() {
@@ -87,7 +95,8 @@ export default {
     try {
       delivered = this.sid ? journalDelivery(this.sid) === 'delivered' : false
     } catch (e) { delivered = false }
-    this.syncLabel = summarySyncLabel({ delivered, pending: synchronizationStatus().pending, connected: isConnected() })
+    const next = summarySyncLabel({ delivered, pending: synchronizationStatus().pending, connected: isConnected() })
+    if (this.syncLabel !== next) this.syncLabel = next
   },
   bindRpc() {
     const next = msg => {
@@ -107,7 +116,7 @@ export default {
   },
 }
 </script>
-<template><div class="page"><list class="scroll" id="summary" touch-focusable="true"><list-item type="summary" class="summary-content"><div class="saved"><div class="check"><image class="saved-icon" src="/common/icons/wear-check-ink.svg" /></div><text class="saved-text">训练已保存</text></div><text class="workoutname">{{ summaryName }}</text><text class="label">时间</text><text class="duration">{{ durationLabel }}</text><div class="stats"><div class="stat pair-stat"><text class="label">组数</text><text class="stat-value">{{ setsLabel }}</text></div><div class="stat pair-stat" if="{{ volumeText }}"><text class="label">总量</text><text class="stat-value {{ volumeText.length + volumeUnit.length > 8 ? 'stat-compact' : '' }}">{{ volumeText }} {{ volumeUnit }}</text></div></div><div class="heart" if="{{ heartText }}"><text class="label">心率</text><text class="heart-value">{{ heartText }}</text></div><div class="stat" if="{{ caloriesText }}"><text class="label">估算热量</text><text class="stat-value">{{ caloriesText }} kcal</text></div><text class="sync">{{ syncLabel }}</text><input class="done" type="button" value="完成" onclick="onBack" /></list-item></list></div></template>
+<template><div class="page"><list class="scroll" id="summary" touch-focusable="true"><list-item type="summary" class="summary-content"><div class="saved"><div class="check"><image class="saved-icon" src="/common/icons/wear-check-ink.svg" /></div><text class="saved-text">训练已保存</text></div><text class="workoutname">{{ summaryName }}</text><text class="label">时间</text><text class="duration">{{ durationLabel }}</text><div class="stats"><div class="stat pair-stat"><text class="label">组数</text><text class="stat-value">{{ setsLabel }}</text></div><div class="stat pair-stat" if="{{ volumeText }}"><text class="label">总量</text><text class="stat-value {{ volumeText.length + volumeUnit.length > 8 ? 'stat-compact' : '' }}">{{ volumeText }} {{ volumeUnit }}</text></div></div><div class="heart" if="{{ heartText }}"><text class="label">心率</text><text class="heart-value">{{ heartText }}</text></div><div class="stat" if="{{ caloriesText }}"><text class="label">估算热量</text><text class="stat-value">{{ caloriesText }} kcal</text></div><text class="sync">{{ syncLabel }}</text><input class="done" style="background-color: {{ accentColor }}; color: {{ accentInk }};" type="button" value="完成" onclick="onBack" /></list-item></list></div></template>
 <style>
 /* Screens.kt SummaryScreen. Source dp/sp ×1.6; local estimated kcal is labelled honestly. */
 .page { width: 100%; height: 100%; background-color: #000000; flex-direction: column; align-items: center; }
@@ -117,16 +126,16 @@ export default {
 .check { width: 29px; height: 29px; border-radius: 15px; background-color: #A3E635; justify-content: center; align-items: center; }
 .saved-icon { width: 18px; height: 18px; }
 .saved-text { margin-left: 10px; font-size: 24px; font-weight: bold; color: #FFFFFF; lines: 2; }
-.workoutname { width: 326px; font-size: 19px; color: #8D8D93; text-align: center; lines: 2; margin-top: 6px; margin-bottom: 6px; line-height: 24px; }
+.workoutname { width: 326px; font-size: 19px; color: #8D8D93; text-align: center; lines: 2; margin-top: 6px; margin-bottom: 10px; padding-bottom: 10px; border-bottom-width: 1px; border-bottom-color: #242428; line-height: 24px; }
 .label { min-height: 25px; font-size: 19px; color: #8D8D93; text-align: center; }
 .duration { width: 326px; height: 62px; font-size: 48px; font-weight: bold; color: #FFD60A; text-align: center; lines: 1; }
-.stats { width: 326px; min-height: 64px; flex-direction: row; justify-content: center; margin-bottom: 6px; }
+.stats { width: 326px; min-height: 72px; flex-direction: row; justify-content: center; margin-top: 4px; margin-bottom: 8px; }
 .stat { min-width: 104px; max-width: 235px; min-height: 60px; margin-left: 11px; margin-right: 11px; flex-direction: column; align-items: center; }
 .stat-value { font-size: 26px; color: #FFFFFF; font-weight: bold; text-align: center; lines: 1; line-height: 38px; }
-.heart { width: 326px; flex-direction: column; align-items: center; margin-top: 4px; margin-bottom: 4px; }
+.heart { width: 326px; flex-direction: column; align-items: center; margin-top: 4px; margin-bottom: 6px; padding-top: 6px; padding-bottom: 6px; border-radius: 16px; background-color: #1A1010; border-width: 1px; border-color: #381A1A; }
 .heart-value { width: 326px; font-size: 21px; color: #FF453A; text-align: center; lines: 2; line-height: 26px; }
 .sync { width: 326px; min-height: 38px; font-size: 19px; color: #8D8D93; text-align: center; lines: 3; margin-top: 6px; margin-bottom: 6px; line-height: 24px; }
 .done { width: 314px; height: 64px; border-radius: 32px; background-color: #A3E635; color: #0C0E12; font-size: 22px; font-weight: bold; margin-top: 6px; }
-.pair-stat { width: 146px; min-width: 146px; max-width: 146px; margin-left: 7px; margin-right: 7px; }
+.pair-stat { width: 148px; min-width: 148px; max-width: 148px; margin-left: 6px; margin-right: 6px; padding-top: 6px; padding-bottom: 6px; border-radius: 16px; background-color: #141416; border-width: 1px; border-color: #262629; }
 .stat-compact { font-size: 19px; }
 </style>

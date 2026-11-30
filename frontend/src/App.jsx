@@ -24,7 +24,7 @@ import { installViewportGuard } from './lib/viewport-guard.js'
 import { installChipDrag } from './lib/hchips.js'
 import { syncPushSubscription } from './lib/push.js'
 import { MOBILE, onAppActive, onAppForegroundChange } from './lib/mobile.js'
-import { bindWatchLifecycle, pushEndedToWatch, pushSyncToWatch, pushAckToWatch, watchAvailable, connectWatch, onWatchConnection, watchSessionPresenceReady, pushPhoneSessionPresence, preparePhoneWatchPresence } from './lib/watch-link.js'
+import { bindWatchLifecycle, pushEndedToWatch, pushSyncToWatch, pushV4SyncState, pushAckToWatch, watchAvailable, connectWatch, onWatchConnection, watchSessionPresenceReady, pushPhoneSessionPresence, preparePhoneWatchPresence } from './lib/watch-link.js'
 import { bindCurrentWorkoutWatchHandoff } from './lib/watch-current-workout.js'
 import { createPhoneWatchPresence } from './lib/watch-phone-presence.js'
 import { sendToWatch, pushRestToWatch } from './lib/watch-link.js'
@@ -33,7 +33,8 @@ import { watchSidOf } from './lib/session-resume.js'
 import { rememberClose } from './lib/watch-events.js'
 import { createDurableWatchLifecycle } from './lib/watch-commit.js'
 import { holdWatchOutbound, completeWatchInbox, drainWatchInbox, setWatchCommitStatus, prepareWatchCommandState, coverWatchCommandPlan } from './lib/watch-link.js'
-import { exitWorkoutEdit, startFlow, finishWorkoutFromWatch } from './sheets.jsx'
+import { exitWorkoutEdit, startFlow, finishWorkoutFromWatch, staleWorkoutRecoverySheet } from './sheets.jsx'
+import { analyzeStaleWorkout } from './lib/stale-workout.js'
 import Icon from './components/Icon.jsx'
 import WatchSaveReview from './components/WatchSaveReview.jsx'
 import TabBar from './components/TabBar.jsx'
@@ -93,8 +94,32 @@ function Shell() {
   const watchOn = isOn(S, 'watch')
   const watchForeground = useRef(false)
   const watchActiveSid = S.active && !S.active.editingWorkoutId ? watchSidOf(S.active) : ''
-  // Presence is a short foreground lease. Each reactivation advances the persisted generation
-  // before the inbox receiver binds, so events queued by an earlier app activation are stale.
+  // Presence stays active across screen lock / background while the workout is running,
+  // so the watch can keep syncing sets while the phone is locked in a pocket.
+  useEffect(() => {
+    if (!ready) return
+    const handled = new Set()
+    const check = () => {
+      const st = useStore.getState().S
+      const info = analyzeStaleWorkout(st.active)
+      if (!info) return
+      if (info.action === 'auto_discard') {
+        if (handled.has('discard:' + info.sid)) return
+        handled.add('discard:' + info.sid)
+        useStore.getState().update(s => { if (s.active && watchSidOf(s.active) === info.sid) s.active = null })
+        useUI.getState().stopRest()
+        useUI.getState().stopWork()
+        useUI.getState().toast('已自动清理上次未开始的空训练')
+        return
+      }
+      if (handled.has('prompt:' + info.sid)) return
+      handled.add('prompt:' + info.sid)
+      staleWorkoutRecoverySheet(info, { onContinue: () => handled.add('prompt:' + info.sid) })
+    }
+    check()
+    const off = onAppActive(check)
+    return () => { off?.() }
+  }, [ready])
   useEffect(() => {
     if (!MOBILE || !ready || !watchOn) return
     let nativeActive = true
@@ -103,7 +128,7 @@ function Shell() {
       getState: () => useStore.getState().S,
       update: fn => useStore.getState().update(fn, true, { skipWatchStamp: true }),
       checkpoint: () => useStore.getState().checkpointWatchState(),
-      isForeground: () => foreground,
+      isForeground: () => true,
       canSend: watchSessionPresenceReady,
       sendPresence: pushPhoneSessionPresence,
       sendSnapshot: state => preparePhoneWatchPresence(watchSidOf(state.active)),
@@ -111,17 +136,16 @@ function Shell() {
     const setForeground = active => {
       if (foreground === active) return
       foreground = watchForeground.current = active
-      if (active) presence.activate()
-      else presence.deactivate()
+      if (active) presence.reassert()
     }
     const visibility = () => setForeground(nativeActive && document.visibilityState !== 'hidden')
     document.addEventListener('visibilitychange', visibility)
     const offAppState = onAppForegroundChange(active => { nativeActive = active; visibility() })
-    if (foreground) presence.activate()
+    presence.activate()
     let connected = watchSessionPresenceReady()
     const offConnection = onWatchConnection(() => {
       const next = watchSessionPresenceReady()
-      if (foreground && next && !connected) presence.reassert()
+      if (next && !connected) presence.reassert()
       connected = next
     })
     const timer = setInterval(() => { if (foreground) presence.heartbeat() }, 5000)
@@ -172,6 +196,25 @@ function Shell() {
     broadcastPhoneRest({ enabled: MOBILE && ready && watchOn, active: S.active, timer: restTimer, stopIntent: restStop,
       update: fn => useStore.getState().update(fn), send: pushRestToWatch })
   }, [ready, watchOn, S.active?.start, restTimer?.endsAt, restTimer?.paused, restTimer?.ready, restTimer?.total, restStop])
+  // 手机中途增/删/换/重排动作或切换单位/强度量表/主题色时，单次推送 V4 结构状态给手表（300ms 防抖）。
+  const watchExerciseStructure = useMemo(() => {
+    const A = S.active
+    if (!watchActiveSid || !A?.entries?.length) return ''
+    return A.entries.map(e => `${e.entryInstanceId || ''}:${e.id || ''}:${e.name || ''}:${e.target?.restSec || ''}:${e.sg || ''}`).join('|') +
+      `|${S.unit || 'kg'}|${S.effortScale || ''}|${S.accent || ''}|${S.accentCustom || ''}`
+  }, [watchActiveSid, S.active?.entries, S.unit, S.effortScale, S.accent, S.accentCustom])
+  const lastWatchStructure = useRef({ sid: '', key: '' })
+  useEffect(() => {
+    if (!MOBILE || !ready || !watchOn || !watchActiveSid || !watchExerciseStructure) {
+      lastWatchStructure.current = { sid: watchActiveSid, key: watchExerciseStructure }
+      return
+    }
+    const prev = lastWatchStructure.current
+    lastWatchStructure.current = { sid: watchActiveSid, key: watchExerciseStructure }
+    if (prev.sid !== watchActiveSid || prev.key === watchExerciseStructure) return
+    const timer = setTimeout(() => { void pushV4SyncState(watchActiveSid) }, 300)
+    return () => clearTimeout(timer)
+  }, [ready, watchOn, watchActiveSid, watchExerciseStructure])
   // 原生悬浮窗：启动/回前台恢复持久样式，并用原生休息状态裁决旧 WebView 计时。
   const overlayStyle = S.overlayStyle === 'ring' ? 'ring' : 'card'
   useEffect(() => {

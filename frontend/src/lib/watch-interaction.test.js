@@ -96,21 +96,32 @@ describe('actual watch workout page wiring', () => {
     page.touchEnd({ changedTouches: [{ clientX: 100, clientY: 200 }] })
     expect(page.pageIndex).toBe(0)
   })
-  it('keeps 400 crown steps local and opens the official keyboard on the same page', () => {
-    const { page, ctx, s } = workout()
-    page.editWeight(); expect(page.selectedField).toBe('w')
-    for (let i = 0; i < 400; i++) page.onRotation({ delta: 1 })
-    expect(page.weightNum).toBe('0.5')
-    expect(s.workout.rows[0][0].w).toBe('')
-    expect(ctx.setRowValue).not.toHaveBeenCalled()
-    expect(ctx.replayPendingEvents).not.toHaveBeenCalled()
-    expect(ctx.save).not.toHaveBeenCalled()
-    page.editWeight(); expect(page.keypadOn).toBe(true)
-    expect(page.keypadValue).toBe('200')
-    page.closeNumberKeypad()
-    expect(ctx.router.push).not.toHaveBeenCalled()
+  it('gates high-frequency optical crown bursts so numbers stop immediately and never overshoot', () => {
+    vi.useFakeTimers()
+    try {
+      const { page, ctx, s } = workout()
+      const ticks = vi.fn()
+      ctx.crownTick = ticks
+      page.editWeight(); expect(page.selectedField).toBe('w')
+      // 10 rapid optical callbacks arriving every 20ms (~180ms total) must not jump 10 steps.
+      for (let i = 0; i < 10; i++) {
+        page.onRotation({ delta: 1, state: i === 0 ? 1 : 2 })
+        vi.advanceTimersByTime(20)
+      }
+      page.onRotation({ delta: 0, state: 3 })
+      expect(page.weightNum).toBe('1')
+      expect(ticks).toHaveBeenCalledTimes(2)
+      expect(s.workout.rows[0][0].w).toBe('')
+      expect(ctx.setRowValue).not.toHaveBeenCalled()
+      expect(ctx.replayPendingEvents).not.toHaveBeenCalled()
+      expect(ctx.save).not.toHaveBeenCalled()
+      page.editWeight(); expect(page.keypadOn).toBe(true)
+      expect(page.keypadValue).toBe('1')
+      page.closeNumberKeypad()
+      expect(ctx.router.push).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
   })
-  it('renders every rep from 2 through 10 during a rapid burst and stages one final V4 edit', async () => {
+  it('renders every rep 1:1 with paced crown detents and stages one final V4 edit after idle', async () => {
     vi.useFakeTimers()
     try {
       const { page, ctx, s } = workout()
@@ -126,17 +137,16 @@ describe('actual watch workout page wiring', () => {
         get: () => shown,
         set: value => { shown = value; rendered(value) },
       })
-      for (let i = 0; i < 9; i++) page.onRotation({ delta: 4, state: 2 })
-      expect(rendered).toHaveBeenCalledExactlyOnceWith('2')
-      expect(page.numberDraftOf().r).toBe('10')
-      await vi.advanceTimersByTimeAsync(69)
-      expect(page.repsNum).toBe('2')
-      await vi.advanceTimersByTimeAsync(1)
-      expect(page.repsNum).toBe('3')
-      await vi.advanceTimersByTimeAsync(279)
+      for (let i = 0; i < 9; i++) {
+        page.onRotation({ delta: 4, state: i === 0 ? 1 : 2 })
+        if (i < 8) await vi.advanceTimersByTimeAsync(120)
+      }
       expect(rendered.mock.calls.flat()).toEqual(['2', '3', '4', '5', '6', '7', '8', '9', '10'])
+      expect(page.numberDraftOf().r).toBe('10')
       expect(commit).not.toHaveBeenCalled()
       expect(ctx.stageSessionEvent).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(349)
+      expect(commit).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1)
       expect(commit).toHaveBeenCalledOnce()
       expect(ctx.stageSessionEvent).toHaveBeenCalledExactlyOnceWith(s, expect.objectContaining({
@@ -145,7 +155,7 @@ describe('actual watch workout page wiring', () => {
       expect(s.workout.rows[0][0].r).toBe('10')
     } finally { vi.useRealTimers() }
   })
-  it('saves a sustained burst after idle while the display finishes showing each weight increment', async () => {
+  it('saves a sustained crown adjustment after idle with exact 1:1 display and zero drift', async () => {
     vi.useFakeTimers()
     try {
       const { page, ctx, s } = workout()
@@ -157,22 +167,19 @@ describe('actual watch workout page wiring', () => {
         get: () => shown,
         set: value => { shown = value; rendered.push(value) },
       })
-      for (let batch = 0; batch < 50; batch++) {
-        for (let step = 0; step < 10; step++) page.onRotation({ delta: batch < 40 ? 1 : -1 })
-        await vi.advanceTimersByTimeAsync(70)
+      for (let step = 0; step < 30; step++) {
+        page.onRotation({ delta: step < 24 ? 1 : -1, state: step === 0 ? 1 : 2 })
+        if (step < 29) await vi.advanceTimersByTimeAsync(120)
       }
-      expect(page.numberDraftOf().w).toBe('150')
+      expect(page.numberDraftOf().w).toBe('9')
+      expect(page.weightNum).toBe('9')
       expect(s.workout.rows[0][0].w).toBe('')
-      await vi.advanceTimersByTimeAsync(279)
+      await vi.advanceTimersByTimeAsync(349)
       expect(commit).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1)
       expect(commit).toHaveBeenCalledOnce()
-      expect(s.workout.rows[0][0].w).toBe('150')
-      expect(Number(page.weightNum)).toBeLessThan(150)
-      await vi.advanceTimersByTimeAsync(2000)
-      expect(page.weightNum).toBe('150')
-      expect(rendered).toEqual(Array.from({ length: 300 }, (_, step) => String((step + 1) / 2)))
-      expect(commit).toHaveBeenCalledOnce()
+      expect(s.workout.rows[0][0].w).toBe('9')
+      expect(rendered).toHaveLength(30)
     } finally { vi.useRealTimers() }
   })
   it('coalesces a reversal and ignores detents beyond either bound', async () => {
@@ -183,15 +190,16 @@ describe('actual watch workout page wiring', () => {
       const row = s.workout.rows[0][0]
       row.r = '99998'
       page.editReps()
-      for (const delta of [1, 1, -1, -1, 1]) page.onRotation({ delta })
-      expect(page.repsNum).toBe('99999')
-      await vi.advanceTimersByTimeAsync(70)
+      for (const delta of [1, 1, -1, -1, 1]) {
+        page.onRotation({ delta, state: 2 })
+        await vi.advanceTimersByTimeAsync(120)
+      }
       expect(page.repsNum).toBe('99998')
-      await vi.advanceTimersByTimeAsync(280)
+      await vi.advanceTimersByTimeAsync(250)
       expect(commit).toHaveBeenCalledOnce()
       row.r = '0'
       page.updateNumbers()
-      page.onRotation({ delta: -1 })
+      page.onRotation({ delta: -1, state: 1 })
       await vi.advanceTimersByTimeAsync(400)
       expect(page.repsNum).toBe('0')
       expect(commit).toHaveBeenCalledOnce()

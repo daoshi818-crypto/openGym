@@ -11,6 +11,48 @@ export function rotationStep(ev) {
   }
   return ev.direction === true ? 1 : ev.direction === false ? -1 : 0
 }
+// Gate high-frequency BlueOS optical crown callbacks into crisp 1:1 detents:
+// - First nudge (state === 1 or after >= 140ms idle) fires immediately with zero lag.
+// - Continuous spin requires >= 95ms between steps (and >= 2 optical ticks below 120ms),
+//   preventing runaway overshoot and syncing 1:1 with linear micro-haptics.
+// - Reversing direction responds snappily after >= 55ms so correcting by 1 step feels exact.
+export function crownDetentStep(filter, ev, now = Date.now()) {
+  ev = ev?.detail && typeof ev.detail === 'object' ? ev.detail : ev
+  if (!filter || !ev) return 0
+  if (ev.state === 3) {
+    filter.active = false
+    filter.dir = 0
+    filter.ticks = 0
+    return 0
+  }
+  const dir = rotationStep(ev)
+  if (!dir) return 0
+  const dt = filter.lastStepAt != null ? now - filter.lastStepAt : Infinity
+  if (ev.state === 1 || !filter.active || dt >= 140) {
+    filter.active = true
+    filter.dir = dir
+    filter.ticks = 0
+    filter.lastStepAt = now
+    return dir
+  }
+  if (dir !== filter.dir) {
+    filter.dir = dir
+    filter.ticks = 0
+    if (dt >= 55) {
+      filter.lastStepAt = now
+      return dir
+    }
+    filter.ticks = 1
+    return 0
+  }
+  filter.ticks = (filter.ticks || 0) + 1
+  if (dt >= 120 || (dt >= 95 && filter.ticks >= 2)) {
+    filter.ticks = 0
+    filter.lastStepAt = now
+    return dir
+  }
+  return 0
+}
 export function valueStep(value, field, direction, configuredStep) {
   const raw = Number(configuredStep)
   const step = field === 'w' && Number.isFinite(raw) && raw >= 0.001 ? Math.round(raw * 1000) / 1000 : field === 'w' ? 0.5 : 1
