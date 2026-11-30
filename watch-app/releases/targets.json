@@ -1,9 +1,9 @@
 {
   "square": {
     "target": "watch-square",
-    "version": "0.6.45",
-    "versionCode": 64,
-    "file": "opengym-watch-0.6.45.rpk",
+    "version": "0.6.46",
+    "versionCode": 65,
+    "file": "opengym-watch-0.6.46.rpk",
     "status": "current"
   },
   "round": {

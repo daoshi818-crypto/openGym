@@ -135,6 +135,7 @@ for (let i=0;i<longNames.length;i++) {
 p=workout(s=>{s.workout.exercises[0].name=longNames[0];s.restUntil=Date.now()+90000});scene('51-long-rest','Workout',p,'长动作名休息 · 组号独立')
 p=workout();p.inputNotice='请先同步或恢复存储后再编辑';scene('52-input-warning','Workout',p,'错误提示 · 保留全宽')
 p=workout();p.pageIndex=0;scene('53-official-overview','Workout',p,'官方概览 · 当前与已完成动作')
+p=workout();p.pageIndex=0;p.toggleOverviewEx(p.overviewRows[0]);scene('88-overview-expanded','Workout',p,'概览 · 展开查看各组并点选跳转')
 scene('54-official-overview-actions','Workout',p,'官方结束控件 · 保留本地操作入口',true)
 p=workout();p.pageIndex=2;scene('55-official-numbers','Workout',p,'官方统计 · 数值')
 p=workout(s=>{s.hr={count:3,sum:360,max:150,min:100,last:110,sampleAt:Date.now(),bpmSeconds:{100:12,120:30,150:5}}});p.pageIndex=2;p.metricKind='pulse';scene('56-official-pulse','Workout',p,'心率统计 · 曲线尚未移植')

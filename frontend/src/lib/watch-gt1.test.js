@@ -304,4 +304,23 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     s.exIdx = 1; s.setIdx = 1; ctx.toggleSet(s, true)
     expect(ctx.nextUndone(s)).toEqual({ exIdx: 2, setIdx: 0 })
   })
+  it('expands sets inline on Overview screen and jumps directly to any tapped set', async () => {
+    const { p, ctx } = training('none')
+    ctx.replayPendingEvents = () => {}
+    p.pageIndex = 0
+    expect(p.overviewRows[0].expanded).toBe(false)
+    expect(p.overviewRows[0].sets).toEqual([])
+    p.toggleOverviewEx(p.overviewRows[0])
+    expect(p.overviewRows[0].expanded).toBe(true)
+    expect(p.overviewRows[0].sets).toHaveLength(4)
+    expect(p.overviewRows[0].sets[2]).toMatchObject({ no: '#3', setIdx: 2 })
+    await p.jumpOverviewSet(p.overviewRows[0].sets[2])
+    expect(ctx.loadState().exIdx).toBe(0)
+    expect(ctx.loadState().setIdx).toBe(2)
+    expect(p.pageIndex).toBe(1)
+    expect(ctx.loadState().pendingEdits.at(-1)).toMatchObject({ t: 'focus', ex: 0, set: 3 })
+    p.toggleOverviewEx(p.overviewRows[0])
+    expect(p.overviewRows[0].expanded).toBe(false)
+    expect(p.overviewRows[0].sets).toEqual([])
+  })
 })

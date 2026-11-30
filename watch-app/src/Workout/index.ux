@@ -32,6 +32,7 @@ const NUMBER_STEP_MS = 70
 const NUMBER_CATCHUP_MS = 16
 const NUMBER_IDLE_MS = 350
 const IDLE_PROMPT_MS = 20 * 60 * 1000
+const EMPTY_SETS = []
 
 const pageDefinition = {
   // Native reactiveMap retains proxies until Page destruction. Business documents
@@ -85,11 +86,28 @@ const pageDefinition = {
   },
   crownFilterOf() {
     const owner = this.sessionModel || this
-    return owner.crownFilter ||= { active: false, dir: 0, ticks: 0, lastStepAt: null }
+    return owner.crownFilter ||= { active: false, dir: 0, ticks: 0, lastStepAt: null, paintLocked: false, paintTimer: null, lastLogAt: 0 }
   },
   resetCrownFilter() {
     const f = this.crownFilterOf()
+    if (f.paintTimer != null) clearTimeout(f.paintTimer)
     f.active = false; f.dir = 0; f.ticks = 0; f.lastStepAt = null
+    f.paintLocked = false; f.paintTimer = null
+  },
+  armCrownPaintGate() {
+    const f = this.crownFilterOf()
+    if (f.paintTimer != null) clearTimeout(f.paintTimer)
+    f.paintLocked = true
+    f.paintTimer = setTimeout(() => {
+      f.paintTimer = null
+      f.paintLocked = false
+    }, 55)
+  },
+  logCrownStep(detail) {
+    const f = this.crownFilterOf(), now = Date.now()
+    if (now - (f.lastLogAt || 0) < 500) return
+    f.lastLogAt = now
+    this.logInteraction('crown_input', { detail, type: String(this.pageIndex) })
   },
   updateNumbers() {
     const draft = numberDraft(this.stateOf(), this.numberDraftOf())
@@ -122,7 +140,8 @@ const pageDefinition = {
     restProgLabel: '',
     restExerciseName: '',
     nextLabel: '',
-    nextDetails: '', nextTargetLabel: '', nextExerciseName: '', nextSetLabel: '', nextValuesLabel: '', effortNumber: '—',
+    nextDetails: '', nextTargetLabel: '', nextExerciseName: '', nextSetLabel: '', nextValuesLabel: '', nextCompactMeta: '', effortNumber: '—',
+    overviewExpanded: '',
     hrLabel: '心率 --', weightUnit: 'kg',
     syncLabel: '',
     diagnosticOn: false, diagnosticPage: 0, diagnosticTitle: '', diagnosticText: '',
@@ -275,40 +294,53 @@ const pageDefinition = {
     if (this.closeSaving || this.stateOf()?.closeIntent) return
     ev = ev?.detail && typeof ev.detail === 'object' ? ev.detail : ev
     if (!ev || this.visible === false) return
-    if (ev.state === 3) { crownDetentStep(this.crownFilterOf(), ev, Date.now()); return }
     const filter = this.crownFilterOf()
+    if (ev.state === 3) { crownDetentStep(filter, ev, Date.now()); return }
     if (this.keypadOn) {
       const direction = crownDetentStep(filter, ev, Date.now())
       if (direction) {
         this.keypadBuffer = valueStep(this.keypadBuffer, this.keypadField, direction, this.weightStep)
         this.keypadValue = this.keypadBuffer; this.keypadReplace = false
+        this.armCrownPaintGate()
         crownTick()
       }
       return
     }
-    this.logInteraction('crown_input', { detail: this.selectedField || (this.isRest ? 'rest' : 'page'), type: String(this.pageIndex) })
     if (this.pageIndex === 2 && !this.effortOn && !this.closeMode && !this.diagnosticOn) {
       const direction = crownDetentStep(filter, ev, Date.now())
-      if (direction) { crownTick(); this.stepMetrics(direction) }
+      if (direction) {
+        this.armCrownPaintGate()
+        crownTick()
+        this.stepMetrics(direction)
+        this.logCrownStep('page')
+      }
       return
     }
     if (this.diagnosticOn) return
     if (ev && this.effortOn) {
       const d = crownDetentStep(filter, ev, Date.now())
-      if (d) { crownTick(); this.effortMove(d > 0 ? 1 : -1) }
+      if (d) {
+        this.armCrownPaintGate()
+        crownTick()
+        this.effortMove(d > 0 ? 1 : -1)
+        this.logCrownStep('effort')
+      }
       return
     }
     if (this.menuOn || this.closeMode || this.pageIndex !== 1 || this.paused || this.lastOpen || this.finishOn) return
     if (this.isRest || this.restCrownDirty) {
       const delta = crownDetentStep(filter, ev, Date.now())
       if (!delta) return
+      this.armCrownPaintGate()
       crownTick()
       this.queueRestNudge(delta > 0 ? 5 : -5)
+      this.logCrownStep('rest')
       return
     }
     if (!this.selectedField || !this.fieldTarget) return
     const delta = crownDetentStep(filter, ev, Date.now())
     if (!delta) return
+    this.logCrownStep(this.selectedField)
     return this.adjustSelectedField(delta)
   },
   onBackPress() {
@@ -437,6 +469,7 @@ const pageDefinition = {
   onHide() {
     if (this.crownFocusTimer != null) clearTimeout(this.crownFocusTimer)
     this.crownFocusTimer = null
+    this.resetCrownFilter()
     this.logInteraction('page_hide', {}, true)
     this.cancelSetDotPick()
     this.touchCancel()
@@ -456,6 +489,7 @@ const pageDefinition = {
     rpcOwner.rpcDetach = null
     if (this.crownFocusTimer != null) clearTimeout(this.crownFocusTimer)
     this.crownFocusTimer = null
+    this.resetCrownFilter()
     this.logInteraction('page_destroy', {}, true)
     this.cancelSetDotPick()
     this.visible = false
@@ -912,11 +946,12 @@ const pageDefinition = {
     }
     if (!changeNumber(draft, field, value)) return
     this.numberGenerationOf(this.numberGenerationOf() + 1)
-    // Apply 1:1 with the detent filter so the number stops the instant the finger stops
-    // and every visible increment pairs with one crisp linear haptic pulse.
+    // Apply 1:1 with the detent filter + paint gate so every visible increment
+    // actually commits to the screen before the next crown detent or haptic fires.
     this.cancelNumberCrown()
     if (field === 'w') this.weightNum = value
     else this.repsNum = value
+    this.armCrownPaintGate()
     crownTick()
     this.scheduleNumberDraftFlush()
   },
@@ -1825,9 +1860,11 @@ const pageDefinition = {
       this.nextExerciseName = ne.name
       this.nextSetLabel = (nextTag ? nextTag + ' · ' : '') + '第 ' + (next.setIdx + 1) + ' / ' + (s.workout.rows[next.exIdx] || []).length + ' 组'
       this.nextValuesLabel = w && r ? w + ' × ' + r : (w || r || '待填写')
+      const compactVal = w && r ? w + '×' + r : (w || r || '')
+      this.nextCompactMeta = (nextTag ? nextTag + ' ' : '') + (next.setIdx + 1) + '/' + (s.workout.rows[next.exIdx] || []).length + (compactVal ? ' · ' + compactVal : '')
       this.nextLabel = next.exIdx !== (completed ? completed.exIdx : s.exIdx) ? '下一动作 · ' + ne.name : '下一组'
       this.nextDetails = '第 ' + (next.setIdx + 1) + ' / ' + (s.workout.rows[next.exIdx] || []).length + ' 组 · ' + (w && r ? w + ' × ' + r : (w || r || '待填写'))
-    } else { this.nextLabel = '本次训练已完成'; this.nextExerciseName = '所有组已完成'; this.nextDetails = this.restProgLabel; this.nextTargetLabel = this.nextLabel; this.nextSetLabel = ''; this.nextValuesLabel = this.nextDetails }
+    } else { this.nextLabel = '本次训练已完成'; this.nextExerciseName = '所有组已完成'; this.nextDetails = this.restProgLabel; this.nextTargetLabel = this.nextLabel; this.nextSetLabel = ''; this.nextValuesLabel = this.nextDetails; this.nextCompactMeta = this.restProgLabel }
 
     const completedEx = completed ? s.workout.exercises[completed.exIdx] : null
     const completedRow = completed ? (s.workout.rows[completed.exIdx] || [])[completed.setIdx] : null
@@ -1916,12 +1953,33 @@ const pageDefinition = {
       next = row && !row.done ? { exIdx: s.exIdx, setIdx: s.setIdx } : nextUndone(s)
     }
     let done = 0, total = 0
+    const unit = s.weightUnit || 'kg'
     this.displayRows('overviewRows', s.workout.exercises.map((ex, i) => {
       const rows = s.workout.rows[i] || [], n = rows.filter(r => r.done).length
       done += n; total += rows.length
       const partner = this.supersetPartner(s, i)
-      return { key: ex.entryInstanceId || String(i), index: i, name: ex.name, count: n + '/' + rows.length + (partner ? ' · 超级组' : ''),
-        current: i === s.exIdx, finished: rows.length > 0 && n === rows.length }
+      const key = ex.entryInstanceId || String(i)
+      const expanded = this.overviewExpanded === key
+      const timed = this.isTimed(ex)
+      const sets = expanded ? rows.map((row, j) => {
+        const w = row && row.w !== '' && row.w != null ? row.w + unit : ''
+        const r = row && row.r !== '' && row.r != null ? row.r + (timed ? '秒' : '次') : ''
+        const tag = this.rowTag(row)
+        const val = w && r ? w + ' × ' + r : (w || r || '待填写')
+        return {
+          key: row.setId || (key + ':' + j),
+          exKey: key,
+          exIdx: i,
+          setId: row.setId || '',
+          setIdx: j,
+          no: '#' + (j + 1),
+          txt: tag ? tag + ' · ' + val : val,
+          done: !!row.done,
+          current: i === s.exIdx && j === s.setIdx,
+        }
+      }) : EMPTY_SETS
+      return { key, index: i, name: ex.name, count: n + '/' + rows.length + (partner ? ' · 超级组' : ''),
+        current: i === s.exIdx, finished: rows.length > 0 && n === rows.length, expanded, sets }
     }))
     this.doneTotal = done + '/' + total
     this.nextOfficial = next ? s.workout.exercises[next.exIdx].name + '，第 ' + (next.setIdx + 1) + ' 组' : '所有组已完成'
@@ -1945,6 +2003,31 @@ const pageDefinition = {
     this.hasPulse = hasPulse
     this.metricPages = (hasPulse ? ['numbers','pulse','effort','zones','muscles'] : ['numbers','effort','muscles']).map(key => ({key}))
     this.metricIndex = 0; this.metricKind = 'numbers'
+  },
+  toggleOverviewEx(item) {
+    if (this.interactionBlocked() || !item) return
+    this.markActivity()
+    this.overviewExpanded = this.overviewExpanded === item.key ? '' : item.key
+    this.updateOfficialViews()
+  },
+  async jumpOverviewSet(setRow) {
+    if (this.interactionBlocked() || this.localCommitPending || !setRow) return
+    this.markActivity()
+    const exKey = setRow.exKey, setId = setRow.setId, fallbackIdx = setRow.exIdx, fallbackSet = setRow.setIdx
+    return commitPageAction(this, function() {
+      const s = this.stateOf()
+      let index = s.workout.exercises.findIndex(ex => (ex.entryInstanceId || '') === exKey)
+      if (index < 0 && Number.isInteger(fallbackIdx) && s.workout.exercises[fallbackIdx]) index = fallbackIdx
+      if (index < 0) throw new Error('该动作已被删除')
+      const rows = s.workout.rows[index] || []
+      let set = setId ? rows.findIndex(r => r.setId === setId) : -1
+      if (set < 0 && Number.isInteger(fallbackSet) && rows[fallbackSet]) set = fallbackSet
+      if (set < 0 || !rows[set]) throw new Error('该组已被删除')
+      s.exIdx = index; s.setIdx = set; s.focusAt = Date.now()
+      this.autoFocusEx = index; this.autoFocusSet = set; this.autoFocusIgnoreUntil = 0
+      stageSessionEvent(s, { t: 'focus', sid: s.sid, entryInstanceId: s.workout.exercises[index].entryInstanceId, setId: rows[set].setId, ex: index, set: set + 1, at: s.focusAt, source: 'watch' })
+      this.clearFieldSelection(); this.pageIndex = 1; this.refresh()
+    }, { commitSessionAction, loadState, replayPendingEvents, pageDefinition })
   },
   async jumpOverview(item) {
     if (this.interactionBlocked() || this.localCommitPending) return
@@ -2292,7 +2375,7 @@ export default pageDefinition
   <div class="pager" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn }}">
     <div class="screen overview-screen" show="{{ pageIndex === 0 }}">
       <list class="overview-scroll"><list-item type="overview-title" class="overview-head"><text class="overview-name">{{ finishName }}</text><text class="quiet">{{ doneTotal }} 组</text></list-item>
-        <list-item type="exercise" class="overview-row {{ item.current ? 'overview-current' : '' }}" for="{{ item in overviewRows }}" tid="key" onclick="jumpOverview(item)"><div class="exercise-mark"><image class="mark-icon" src="/common/icons/wear-play-accent.svg" if="{{ item.current }}" /><image class="mark-icon" src="/common/icons/wear-check.svg" if="{{ !item.current && item.finished }}" /></div><div class="overview-copy"><text class="overview-ex {{ item.finished ? 'muted' : '' }}">{{ item.name }}</text><text class="overview-count">{{ item.count }}</text></div></list-item>
+        <list-item type="exercise" class="overview-row {{ item.current ? 'overview-current' : '' }}" style="border-color: {{ item.current ? accentColor : '#2A2A2D' }};" for="{{ item in overviewRows }}" tid="key"><div class="overview-top"><div class="overview-main" onclick="jumpOverview(item)"><div class="exercise-mark"><image class="mark-icon" src="/common/icons/wear-play-accent.svg" if="{{ item.current }}" /><image class="mark-icon" src="/common/icons/wear-check.svg" if="{{ !item.current && item.finished }}" /></div><div class="overview-copy"><text class="overview-ex {{ item.finished ? 'muted' : '' }}">{{ item.name }}</text><text class="overview-count">{{ item.count }}</text></div></div><div class="overview-toggle {{ item.expanded ? 'overview-toggle-open' : '' }}" style="border-color: {{ item.expanded ? accentColor : '#38383C' }};" onclick="toggleOverviewEx(item)"><image class="overview-chevron" src="{{ item.expanded ? '/common/icons/chevron-up.svg' : '/common/icons/chevron-down.svg' }}" /></div></div><div class="overview-sets" if="{{ item.expanded }}"><div class="overview-set-row {{ setRow.current ? 'overview-set-current' : '' }}" style="border-color: {{ setRow.current ? accentColor : '#242428' }};" for="{{ setRow in item.sets }}" tid="key" onclick="jumpOverviewSet(setRow)"><text class="overview-set-no {{ setRow.done ? 'overview-set-done' : '' }}" style="color: {{ setRow.done ? '#8D8D93' : accentColor }};">{{ setRow.no }}</text><text class="overview-set-txt {{ setRow.done ? 'muted' : '' }}">{{ setRow.txt }}</text><image class="overview-set-check" src="/common/icons/wear-check.svg" if="{{ setRow.done }}" /></div></div></list-item>
         <list-item type="overview-actions" class="overview-actions"><text class="quiet sync-line" if="{{ closeError || syncLabel }}">{{ closeError || syncLabel }}</text><input class="finish-button" style="border-color: {{ accentColor }}; color: {{ accentColor }};" type="button" value="结束训练" onclick="askEnd" /><input class="row-button danger" type="button" value="放弃训练" onclick="askAbandon" /></list-item>
       </list>
     </div>
@@ -2306,8 +2389,8 @@ export default pageDefinition
       </div>
       <div class="rest-content" if="{{ isRest }}"><div class="countdown-row"><text class="rest {{ restWarn ? 'rest-warning' : '' }}" style="color: {{ restWarn ? '#FF9F0A' : accentColor }};">{{ restLabel }}</text></div><div class="time-track"><div class="time-fill" style="width: {{ restPercent }}; background-color: {{ restWarn ? '#FF9F0A' : accentColor }};"></div></div>
         <div class="rrow"><input class="edge-button" type="button" value="−15" onclick="onRestMinus" /><div class="skip-button" onclick="onSkipRest"><image class="button-icon" src="/common/icons/wear-next.svg" /><text class="button-word">跳过</text></div><input class="edge-button" type="button" value="+15" onclick="onRestPlus" /></div>
-        <div class="up-next" onclick="openNextExercise"><div class="up-next-head"><text class="next-name">{{ nextExerciseName }}</text><text class="next-label" style="color: {{ accentColor }};">下一组</text></div><div class="next-meta"><text class="next-set">{{ nextSetLabel }}</text><text class="next-values {{ nextValuesLabel.length > 17 ? 'next-values-long' : '' }}">{{ nextValuesLabel }}</text></div></div>
-        <div class="effort-slot"><div class="rest-util-pill {{ effortEntryOn ? 'rest-util-half' : 'rest-util-full' }}" onclick="onUndoLastSet"><image class="util-icon" src="/common/icons/wear-undo-amber.svg" /><text class="util-undo-text">撤回上组</text></div><div class="rest-util-pill rest-util-half {{ effortNumber !== '—' ? 'rest-util-rated' : '' }}" if="{{ effortEntryOn }}" onclick="openEffort"><text class="util-effort-text" style="color: {{ effortNumber !== '—' ? accentColor : '#D1D1D6' }};">{{ effortNumber !== '—' ? effortEntryText : '登记强度 ›' }}</text></div></div>
+        <div class="up-next" onclick="openNextExercise"><text class="next-badge" style="color: {{ accentColor }};">下组</text><text class="next-name">{{ nextExerciseName }}</text><text class="next-compact">{{ nextCompactMeta }}</text></div>
+        <div class="effort-slot"><div class="rest-util-pill {{ effortEntryOn ? 'rest-util-half' : 'rest-util-full' }}" onclick="onUndoLastSet"><image class="util-icon" src="/common/icons/wear-undo-amber.svg" /><text class="util-undo-text">撤回上组</text></div><div class="rest-util-pill rest-util-half {{ effortNumber !== '—' ? 'rest-util-rated' : '' }}" if="{{ effortEntryOn }}" onclick="openEffort"><text class="util-effort-text" style="color: {{ effortNumber !== '—' ? accentColor : '#A1A1A6' }};">{{ effortNumber !== '—' ? effortEntryText : '登记强度 ›' }}</text></div></div>
       </div>
     </div>
     <div class="screen metrics-screen" show="{{ pageIndex === 2 }}"><div class="metrics-main" if="{{ metricKind === 'numbers' }}"><text class="metric-time {{ elapsedLabel.length > 5 ? 'metric-time-long' : '' }}">{{ elapsedLabel }}</text><div class="metric-line"><text class="metric-number red">{{ hrNumber }}</text><image class="metric-heart" src="/common/icons/wear-heart-red.svg" /></div><div class="metric-line"><text class="metric-number {{ kcalLabel.length > 5 ? 'metric-number-long' : '' }}">{{ kcalLabel }}</text><text class="metric-unit">KCAL</text></div><div class="metric-line" if="{{ volumeLabel !== '0' }}"><text class="metric-number {{ volumeLabel.length > 7 ? 'metric-number-long' : '' }}">{{ volumeLabel }}</text><text class="metric-unit">{{ weightUnit }}</text></div><div class="metric-line"><text class="metric-number {{ doneTotal.length > 8 ? 'metric-number-long' : '' }}">{{ doneTotal }}</text><text class="metric-unit">组数</text></div></div>
@@ -2357,13 +2440,25 @@ export default pageDefinition
 .overview-head { width: 336px; flex-direction: column; align-items: center; margin-bottom: 5px; }
 .overview-name { width: 328px; font-size: 22px; line-height: 28px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 2; }
 .quiet { color: #8D8D93; font-size: 19px; line-height: 26px; text-align: center; lines: 2; }
-.overview-row { width: 336px; min-height: 68px; padding: 9px 11px; background-color: #1C1C1E; border-radius: 19px; margin-bottom: 6px; flex-direction: row; align-items: center; border-width: 2px; border-color: #2A2A2D; }
+.overview-row { width: 336px; min-height: 68px; padding: 9px 10px; background-color: #1C1C1E; border-radius: 19px; margin-bottom: 6px; flex-direction: column; border-width: 2px; border-color: #2A2A2D; }
 .overview-current { background-color: #23281A; border-color: #A3E635; }
-.exercise-mark { width: 48px; height: 48px; border-radius: 12px; background-color: #262629; border-width: 1px; border-color: #36363A; align-items: center; justify-content: center; margin-right: 13px; }
-.mark-icon { width: 19px; height: 19px; }
+.overview-top { width: 312px; min-height: 50px; flex-direction: row; align-items: center; }
+.overview-main { flex: 1; min-width: 0px; flex-direction: row; align-items: center; }
+.exercise-mark { width: 42px; height: 42px; border-radius: 12px; background-color: #262629; border-width: 1px; border-color: #36363A; align-items: center; justify-content: center; margin-right: 10px; }
+.mark-icon { width: 18px; height: 18px; }
 .overview-copy { flex: 1; min-width: 0px; flex-direction: column; }
-.overview-ex { font-size: 21px; font-weight: bold; color: #FFFFFF; lines: 2; text-overflow: ellipsis; }
-.overview-count { font-size: 19px; color: #8D8D93; }
+.overview-ex { font-size: 20px; font-weight: bold; color: #FFFFFF; lines: 2; text-overflow: ellipsis; }
+.overview-count { font-size: 18px; color: #8D8D93; }
+.overview-toggle { width: 44px; height: 44px; border-radius: 22px; background-color: #262629; border-width: 1px; border-color: #38383C; align-items: center; justify-content: center; margin-left: 8px; }
+.overview-toggle-open { background-color: #1E290D; }
+.overview-chevron { width: 20px; height: 20px; }
+.overview-sets { width: 312px; flex-direction: column; margin-top: 8px; padding-top: 8px; border-top-width: 1px; border-top-color: #2C2C30; }
+.overview-set-row { width: 312px; height: 44px; padding: 0px 10px; border-radius: 12px; background-color: #141416; border-width: 1px; border-color: #242428; flex-direction: row; align-items: center; margin-bottom: 5px; }
+.overview-set-current { background-color: #1D260C; }
+.overview-set-no { width: 42px; font-size: 16px; font-weight: bold; color: #A3E635; lines: 1; }
+.overview-set-done { color: #8D8D93; }
+.overview-set-txt { flex: 1; font-size: 17px; color: #FFFFFF; lines: 1; text-overflow: ellipsis; }
+.overview-set-check { width: 16px; height: 16px; margin-left: 6px; }
 .muted { color: #8D8D93; }
 .overview-actions { width: 336px; flex-direction: column; align-items: center; }
 .sync-line { margin-top: 10px; margin-bottom: 6px; }
@@ -2392,34 +2487,30 @@ export default pageDefinition
 .primary-button { width: 220px; height: 64px; border-radius: 32px; background-color: #A3E635; align-items: center; justify-content: center; }
 .primary-word { font-size: 24px; font-weight: bold; color: #0C0E12; lines: 1; }
 .rest-content { width: 344px; height: 356px; flex-direction: column; align-items: center; justify-content: space-between; }
-.countdown-row { width: 344px; min-height: 104px; flex-direction: row; align-items: center; justify-content: center; }
-.rest { flex: 1; height: 100px; line-height: 98px; font-size: 90px; font-weight: bold; color: #A3E635; text-align: center; lines: 1; }
+.countdown-row { width: 344px; min-height: 124px; flex-direction: row; align-items: center; justify-content: center; }
+.rest { flex: 1; height: 116px; line-height: 112px; font-size: 106px; font-weight: bold; color: #A3E635; text-align: center; lines: 1; }
 .rest-warning { color: #FF9F0A; }
-.time-track { width: 316px; height: 8px; border-radius: 4px; background-color: #242428; margin-bottom: 10px; }
-.time-fill { height: 8px; border-radius: 4px; background-color: #A3E635; }
+.time-track { width: 320px; height: 10px; border-radius: 5px; background-color: #202024; margin-bottom: 14px; }
+.time-fill { height: 10px; border-radius: 5px; background-color: #A3E635; }
 .hold-fill { height: 8px; border-radius: 4px; background-color: #A3E635; }
 .hold-box { width: 344px; height: 120px; border-radius: 19px; background-color: #141A08; border-width: 2px; border-color: #2E4210; flex-direction: column; align-items: center; justify-content: center; padding: 8px 14px; }
 .hold-time { width: 316px; height: 74px; line-height: 72px; font-size: 64px; font-weight: bold; color: #A3E635; text-align: center; lines: 1; }
 .hold-track { width: 296px; height: 8px; border-radius: 4px; background-color: #2C2C2E; margin-top: 8px; }
-.rrow { width: 344px; height: 64px; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.edge-button { width: 60px; height: 60px; border-radius: 30px; background-color: #1C1C1E; border-width: 1px; border-color: #2E2E32; font-size: 20px; font-weight: bold; color: #E5E5EA; align-items: center; justify-content: center; }
-.skip-button { width: 208px; height: 62px; border-radius: 31px; background-color: #242428; border-width: 1px; border-color: #36363B; align-items: center; justify-content: center; }
-.up-next { width: 336px; height: 76px; padding: 8px 14px; border-radius: 18px; background-color: #141416; border-width: 1px; border-color: #232327; flex-direction: column; justify-content: space-between; margin-bottom: 10px; }
-.up-next-head { width: 308px; height: 26px; flex-direction: row; justify-content: space-between; align-items: center; }
-.next-name { flex: 1; height: 26px; line-height: 26px; font-size: 18px; font-weight: bold; color: #FFFFFF; lines: 1; text-overflow: ellipsis; }
-.next-label { color: #A3E635; height: 24px; line-height: 24px; font-size: 15px; font-weight: bold; margin-left: 8px; }
-.next-meta { width: 308px; height: 26px; flex-direction: row; align-items: center; justify-content: space-between; }
-.next-set { width: 132px; height: 24px; line-height: 24px; font-size: 16px; color: #8D8D93; lines: 1; text-overflow: ellipsis; }
-.next-values { width: 172px; height: 24px; line-height: 24px; color: #E5E5EA; font-size: 17px; font-weight: bold; text-align: right; lines: 1; text-overflow: ellipsis; }
-.next-values-long { font-size: 14px; }
-.effort-slot { width: 336px; height: 48px; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 0px; }
-.rest-util-pill { height: 46px; border-radius: 23px; background-color: #18181B; border-width: 1px; border-color: #2C2C2E; flex-direction: row; align-items: center; justify-content: center; }
-.rest-util-half { width: 163px; }
+.rrow { width: 344px; height: 68px; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.edge-button { width: 56px; height: 56px; border-radius: 28px; background-color: #161619; border-width: 1px; border-color: #2A2A2E; font-size: 18px; font-weight: bold; color: #C7C7CC; align-items: center; justify-content: center; }
+.skip-button { width: 214px; height: 66px; border-radius: 33px; background-color: #2C2C32; border-width: 1px; border-color: #484852; align-items: center; justify-content: center; }
+.up-next { width: 336px; height: 46px; padding: 0px 12px; border-radius: 14px; background-color: #111114; border-width: 1px; border-color: #1F1F24; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.next-badge { height: 22px; line-height: 22px; font-size: 14px; font-weight: bold; color: #A3E635; margin-right: 6px; lines: 1; }
+.next-name { flex: 1; height: 24px; line-height: 24px; font-size: 16px; font-weight: bold; color: #E5E5EA; lines: 1; text-overflow: ellipsis; }
+.next-compact { max-width: 148px; height: 24px; line-height: 24px; color: #8D8D93; font-size: 15px; text-align: right; margin-left: 8px; lines: 1; text-overflow: ellipsis; }
+.effort-slot { width: 336px; height: 38px; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 0px; }
+.rest-util-pill { height: 36px; border-radius: 18px; background-color: #121215; border-width: 1px; border-color: #242428; flex-direction: row; align-items: center; justify-content: center; }
+.rest-util-half { width: 164px; }
 .rest-util-full { width: 336px; }
-.rest-util-rated { background-color: #1D290A; border-color: #4B6D16; }
-.util-icon { width: 19px; height: 19px; margin-right: 6px; }
-.util-undo-text { font-size: 18px; font-weight: bold; color: #FF9F0A; lines: 1; }
-.util-effort-text { font-size: 18px; font-weight: bold; color: #D1D1D6; lines: 1; }
+.rest-util-rated { background-color: #1B2609; border-color: #456514; }
+.util-icon { width: 15px; height: 15px; margin-right: 5px; }
+.util-undo-text { font-size: 15px; font-weight: bold; color: #E89614; lines: 1; }
+.util-effort-text { font-size: 15px; font-weight: bold; color: #A1A1A6; lines: 1; }
 .idle-card { width: 336px; padding: 24px 16px; border-radius: 24px; background-color: #141416; border-width: 1px; border-color: #2C2C2E; flex-direction: column; align-items: center; }
 .metrics-main { width: 334px; height: 356px; flex-direction: column; }
 .metric-time { width: 334px; height: 94px; line-height: 94px; font-size: 80px; color: #FFD60A; font-weight: bold; lines: 1; }

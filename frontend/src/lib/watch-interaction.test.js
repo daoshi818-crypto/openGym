@@ -155,6 +155,38 @@ describe('actual watch workout page wiring', () => {
       expect(s.workout.rows[0][0].r).toBe('10')
     } finally { vi.useRealTimers() }
   })
+  it('keeps reps crown haptics and display strictly 1:1 under choppy state:1/3 bursts and stalled paints', () => {
+    vi.useFakeTimers()
+    try {
+      const { page, ctx, s } = workout()
+      s.workout.rows[0][0].r = '8'
+      const ticks = vi.fn()
+      ctx.crownTick = ticks
+      page.editReps()
+      const rendered = []
+      let shown = page.repsNum
+      Object.defineProperty(page, 'repsNum', {
+        get: () => shown,
+        set: value => { shown = value; rendered.push(value) },
+      })
+      // Simulate choppy firmware state:1 -> state:3 bursts every 25ms across 250ms (t=0..250).
+      for (let i = 0; i <= 10; i++) {
+        page.onRotation({ delta: 1, state: 1 })
+        page.onRotation({ delta: 0, state: 3 })
+        if (i < 10) vi.advanceTimersByTime(25)
+      }
+      // Every vibration must correspond 1:1 with a rendered increment (zero drift/overshoot).
+      expect(rendered).toEqual(['9', '10', '11'])
+      expect(ticks).toHaveBeenCalledTimes(rendered.length)
+      expect(page.numberDraftOf().r).toBe('11')
+      // While paint gate is locked (timers stalled), extra bursts must neither vibrate nor mutate reps.
+      page.armCrownPaintGate()
+      for (let i = 0; i < 5; i++) page.onRotation({ delta: 1, state: 1 })
+      expect(rendered).toEqual(['9', '10', '11'])
+      expect(ticks).toHaveBeenCalledTimes(3)
+      expect(page.numberDraftOf().r).toBe('11')
+    } finally { vi.useRealTimers() }
+  })
   it('saves a sustained crown adjustment after idle with exact 1:1 display and zero drift', async () => {
     vi.useFakeTimers()
     try {
