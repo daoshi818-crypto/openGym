@@ -1380,7 +1380,11 @@ function ActiveWorkout() {
     update(s => { if (s.active) s.active.cur = idx })
     const a = useStore.getState().S.active
     const id = watchSidOf(a)
-    if (id) pushFocusToWatch(id, idx)
+    if (id) {
+      const rows = a?.entries?.[idx]?.sets?.filter(r => !isWarmupRow(r)) || []
+      const first = rows.findIndex(r => !r.done)
+      pushFocusToWatch(id, idx, first >= 0 ? first + 1 : 1)
+    }
   }
   const advanceFocusUnit = () => update(s => {
     if (!s.active) return
@@ -2087,12 +2091,12 @@ function ActiveWorkout() {
     }
     const at = Date.now()
     update(s => {
-      if (!s.active || !['w', 'r', 'reps'].includes(f)) return
+      if (!s.active || !['w', 'r', 'reps', 'sec'].includes(f)) return
       s.active.watchVersions ||= {}
       s.active.watchVersions[[s.active.entries[idx].entryInstanceId || idx, s.active.entries[idx].sets[i].setId || set, f === 'w' ? 'weight' : 'reps'].join(':')] = at
     })
     if (f === 'w') pushWeightToWatch(sid, idx, set, v)
-    else if (f === 'r' || f === 'reps') pushRepsToWatch(sid, idx, set, v)
+    else if (f === 'r' || f === 'reps' || f === 'sec') pushRepsToWatch(sid, idx, set, v)
   }
   // 组号（1 起）：该行在"非热身行"里的序号——与手表计划的 set 编号同一套。
   const workSetOrdinal = (entry, i) => {

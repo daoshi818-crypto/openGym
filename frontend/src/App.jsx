@@ -30,6 +30,8 @@ import { createPhoneWatchPresence } from './lib/watch-phone-presence.js'
 import { sendToWatch, pushRestToWatch } from './lib/watch-link.js'
 import { restContextOf, restContextWire } from './lib/rest-context.js'
 import { watchSidOf } from './lib/session-resume.js'
+import { effortOf } from './lib/history.js'
+import { isWarmupRow } from './lib/workout-model.js'
 import { rememberClose } from './lib/watch-events.js'
 import { createDurableWatchLifecycle } from './lib/watch-commit.js'
 import { holdWatchOutbound, completeWatchInbox, drainWatchInbox, setWatchCommitStatus, prepareWatchCommandState, coverWatchCommandPlan } from './lib/watch-link.js'
@@ -196,13 +198,17 @@ function Shell() {
     broadcastPhoneRest({ enabled: MOBILE && ready && watchOn, active: S.active, timer: restTimer, stopIntent: restStop,
       update: fn => useStore.getState().update(fn), send: pushRestToWatch })
   }, [ready, watchOn, S.active?.start, restTimer?.endsAt, restTimer?.paused, restTimer?.ready, restTimer?.total, restStop])
-  // 手机中途增/删/换/重排动作或切换单位/强度量表/主题色时，单次推送 V4 结构状态给手表（300ms 防抖）。
+  // 手机中途增/删/换/重排动作或切换单位/强度量表/主题色/删改中间组时，单次推送 V4 结构状态给手表（300ms 防抖）。
+  const watchEffortScale = effortOf(S)
   const watchExerciseStructure = useMemo(() => {
     const A = S.active
     if (!watchActiveSid || !A?.entries?.length) return ''
-    return A.entries.map(e => `${e.entryInstanceId || ''}:${e.id || ''}:${e.name || ''}:${e.target?.restSec || ''}:${e.sg || ''}`).join('|') +
-      `|${S.unit || 'kg'}|${S.effortScale || ''}|${S.accent || ''}|${S.accentCustom || ''}`
-  }, [watchActiveSid, S.active?.entries, S.unit, S.effortScale, S.accent, S.accentCustom])
+    return A.entries.map(e => {
+      const workIds = (e.sets || []).filter(r => !isWarmupRow(r)).map(r => r.setId || '').join(',')
+      return `${e.entryInstanceId || ''}:${e.id || ''}:${e.name || ''}:${e.target?.restSec || ''}:${e.sg || ''}:${workIds}`
+    }).join('|') +
+      `|${S.unit || 'kg'}|${watchEffortScale}|${S.accent || ''}|${S.accentCustom || ''}`
+  }, [watchActiveSid, S.active?.entries, S.unit, watchEffortScale, S.accent, S.accentCustom])
   const lastWatchStructure = useRef({ sid: '', key: '' })
   useEffect(() => {
     if (!MOBILE || !ready || !watchOn || !watchActiveSid || !watchExerciseStructure) {

@@ -1639,15 +1639,17 @@ const pageDefinition = {
   openEffort(fromOp) {
     if (this.effortOn) return
     // 训练页登记当前组，休息页登记刚完成组；打开后固定目标，计时结束不换组。
-    if (!this.effortTargetValid()) { this.effortNotice = ''; return }
-    const found = this.effortTargetRow()
-    const scale = this.stateOf().effortScale === 'rpe' || this.stateOf().effortScale === 'rir' ? this.stateOf().effortScale : 'none'
+    const s = this.stateOf()
+    if (!this.effortTargetValid(s)) { this.effortNotice = ''; return }
+    const found = this.effortTargetRow(s)
+    const scale = s.effortScale === 'rpe' || s.effortScale === 'rir' ? s.effortScale : 'none'
     if (scale === 'none') return
     this.effortScale = scale
     this.effortScaleLabel = effortScaleOf(scale).label
     this.effortScaleAtOpen = scale
     this.effortTargetWasDone = !!found.row.done
-    this.effortBaseVersion = Number.isFinite(found.row.effortVersion) ? found.row.effortVersion : 0
+    const rowVer = found.row.effortAt ?? found.row.effortVersion
+    this.effortBaseVersion = Number.isFinite(rowVer) ? rowVer : 0
     const kind = effortKindOf(found.row)
     const saved = kind ? effortValueOf(found.row, kind) : null
     this.effortHasSaved = saved != null
@@ -1718,20 +1720,23 @@ const pageDefinition = {
     return this.commitEffort(null)
   },
   commitEffort(value) {
+    this.markActivity()
     return commitPageAction(this, function() {
-    const found = this.effortTargetRow()
-    if (!this.effortTargetValid()) {
+    const s = this.stateOf()
+    const found = this.effortTargetRow(s)
+    if (!this.effortTargetValid(s) || !found) {
       this.effortNotice = '目标组已变化，无法登记'
       return
     }
-    // 只把评分字段合并进最新状态：绝不保存打开覆盖层时的整份旧 state。
-    const latest = found.s
-    const at = Math.max(Date.now(), Number(latest.effortSeq || 0) + 1)
-    latest.effortSeq = at
-    setEffort(latest, found.exIdx, found.set, this.effortScale, value, at)
-    save(latest)
-    this.stateOf(loadState())
-    this.emitEvent({ t: 'effort', sid: latest.sid, ex: found.exIdx, set: found.set + 1,
+    // 直接修改当前原子事务的 candidate（s），不读磁盘副本、不旁路 save，
+    // 保证本地持久化和 V4 单点事件提交在同一原子边界内完成。
+    const at = Math.max(Date.now(), Number(s.effortSeq || 0) + 1)
+    s.effortSeq = at
+    setEffort(s, found.exIdx, found.set, this.effortScale, value, at)
+    save(s)
+    const ex = s.workout.exercises[found.exIdx]
+    this.emitEvent({ t: 'effort', sid: s.sid, ex: found.exIdx, set: found.set + 1,
+      entryInstanceId: ex?.entryInstanceId, setId: found.row.setId,
       scale: this.effortScale, value: value == null ? null : value, clear: value == null,
       effortVersion: at, baseEffortVersion: this.effortBaseVersion, at })
     this.effortOn = false
@@ -1742,6 +1747,7 @@ const pageDefinition = {
     }, { commitSessionAction, loadState, replayPendingEvents, pageDefinition })
   },
   onRemoteEffort(msg) {
+    this.markActivity()
     const s = this.stateOf()
     if (!msg || msg.sid !== s.sid) return
     const ex = Number(msg.ex)
@@ -1749,8 +1755,10 @@ const pageDefinition = {
     if (!(ex >= 0) || !(set >= 0)) return
     const row = s.workout.rows[ex] && s.workout.rows[ex][set]
     if (!row) return
-    const version = Number(msg.effortVersion) || Date.now()
-    if (Number.isFinite(row.effortVersion) && version < row.effortVersion) return
+    const rawVersion = Number(msg.effortVersion) || Date.now()
+    const currentVer = row.effortAt ?? row.effortVersion
+    if (msg.protocolVersion < 4 && Number.isFinite(currentVer) && rawVersion < currentVer) return
+    const version = msg.protocolVersion >= 4 && Number.isFinite(currentVer) ? Math.max(rawVersion, currentVer + 1) : rawVersion
     setEffort(s, ex, set, msg.scale, msg.clear ? null : msg.value, version)
     save(s)
     if (this.effortOn && this.effortTarget && this.effortTarget.setId === row.setId) {

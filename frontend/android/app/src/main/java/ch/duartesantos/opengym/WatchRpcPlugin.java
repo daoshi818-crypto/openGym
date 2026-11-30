@@ -307,7 +307,7 @@ public class WatchRpcPlugin extends Plugin {
                     String uniqueSeed = eventId.isEmpty() ? json : eventId;
                     byte[] eventHash = MessageDigest.getInstance("SHA-256").digest((sid + "\n" + uniqueSeed).getBytes(StandardCharsets.UTF_8));
                     StringBuilder eventKey = new StringBuilder(); for (byte b : eventHash) eventKey.append(String.format(Locale.US, "%02x", b & 255));
-                    boolean stateSlot = java.util.Arrays.asList("weight", "reps", "focus", "rest", "pause").contains(type);
+                    boolean stateSlot = java.util.Arrays.asList("weight", "reps", "effort", "focus", "rest", "pause").contains(type);
                     String inboxKey;
                     if (stateSlot) {
                         String slotSeed = "v4slot\n" + sid + "\n" + type + "\n" + data.optString("entryInstanceId", "") + "\n" + data.optString("setId", "");

@@ -13,7 +13,7 @@ function training(scale) {
   const { ctx } = watchPersistence()
   Object.assign(ctx, { ...protocol, console, Date })
   loadWatchModule('event-id', ctx, ['allocateEventIdentity', 'rememberEventAt'])
-  loadWatchModule('session', ctx, ['loadState', 'save', 'startSession', 'toggleSet', 'addRestTime', 'nextUndone', 'calories'])
+  loadWatchModule('session', ctx, ['loadState', 'save', 'startSession', 'toggleSet', 'addRestTime', 'nextUndone', 'calories', 'setEffort'])
   const s = ctx.startSession({ sid: 'gt1', name: '推日', exercises: [{ entryInstanceId: 'e', name: '卧推', sets: 4, reps: '8', weight: '62.5' }] })
   s.effortScale = scale; ctx.save(s)
   Object.assign(ctx, watchInteractionDeps, effort, { lastTimeView,
@@ -322,5 +322,46 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     p.toggleOverviewEx(p.overviewRows[0])
     expect(p.overviewRows[0].expanded).toBe(false)
     expect(p.overviewRows[0].sets).toEqual([])
+  })
+  it('persists RPE/RIR inside the atomic transaction and emits immediate V4 single-point effort events', async () => {
+    const { p, ctx } = training('rpe')
+    const sentLive = []
+    const s = ctx.loadState()
+    s.protocolVersion = 4
+    s.sessionOrigin = 'phone'
+    s.phoneSession = { sid: s.sid, generation: 'gen-1' }
+    ctx.save(s)
+    ctx.runtime().rpc = { connected: true, v4Ready: true, connectionGeneration: 1 }
+    ctx.runtime().phoneSessionPresence = { active: true, sid: s.sid, generation: 'gen-1', lastSeenAt: Date.now() }
+    ctx.runtime().sendLiveEvent = ev => sentLive.push(ev)
+    ctx.sendEvent = obj => {
+      if (ctx.runtime().sessionDraft) { ctx.stageSessionEvent(ctx.runtime().sessionDraft, obj); return true }
+      return false
+    }
+    p.stateOf(ctx.loadState())
+    p.refresh()
+    // Open effort on current set, save RPE 8.5, verify durable watch storage + immediate single-point V4 event.
+    p.openEffort()
+    expect(p.effortOn).toBe(true)
+    p.effortDraft = 8.5
+    await p.confirmEffort()
+    expect(ctx.loadState().workout.rows[0][0].rpe).toBe(8.5)
+    expect(ctx.loadState().pendingEdits || []).toEqual([])
+    expect(sentLive).toHaveLength(1)
+    expect(sentLive[0]).toMatchObject({
+      t: 'effort', protocolVersion: 4, phoneLed: true, sid: s.sid,
+      entryInstanceId: 'e', setId: s.workout.rows[0][0].setId,
+      scale: 'rpe', value: 8.5, clear: false,
+    })
+    // Re-edit RPE to 9.5 and then clear to null.
+    p.openEffort(); p.effortDraft = 9.5; await p.confirmEffort()
+    expect(ctx.loadState().workout.rows[0][0].rpe).toBe(9.5)
+    expect(sentLive[1]).toMatchObject({ t: 'effort', value: 9.5, clear: false })
+    p.openEffort(); await p.clearEffort()
+    expect(ctx.loadState().workout.rows[0][0].rpe).toBeUndefined()
+    expect(sentLive[2]).toMatchObject({ t: 'effort', value: null, clear: true })
+    // Phone V4 live effort arrives even if phone clock is behind watch clock.
+    p.onRemoteEffort({ t: 'effort', protocolVersion: 4, sid: s.sid, ex: 0, set: 1, scale: 'rpe', value: 7.5, clear: false, effortVersion: 1 })
+    expect(ctx.loadState().workout.rows[0][0].rpe).toBe(7.5)
   })
 })
