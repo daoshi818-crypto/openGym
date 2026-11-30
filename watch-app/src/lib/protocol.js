@@ -71,7 +71,7 @@ export function applyEdit(state, ev) {
 
 export function applyFocus(state, ev) {
   if (!ev || ev.sid !== state.sid || ev.source === 'watch') return false
-  if (ev.protocolVersion < 4 && !(ev.at > (state.focusAt || 0))) return false
+  if (!(ev.protocolVersion >= 4) && !(ev.at > (state.focusAt || 0))) return false
   const ex = ev.entryInstanceId ? state.workout.exercises.findIndex(e => e.entryInstanceId === ev.entryInstanceId) : Math.max(0, Math.min(Number(ev.ex) || 0, state.workout.exercises.length - 1))
   if (ex < 0) return false
   state.exIdx = ex

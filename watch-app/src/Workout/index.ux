@@ -1757,7 +1757,7 @@ const pageDefinition = {
     if (!row) return
     const rawVersion = Number(msg.effortVersion) || Date.now()
     const currentVer = row.effortAt ?? row.effortVersion
-    if (msg.protocolVersion < 4 && Number.isFinite(currentVer) && rawVersion < currentVer) return
+    if (!(msg.protocolVersion >= 4) && Number.isFinite(currentVer) && rawVersion < currentVer) return
     const version = msg.protocolVersion >= 4 && Number.isFinite(currentVer) ? Math.max(rawVersion, currentVer + 1) : rawVersion
     setEffort(s, ex, set, msg.scale, msg.clear ? null : msg.value, version)
     save(s)
