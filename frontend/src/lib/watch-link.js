@@ -485,7 +485,7 @@ async function bindNative() {
 
 function onNativeWatchState(ev) {
   if (disconnectRequested) return
-  const next = ev && ev.state ? ev.state : 'off'
+  const next = ev?.state === 'ready' && ev.connected === true ? 'connected' : ev?.state || 'off'
   if (typeof ev?.connected === 'boolean') device = { ...(device || {}), connected: ev.connected }
   setState(next === 'disconnected' ? 'off' : next, ev && ev.reason ? ev.reason : '')
   if (next === 'disconnected' || next === 'off' || next === 'error' || ev?.connected === false) {
@@ -752,13 +752,26 @@ export async function openWatchApp(options) {
   } finally { options?.signal?.removeEventListener('abort', abort) }
 }
 
+let deviceInfoRequest = null
+
 /** 读设备信息（名称、电量、存储、连接状态）。 */
-export async function getWatchDeviceInfo() {
+export function getWatchDeviceInfo() {
+  if (disconnectRequested) return Promise.resolve(null)
+  const epoch = connectEpoch
+  if (deviceInfoRequest?.epoch === epoch) return deviceInfoRequest.promise
+  const request = { epoch, promise: readWatchDeviceInfo(epoch).finally(() => {
+    if (deviceInfoRequest === request) deviceInfoRequest = null
+  }) }
+  deviceInfoRequest = request
+  return request.promise
+}
+
+async function readWatchDeviceInfo(epoch) {
   const p = await watchPlugin()
-  if (!p) return null
+  if (!p || epoch !== connectEpoch) return null
   try {
     const r = await p.WatchRpc.getDeviceInfo()
-    if (!r || !r.ok || !r.data) return null
+    if (epoch !== connectEpoch || !r?.ok || !r.data) return null
     try {
       const parsed = JSON.parse(r.data)
       const info = parsed.device || parsed
@@ -801,14 +814,12 @@ export async function openWatchHealth() {
 export async function discoverWatchDevices() {
   await bindNative()
   if (state === 'off' || state === 'error') await connectWatch()
-  // Device metadata can time out in Health. It must not delay app discovery.
-  getWatchDeviceInfo().catch(() => {})
   return sendWatchEvent({ t: 'link_discover' })
 }
 export async function probeWatchConnection() {
   await bindNative()
   if (currentPeerProof) return currentPeerProof.promise
-  if (state !== 'connected') getWatchDeviceInfo().catch(() => {})
+  if (state === 'ready') void getWatchDeviceInfo()
   if (state !== 'connected' || !devices.read().selectedId || !targetReady()) { lastVerifiedAt = 0; emitConnection(); return false }
   if (connectionProbe) return connectionProbe.promise
   const id = 'probe:' + Date.now().toString(36) + ':' + Math.random().toString(36).slice(2, 8)

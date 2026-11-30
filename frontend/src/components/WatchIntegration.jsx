@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { MOBILE, isAndroid, shareExport, onAppActive } from '../lib/mobile.js'
-import { watchAvailable, watchState, onWatchState, connectWatch, disconnectWatch, openWatchApp, getWatchDeviceInfo, watchDevice, watchLastError, getWatchLogs, getWatchDiagnostics, requestWatchDiagnostics, onWatchCommitStatus, watchConnection, onWatchConnection, discoverWatchDevices, probeWatchConnection, openWatchHealth } from '../lib/watch-link.js'
+import { watchAvailable, watchState, onWatchState, connectWatch, disconnectWatch, openWatchApp, watchDevice, watchLastError, getWatchLogs, getWatchDiagnostics, requestWatchDiagnostics, onWatchCommitStatus, watchConnection, onWatchConnection, discoverWatchDevices, probeWatchConnection, openWatchHealth } from '../lib/watch-link.js'
 import { collectWatchDiagnosticReport } from '../lib/watch-diagnostic-export.js'
 import { Row, Button } from './ui.jsx'
 
@@ -60,19 +60,17 @@ export function WatchPairSheet({ close }) {
 
   useEffect(() => {
     const off = onWatchState(setStatus)
-    const offConnection = onWatchConnection(setConnection)
+    const offConnection = onWatchConnection(value => {
+      setConnection(value)
+      setInfo(watchDevice())
+    })
     return () => { off?.(); offConnection?.() }
   }, [])
 
   useEffect(() => {
-    if (status !== 'ready' && status !== 'connected') return
-    getWatchDeviceInfo().then(d => { if (d) setInfo(d) }).catch(() => {})
-  }, [status])
-
-  useEffect(() => {
     let live = true, running = false
     const refresh = async () => {
-      if (!live || running || document.hidden) return
+      if (!live || running || document.hidden || !['ready', 'connected'].includes(watchState())) return
       running = true
       try {
         if (!watchConnection().peerId || watchConnection().differentDevice) await discoverWatchDevices()
@@ -153,7 +151,7 @@ export function WatchPairSheet({ close }) {
     <p className="muted small" role="status">手表连接：{connection.appConnected ? '已确认连接' : connection.sdkConnected ? '通道已连接，等待手表应用确认' : '未连接'}
       {connection.appConnected && connection.lastVerifiedAt > 0 && ` · 最近确认 ${new Date(connection.lastVerifiedAt).toLocaleTimeString()}`}
     </p>
-    <p className="muted small">手机不会自动打开手表应用。训练中可点训练页的手表按钮启动并同步；手表应用主动打开时，也会同步手机当前训练和已完成组。</p>
+    <p className="muted small">手机不会自动打开手表应用。已确认连接的手表应用可自动同步手机当前训练和已完成组。也可以点训练页的手表按钮打开手表应用并同步。</p>
     {dev && connected && <div className="list" style={{ margin: '10px 0 14px' }}>
       <div className="item">
         <span className="lrow-m">

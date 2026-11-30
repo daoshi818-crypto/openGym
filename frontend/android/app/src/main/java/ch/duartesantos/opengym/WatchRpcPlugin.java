@@ -577,8 +577,6 @@ public class WatchRpcPlugin extends Plugin {
     private synchronized void ensureInit(PluginCall call, Runnable after, boolean training) {
         if (training) sessionActive = true;
         if (initialized) {
-            log("already initialized");
-            if (training) notifyState("ready", null);
             runAfterInit(call, after);
             return;
         }

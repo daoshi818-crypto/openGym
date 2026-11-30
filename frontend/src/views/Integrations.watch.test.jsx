@@ -9,10 +9,11 @@ import { useUI } from '../store/useUI.js'
 import { bindUI } from '../components/ui.jsx'
 import { collectWatchDiagnosticReport } from '../lib/watch-diagnostic-export.js'
 import { shareExport, isAndroid } from '../lib/mobile.js'
+import { connectWatch, discoverWatchDevices, getWatchDeviceInfo } from '../lib/watch-link.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 globalThis.__APP_VERSION__ = 'test'
-const mocks = vi.hoisted(() => ({ sheet: null, navigate: vi.fn(), connection: { devices: [], selectedId: '', sdkConnected: false, appConnected: false } }))
+const mocks = vi.hoisted(() => ({ sheet: null, navigate: vi.fn(), status: 'off', stateListeners: new Set(), connection: { devices: [], selectedId: '', sdkConnected: false, appConnected: false } }))
 vi.mock('../store/useStore.js', () => {
   const state = { S: { unit: 'kg', restSec: 90, effort: 'none', workouts: [], routines: [], exWeights: {} }, user: null, update: vi.fn() }
   state.update.mockImplementation(fn => fn(state.S))
@@ -29,8 +30,12 @@ vi.mock('../store/useUI.js', () => {
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }))
 vi.mock('../lib/mobile.js', () => ({ MOBILE: true, isAndroid: vi.fn(), shareExport: vi.fn(), syncReminder: vi.fn(), onAppActive: () => () => {} }))
 vi.mock('../lib/rest-alert.js', () => ({ overlayStatus: async () => null }))
-vi.mock('../lib/watch-link.js', async importOriginal => ({ ...await importOriginal(), watchState: () => 'off',
-  watchAvailable: async () => ({ available: true }), onWatchState: () => () => {}, watchDevice: () => null,
+vi.mock('../lib/watch-link.js', async importOriginal => ({ ...await importOriginal(), watchState: () => mocks.status,
+  watchAvailable: async () => ({ available: true }), watchDevice: () => null, connectWatch: vi.fn(async () => true),
+  onWatchState: cb => {
+    mocks.stateListeners.add(cb)
+    return () => mocks.stateListeners.delete(cb)
+  },
   onWatchCommitStatus: () => () => {}, watchConnection: () => mocks.connection,
   onWatchConnection: cb => { cb(mocks.connection); return () => {} },
   discoverWatchDevices: vi.fn(async () => true), probeWatchConnection: vi.fn(async () => false),
@@ -42,6 +47,10 @@ beforeEach(() => {
   bindUI(useUI)
   mocks.sheet = null
   mocks.navigate.mockClear()
+  mocks.status = 'off'
+  vi.mocked(connectWatch).mockClear()
+  vi.mocked(discoverWatchDevices).mockClear()
+  vi.mocked(getWatchDeviceInfo).mockClear()
   useStore.getState().S.modules = {}
   useStore.getState().S.routines = []
   useStore.getState().S.watchPlanIds = []
@@ -75,10 +84,25 @@ describe('watch controls in integrations', () => {
     expect(host.textContent).toContain('手表连接：通道已连接，等待手表应用确认')
     expect(host.textContent).not.toContain('watch-two')
     expect([...host.querySelectorAll('button')].some(e => e.textContent === '选择')).toBe(false)
-    expect(host.textContent).toContain('训练中可点训练页的手表按钮启动并同步')
-    expect(host.textContent).toContain('手表应用主动打开时')
+    expect(host.textContent).toContain('已确认连接的手表应用可自动同步手机当前训练和已完成组')
+    expect(host.textContent).toContain('点训练页的手表按钮打开手表应用并同步')
     expect(host.textContent).not.toContain('同步全部训练计划')
     expect(host.textContent).not.toContain('Strength A')
+  })
+  it('connects only on request and does not query device info again on status notifications', async () => {
+    await openSheet()
+    expect(discoverWatchDevices).not.toHaveBeenCalled()
+    const button = [...host.querySelectorAll('button')].find(e => e.textContent === 'Connect')
+    expect(button).toBeTruthy()
+    await act(async () => button.click())
+    expect(connectWatch).toHaveBeenCalledTimes(1)
+    for (const status of ['ready', 'connected', 'ready', 'connected']) {
+      await act(async () => {
+        mocks.status = status
+        for (const cb of mocks.stateListeners) cb(status)
+      })
+    }
+    expect(getWatchDeviceInfo).not.toHaveBeenCalled()
   })
   it('removes device controls from workout settings', async () => {
     await act(async () => root.render(<Settings page="workout" />))

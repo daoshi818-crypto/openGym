@@ -319,6 +319,23 @@ describe('watch connection state', () => {
     expect(link.watchState()).toBe('connected')
   })
 
+  it('shares overlapping device-info reads and discards a late result after disconnect', async () => {
+    await link.connectWatch()
+    let reply
+    native.getDeviceInfo.mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+    const first = link.getWatchDeviceInfo()
+    const second = link.getWatchDeviceInfo()
+    expect(first).toBe(second)
+    await vi.waitFor(() => expect(native.getDeviceInfo).toHaveBeenCalledTimes(1))
+    await link.disconnectWatch()
+    reply({ ok: true, data: JSON.stringify({ device: { deviceName: 'STALE WATCH', connected: true } }) })
+    expect(await first).toBeNull()
+    expect(await link.getWatchDeviceInfo()).toBeNull()
+    expect(native.getDeviceInfo).toHaveBeenCalledTimes(1)
+    expect(link.watchDevice()).toMatchObject({ connected: false })
+    expect(link.watchDevice()).not.toHaveProperty('deviceName')
+  })
+
   it('clears cached connection on a native disconnect and explicit disconnect', async () => {
     await link.connectWatch()
     native.events.watchState({ state: 'connected', connected: true })

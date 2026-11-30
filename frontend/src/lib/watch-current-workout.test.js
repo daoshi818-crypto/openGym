@@ -28,6 +28,11 @@ const hello = async (epoch = 'one', protocolVersion = 4) => {
   if (probe) emit({ t: 'link_probe_ack', requestId: probe.requestId })
   await settle()
 }
+const confirmOpenWatch = async () => {
+  const probe = sent().findLast(m => m.t === 'link_probe')
+  emit({ t: 'link_probe_ack', requestId: probe.requestId })
+  await settle()
+}
 const snapshot = (data = {}, source = selected) => {
   const query = sent().findLast(m => m.t === 'STATE_QUERY')
   const value = { t: 'STATE_SNAPSHOT', protocolVersion: 4, requestId: query.requestId, sid: '', active: false, ...data }
@@ -80,10 +85,28 @@ describe('current phone workout watch handoff', () => {
     expect(starts()).toHaveLength(1)
     expect(native.openWatchApp).toHaveBeenCalledTimes(1)
   })
+  it('syncs a still-active workout when the watch app opens after the manual launch times out', async () => {
+    update(makeWorkout('current', true))
+    handoff.retryCurrentWorkoutOnWatch()
+    await settle()
+    await vi.advanceTimersByTimeAsync(21000)
+    expect(native.openWatchApp).toHaveBeenCalledTimes(1)
+    expect(starts()).toEqual([])
+    await hello(); snapshot(); await settle()
+    expect(starts()).toHaveLength(1)
+    expect(starts()[0]).toMatchObject({ sid: 'current', exercises: [{ sets: [
+      { setId: 'row-a', done: true },
+      { setId: 'row-b', weight: 52.5, reps: '10' },
+    ] }] })
+    expect(native.openWatchApp).toHaveBeenCalledTimes(1)
+  })
+
   it('syncs the active phone workout and completed sets when the watch app opens by itself', async () => {
     update(makeWorkout('current', true)); await settle()
     expect(native.openWatchApp).not.toHaveBeenCalled()
     await hello(); snapshot(); await settle()
+    expect(starts()).toEqual([])
+    await confirmOpenWatch()
     expect(native.openWatchApp).not.toHaveBeenCalled()
     const [start] = starts()
     expect(start).toMatchObject({ t: 'START_SESSION', sid: 'current', exercises: [{ sets: [
@@ -91,14 +114,43 @@ describe('current phone workout watch handoff', () => {
       { setId: 'row-b', weight: 52.5, reps: '10' },
     ] }] })
   })
-  it('does not auto-start a phone workout merely because the watch app was already open', async () => {
+  it('syncs a new phone workout once when the selected watch app is already verified and idle', async () => {
     await hello(); snapshot(); await settle()
+    expect(starts()).toEqual([])
     update(makeWorkout()); await settle()
     expect(native.openWatchApp).not.toHaveBeenCalled()
     expect(starts()).toEqual([])
-    expect(handoff.currentWorkoutWatchStatus().phase).toBe('handshake')
-    handoff.retryCurrentWorkoutOnWatch(); await settle()
+    await confirmOpenWatch()
     expect(starts()).toHaveLength(1)
+    const [start] = starts()
+    expect(start).toMatchObject({ t: 'START_SESSION', sid: 'current', targetInstallationId: selected })
+    expect(handoff.currentWorkoutWatchStatus().phase).toBe('starting')
+    onStore(); await settle()
+    emit({ t: 'SESSION_ACCEPTED', protocolVersion: 4, requestId: start.requestId, sid: start.sid, status: 'accepted' })
+    await settle()
+    expect(handoff.currentWorkoutWatchStatus().phase).toBe('synced')
+    expect(starts()).toHaveLength(1)
+  })
+
+  it('waits for the watch app to reopen when its cached connection no longer responds', async () => {
+    await hello(); snapshot(); await settle()
+    expect(link.watchConnection().canStartWorkout).toBe(true)
+    update(makeWorkout()); await settle()
+    await vi.advanceTimersByTimeAsync(5001)
+    expect(native.openWatchApp).not.toHaveBeenCalled()
+    expect(starts()).toEqual([])
+    expect(handoff.currentWorkoutWatchStatus().phase).toBe('ready')
+    await hello('reopened'); snapshot(); await settle(); await confirmOpenWatch()
+    expect(starts()).toHaveLength(1)
+  })
+
+  it('keeps the workout button available when a ready notification still reports a connected watch', async () => {
+    update(makeWorkout()); await settle()
+    expect(handoff.currentWorkoutWatchStatus().phase).toBe('ready')
+    native.events.watchState({ state: 'ready', connected: true })
+    expect(handoff.currentWorkoutWatchStatus().phase).toBe('ready')
+    online(false)
+    expect(handoff.currentWorkoutWatchStatus().phase).toBe('waiting')
   })
   it('automatically recovers a failed pre-start wake after a genuine disconnect and reconnect, without looping', async () => {
     native.openWatchApp.mockResolvedValueOnce({ ok: false })

@@ -139,6 +139,19 @@ it('probes the selected app immediately even if Health device metadata never ans
   expect(await probe).toBe(true)
 })
 
+it('preserves a verified route through a ready callback when the SDK still reports connected', async () => {
+  hello('selected'); await drain()
+  const probe = messages().findLast(m => m.t === 'link_probe')
+  native.callbacks.watchEvent({ t: 'link_probe_ack', requestId: probe.requestId, sourceInstallationId: 'selected' })
+  await drain()
+  const { lastVerifiedAt } = link.watchConnection()
+  expect(lastVerifiedAt).toBeGreaterThan(0)
+  native.callbacks.watchState({ state: 'ready', connected: true })
+  expect(link.watchConnection()).toMatchObject({ sdkConnected: true, appConnected: true, lastVerifiedAt })
+  native.callbacks.watchState({ state: 'ready', connected: false })
+  expect(link.watchConnection()).toMatchObject({ sdkConnected: false, appConnected: false, lastVerifiedAt: 0 })
+})
+
 it('never adopts a candidate from an expired challenge or an ACK received after disconnect', async () => {
   hello('candidate'); await drain()
   const probe = messages().findLast(m => m.t === 'link_probe')
