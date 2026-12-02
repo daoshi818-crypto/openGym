@@ -1589,6 +1589,59 @@ paths:
                   wid: { type: string, description: 'The write id (`_wid`) of the stored document; absent before its first write.' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /api/data/import/health-connect:
+    post:
+      tags: [data]
+      summary: Import an Android Health Connect exercise-session page
+      description: |
+        Adds sessions to the signed-in account's normal workout history and applies newer
+        source revisions in place. Imported sessions start with an empty exercise list.
+        Repeat reads, invalid rows, openGym exports and workouts deleted in openGym are skipped.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [accountId, sessions]
+              properties:
+                accountId: { type: string, description: 'The account the device began the import for.' }
+                sessions:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [source, nativeId, clientVersion, modified, day, start, end, type]
+                    properties:
+                      source: { type: string, description: 'Android package that wrote the record.' }
+                      nativeId: { type: string, description: 'Health Connect record ID.' }
+                      clientId: { type: [string, 'null'], description: 'Optional ID supplied by the writing app.' }
+                      clientVersion: { type: string, description: 'Decimal representation of the Android long.' }
+                      modified: { type: integer, description: 'Source modification time in epoch milliseconds.' }
+                      day: { type: string, format: date, description: 'Session start date in the source time zone.' }
+                      start: { type: integer, description: 'Start time in epoch milliseconds.' }
+                      end: { type: integer, description: 'End time in epoch milliseconds.' }
+                      type: { type: integer, description: 'Android ExerciseSessionRecord exercise type.' }
+                      title: { type: [string, 'null'] }
+                      notes: { type: [string, 'null'] }
+      responses:
+        '200':
+          description: Import counts for this page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [added, updated, skipped]
+                properties:
+                  added: { type: integer }
+                  updated: { type: integer }
+                  skipped: { type: integer }
+        '400': { description: Malformed JSON or invalid batch. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: The supplied account ID differs from the authenticated account. }
+        '413': { description: Request body too large. }
+        '503': { description: The account state could not be read. }
+
   /api/media/{hash}:
     parameters:
       - name: hash

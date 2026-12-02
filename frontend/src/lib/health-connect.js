@@ -2,7 +2,7 @@
 // Connect is the phone's own store for health data: other apps read the workouts and weigh-ins from
 // there. Nothing here talks to it — lib/health-sync.js hands these records to the native plugin.
 //
-// Write-only, and only on request: the user turns it on in Settings, on each phone. Every record
+// Export runs when the user turns it on in Settings, on each phone. Every record
 // carries a client id of its own (a workout's id, a weigh-in's day), so writing it again replaces
 // it instead of adding a second one, and anything openGym wrote can be found and removed again.
 import { workoutText } from './workout-text.js'
@@ -50,7 +50,7 @@ function sessionNotes(w, opts) {
  */
 export function sessionRecord(w, { unit, nameOf, speedUnit }) {
   const start = Number(w?.start), end = Number(w?.end)
-  if (!w?.id || !(start > 0) || !(end > start)) return null
+  if (!w?.id || w.healthConnectImport || !(start > 0) || !(end > start)) return null
   return {
     id: 'opengym-w-' + w.id,
     start, end,

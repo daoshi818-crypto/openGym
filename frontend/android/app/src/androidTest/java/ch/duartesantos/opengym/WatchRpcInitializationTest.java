@@ -55,16 +55,15 @@ public class WatchRpcInitializationTest {
     }
 
     @Test
-    public void healthAndTrainingJoinTheSameInitializationWithoutLosingIntent() throws Exception {
+    public void trainingCallsJoinTheSameInitializationWithoutLosingIntent() throws Exception {
         WatchRpcPlugin plugin = new WatchRpcPlugin();
         field(WatchRpcPlugin.class, "initInFlight").set(plugin, true);
         Method ensure = WatchRpcPlugin.class.getDeclaredMethod("ensureInit",
-                com.getcapacitor.PluginCall.class, Runnable.class, boolean.class);
+                com.getcapacitor.PluginCall.class, Runnable.class);
         ensure.setAccessible(true);
         java.util.concurrent.atomic.AtomicInteger completed = new java.util.concurrent.atomic.AtomicInteger();
-        ensure.invoke(plugin, null, (Runnable) completed::incrementAndGet, false);
-        assertFalse(field(WatchRpcPlugin.class, "sessionActive").getBoolean(plugin));
-        ensure.invoke(plugin, null, (Runnable) completed::incrementAndGet, true);
+        ensure.invoke(plugin, null, (Runnable) completed::incrementAndGet);
+        ensure.invoke(plugin, null, (Runnable) completed::incrementAndGet);
         assertTrue(field(WatchRpcPlugin.class, "sessionActive").getBoolean(plugin));
         java.util.List<?> waiters = (java.util.List<?>) field(WatchRpcPlugin.class, "initWaiters").get(plugin);
         assertEquals(2, waiters.size());

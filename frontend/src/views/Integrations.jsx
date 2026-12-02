@@ -26,7 +26,6 @@ export default function Integrations() {
     <p className="muted">{t('Connect devices, health apps and your own services without changing your training log.')}</p>
     <Section title={t('On this device')}>
       {isOn(S,'watch') && <WatchIntegration />}
-      <Row icon="heartPulse" iconTint="var(--green)" title={t('Watch health data')} subtitle={t('Receive watch snapshots and optionally write to Health Connect.')} accessory="chevron" onClick={() => nav('/settings/watch-health')} />
       {isOn(S,'health') && <Row title={t('Health')} accessory="chevron" onClick={() => nav('/settings/data')} />}
       {isOn(S,'coach') && <Row title={t('AI Coach')} accessory="chevron" onClick={() => nav('/coach')} />}
       <Row title={t('Import and export')} accessory="chevron" onClick={() => nav('/settings/data')} />

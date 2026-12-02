@@ -191,8 +191,10 @@ that.
   Each weigh-in as a weight record, in kilograms. A workout without a real start and end is left
   out rather than given made-up times. `src/lib/health-connect.js` works this out; its tests
   pin it.
-- **Write-only.** The manifest declares `WRITE_EXERCISE` and `WRITE_WEIGHT` and nothing else, and
-  openGym reads nothing back.
+- **Import from Health Connect.** In History, a signed-in user can import exercise sessions into
+  their openGym account. Android asks for exercise access and, where supported, access to older
+  sessions. Each import preserves the source identity, applies newer revisions, and skips records
+  exported by openGym. Imported summaries appear without exercise sets.
 - **No duplicates.** Every record carries openGym's own id as its `clientRecordId`
   (`opengym-w-<workout id>`, `opengym-bw-<day>`), so writing it again replaces it. An edited workout
   or weigh-in is written again; a deleted one is removed from Health Connect.

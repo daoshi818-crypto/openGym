@@ -35,6 +35,7 @@ import { createDeviceLink, findDeviceLink, burnDeviceLink, dropDeviceLinks } fro
 import { createMediaStore, mediaLimits, mediaConfig, MediaError, HASH_RE } from './media.js';
 import { effectiveRoutineId } from './queue.js';
 import { stampPut } from './sync-stamps.js';
+import { importHealthConnect, MAX_HEALTH_CONNECT_SESSIONS } from './health-connect-import.js';
 import { atomicWrite as durableWrite } from './durable.js';
 import { excusedOn, nudgeFor, nudgeWindowOpen, toneOf } from './nudge.js';
 
@@ -199,6 +200,20 @@ function forClient(S) {
   if (!S || typeof S !== 'object' || !('_unstamped' in S || '_prior' in S)) return S;
   const { _unstamped, _prior, ...rest } = S;
   return rest;
+}
+
+function writeProfileState(uid, cur, state, rev) {
+  state._rev = rev;
+  state._wids = [...(Array.isArray(cur?._wids) ? cur._wids : []), ...(cur?._wid ? [cur._wid] : [])]
+    .filter(x => typeof x === 'string').slice(-WID_KEEP);
+  state._wid = crypto.randomBytes(8).toString('hex');
+  atomicWrite(stateFile(uid), JSON.stringify(state));
+  // Two same-size writes can have the same mtime. Evict the cached document on every write.
+  stateCache.delete(uid);
+  try { integrations.onStateWrite(uid, cur, state); } catch (e) { console.error('integrations onStateWrite', e); }
+  if (MEDIA_ON) {
+    try { MEDIA.noteState(uid, state); } catch (e) { console.error('media noteState', e); }
+  }
 }
 // An entry is an object a reader can dereference, and `records` is every entry of a stored
 // list. PUT /api/data drops the rest on the way in — a null workout, a routine that is a
@@ -2207,6 +2222,25 @@ const routes = {
     json(res, 200, { rev: doc?._rev || 0, ...(doc?._wid ? { wid: doc._wid } : {}) });
   },
 
+  'POST /api/data/import/health-connect': async (req, res) => {
+    if (!readSession(req)) return json(res, 401, { error: 'not signed in' });
+    const body = await readBody(req);
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    if (body.accountId !== user.id) return json(res, 409, { error: 'account changed' });
+    if (!Array.isArray(body.sessions) || body.sessions.length > MAX_HEALTH_CONNECT_SESSIONS) {
+      return json(res, 400, { error: 'invalid Health Connect batch' });
+    }
+    const cur = readStateStrict(user.id);
+    if (cur === UNREADABLE) { console.error('state file unreadable for', user.id); return json(res, 503, { error: 'state unreadable' }); }
+    const { state, added, updated, skipped } = importHealthConnect(cur, body.sessions);
+    if (state !== cur) {
+      stampPut(cur, state, { stamped: true });
+      writeProfileState(user.id, cur, state, (cur?._rev || 0) + 1);
+    }
+    json(res, 200, { added, updated, skipped });
+  },
+
   'PUT /api/data': async (req, res) => {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
@@ -2273,36 +2307,15 @@ const routes = {
     const report = {};
     try { stampPut(cur, body.state, { overRead: body.baseRev != null && body.baseRev === curRev, stamped: body.stamped === true, report }); }
     catch (e) { if (e instanceof RangeError) return json(res, 400, { error: 'invalid state' }); throw e; }
-    body.state._rev = curRev + 1;          // server-owned; whatever the client sent is ignored
     // A writer that does not stamp (an older app) takes the revision it is told for the document it
     // sent, and only reads the profile again once the revision moves. When the server put back
     // something it left out or set back (sync-stamps.js), the document stored is not that one: it
     // goes in one revision further, so the writer's next check of the revision (every half minute)
     // finds it moved and reads it, and its next push over the one it was told is a conflict to merge.
-    if (report.changed) body.state._rev = curRev + 2;
-    body.state._wids = [...(Array.isArray(cur?._wids) ? cur._wids : []), ...(cur?._wid ? [cur._wid] : [])]
-      .filter(x => typeof x === 'string').slice(-WID_KEEP);
-    body.state._wid = crypto.randomBytes(8).toString('hex');
     // JSON.parse takes any nesting, JSON.stringify recurses and runs out of stack on a document
     // nested some thousands deep. No client builds one; it is a bad request, not a server error.
-    let text;
-    try { text = JSON.stringify(body.state); }
+    try { writeProfileState(user.id, cur, body.state, curRev + (report.changed ? 2 : 1)); }
     catch (e) { if (e instanceof RangeError) return json(res, 400, { error: 'invalid state' }); throw e; }
-    atomicWrite(stateFile(user.id), text);
-    try { integrations.onStateWrite(user.id, cur, body.state); } catch (e) { console.error("integrations onStateWrite", e); }
-    // The stat cache cannot see this write on its own: mtime granularity is 4 ms here (ext4 on
-    // this kernel — 3901 of 3999 back-to-back same-size writes shared one timestamp), and a
-    // `_rev` going from 7 to 8 does not change the file's size, so two writes inside one 4 ms
-    // tick are the same (mtimeMs, size) key. A reader that sampled between them would then serve
-    // the old revision until some later write happened to land on a different tick. This is the
-    // only writer of a state file in the tree, so evicting here is the whole fix.
-    stateCache.delete(user.id);
-    // Starts (or stops) the grace clock of every stored file this write stopped (or started)
-    // referencing. Bookkeeping only: the state is already saved, so nothing here may turn a
-    // successful write into an error.
-    if (MEDIA_ON) {
-      try { MEDIA.noteState(user.id, body.state); } catch (e) { console.error('media noteState', e); }
-    }
     json(res, 200, { ok: true, ts: body.state._ts || null, rev: curRev + 1, wid: body.state._wid });
   },
 
