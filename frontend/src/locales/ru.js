@@ -10,7 +10,7 @@ export default {
   "No new or updated workouts in Health Connect.": "В Health Connect нет новых или обновлённых тренировок.",
   "Import was limited to the last 30 days.": "Импорт ограничен последними 30 днями.",
   "{0} workout updated": "Обновлена {0} тренировка",
-  "{0} workouts updated": "Обновлено тренировок: {0}",
+  "{0} workouts updated": { one: 'Обновлена {0} тренировка', few: 'Обновлены {0} тренировки', many: 'Обновлено {0} тренировок' },
   "Workouts and weigh-ins go to Health Connect when you finish or change them.": "Завершённые и изменённые тренировки и записи веса передаются в Health Connect.",
   'Training calendar': 'Календарь тренировок',
   'Trends': 'Тенденции',

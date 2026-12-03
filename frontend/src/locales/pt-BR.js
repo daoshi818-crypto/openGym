@@ -1780,9 +1780,6 @@ export const PT_BR_OVERRIDES = {
   "hours": "hours",
   "steps": "steps",
   "steps/min": "steps/min",
-}
-
-export default {
   "Import from Health Connect": "Importar do Health Connect",
   "Importing workouts…": "Importando treinos…",
   "Imported exercise sessions are saved to your openGym account.": "Os treinos importados são salvos na sua conta do openGym.",
@@ -1794,4 +1791,7 @@ export default {
   "Import was limited to the last 30 days.": "A importação foi limitada aos últimos 30 dias.",
   "{0} workout updated": "{0} treino atualizado",
   "{0} workouts updated": "{0} treinos atualizados",
-  "Workouts and weigh-ins go to Health Connect when you finish or change them.": "Treinos e pesagens são enviados ao Health Connect quando você os conclui ou altera.", ...pt, ...PT_BR_OVERRIDES }
+  "Workouts and weigh-ins go to Health Connect when you finish or change them.": "Treinos e pesagens são enviados ao Health Connect quando você os conclui ou altera.",
+}
+
+export default { ...pt, ...PT_BR_OVERRIDES }

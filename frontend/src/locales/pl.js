@@ -10,7 +10,7 @@ export default {
   "No new or updated workouts in Health Connect.": "Brak nowych lub zaktualizowanych treningów w Health Connect.",
   "Import was limited to the last 30 days.": "Import objął ostatnie 30 dni.",
   "{0} workout updated": "Zaktualizowano {0} trening",
-  "{0} workouts updated": "Liczba zaktualizowanych treningów: {0}",
+  "{0} workouts updated": { one: 'Zaktualizowano {0} trening', few: 'Zaktualizowano {0} treningi', many: 'Zaktualizowano {0} treningów' },
   "Workouts and weigh-ins go to Health Connect when you finish or change them.": "Zakończone lub zmienione treningi i pomiary masy ciała są zapisywane w Health Connect.",
   'Training calendar': 'Kalendarz treningów',
   'Trends': 'Trendy',
