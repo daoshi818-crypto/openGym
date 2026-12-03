@@ -1,5 +1,17 @@
 // Ukrainian UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Import from Health Connect": "Імпортувати з Health Connect",
+  "Importing workouts…": "Імпорт тренувань…",
+  "Imported exercise sessions are saved to your openGym account.": "Імпортовані тренування зберігаються у вашому обліковому записі openGym.",
+  "Connect to your account to import workouts.": "Підключіть обліковий запис, щоб імпортувати тренування.",
+  "Allow exercise access in Health Connect to import workouts.": "Дозвольте доступ до тренувань у Health Connect, щоб імпортувати їх.",
+  "Health Connect is unavailable.": "Health Connect недоступний.",
+  "Health Connect import did not finish. You can try again.": "Імпорт із Health Connect не завершився. Можна спробувати ще раз.",
+  "No new or updated workouts in Health Connect.": "У Health Connect немає нових або оновлених тренувань.",
+  "Import was limited to the last 30 days.": "Імпорт обмежено останніми 30 днями.",
+  "{0} workout updated": "Оновлено {0} тренування",
+  "{0} workouts updated": "Кількість оновлених тренувань: {0}",
+  "Workouts and weigh-ins go to Health Connect when you finish or change them.": "Завершені та змінені тренування й записи ваги передаються до Health Connect.",
   'Training calendar': 'Календар тренувань',
   'Trends': 'Тенденції',
   'Training days': 'Дні тренувань',

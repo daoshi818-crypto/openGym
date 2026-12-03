@@ -1,5 +1,17 @@
 // Russian UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Import from Health Connect": "Импорт из Health Connect",
+  "Importing workouts…": "Импорт тренировок…",
+  "Imported exercise sessions are saved to your openGym account.": "Импортированные тренировки сохраняются в вашем аккаунте openGym.",
+  "Connect to your account to import workouts.": "Подключите свой аккаунт, чтобы импортировать тренировки.",
+  "Allow exercise access in Health Connect to import workouts.": "Разрешите чтение тренировок в Health Connect, чтобы импортировать их.",
+  "Health Connect is unavailable.": "Health Connect недоступен.",
+  "Health Connect import did not finish. You can try again.": "Импорт из Health Connect не завершился. Можно повторить попытку.",
+  "No new or updated workouts in Health Connect.": "В Health Connect нет новых или обновлённых тренировок.",
+  "Import was limited to the last 30 days.": "Импорт ограничен последними 30 днями.",
+  "{0} workout updated": "Обновлена {0} тренировка",
+  "{0} workouts updated": "Обновлено тренировок: {0}",
+  "Workouts and weigh-ins go to Health Connect when you finish or change them.": "Завершённые и изменённые тренировки и записи веса передаются в Health Connect.",
   'Training calendar': 'Календарь тренировок',
   'Trends': 'Тенденции',
   'Training days': 'Дни тренировок',

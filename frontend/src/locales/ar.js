@@ -1,5 +1,17 @@
 // Arabic UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Import from Health Connect": "استيراد من Health Connect",
+  "Importing workouts…": "جارٍ استيراد التمارين…",
+  "Imported exercise sessions are saved to your openGym account.": "تُحفظ التمارين المستوردة في حساب openGym الخاص بك.",
+  "Connect to your account to import workouts.": "اتصل بحسابك لاستيراد التمارين.",
+  "Allow exercise access in Health Connect to import workouts.": "اسمح بالوصول إلى التمارين في Health Connect لاستيرادها.",
+  "Health Connect is unavailable.": "Health Connect غير متاح.",
+  "Health Connect import did not finish. You can try again.": "لم يكتمل الاستيراد من Health Connect. يمكنك المحاولة مجددًا.",
+  "No new or updated workouts in Health Connect.": "لا توجد تمارين جديدة أو محدثة في Health Connect.",
+  "Import was limited to the last 30 days.": "اقتصر الاستيراد على آخر 30 يومًا.",
+  "{0} workout updated": "تم تحديث تمرين واحد ({0})",
+  "{0} workouts updated": "تم تحديث {0} تمرينًا",
+  "Workouts and weigh-ins go to Health Connect when you finish or change them.": "تُرسل التمارين وقياسات الوزن إلى Health Connect عند إكمالها أو تعديلها.",
   'Training calendar': 'تقويم التمارين',
   'Trends': 'الاتجاهات',
   'Training days': 'أيام التدريب',

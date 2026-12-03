@@ -1,5 +1,17 @@
 // Italian UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Import from Health Connect": "Importa da Health Connect",
+  "Importing workouts…": "Importazione degli allenamenti…",
+  "Imported exercise sessions are saved to your openGym account.": "Gli allenamenti importati vengono salvati nel tuo account openGym.",
+  "Connect to your account to import workouts.": "Collega il tuo account per importare gli allenamenti.",
+  "Allow exercise access in Health Connect to import workouts.": "Consenti l’accesso agli allenamenti in Health Connect per importarli.",
+  "Health Connect is unavailable.": "Health Connect non è disponibile.",
+  "Health Connect import did not finish. You can try again.": "L’importazione da Health Connect non è terminata. Puoi riprovare.",
+  "No new or updated workouts in Health Connect.": "Non ci sono allenamenti nuovi o aggiornati in Health Connect.",
+  "Import was limited to the last 30 days.": "L’importazione è stata limitata agli ultimi 30 giorni.",
+  "{0} workout updated": "{0} allenamento aggiornato",
+  "{0} workouts updated": "{0} allenamenti aggiornati",
+  "Workouts and weigh-ins go to Health Connect when you finish or change them.": "Allenamenti e pesate vengono inviati a Health Connect quando li completi o li modifichi.",
   'Training calendar': 'Calendario degli allenamenti',
   'Trends': 'Andamento',
   'Training days': 'Giorni di allenamento',

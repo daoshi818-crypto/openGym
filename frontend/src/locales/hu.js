@@ -1,5 +1,17 @@
 // Hungarian UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Import from Health Connect": "Importálás a Health Connectből",
+  "Importing workouts…": "Edzések importálása…",
+  "Imported exercise sessions are saved to your openGym account.": "Az importált edzések az openGym-fiókodba kerülnek.",
+  "Connect to your account to import workouts.": "Az edzések importálásához csatlakozz a fiókodhoz.",
+  "Allow exercise access in Health Connect to import workouts.": "Engedélyezd az edzések olvasását a Health Connectben az importáláshoz.",
+  "Health Connect is unavailable.": "A Health Connect nem érhető el.",
+  "Health Connect import did not finish. You can try again.": "A Health Connect-importálás nem fejeződött be. Újra próbálkozhatsz.",
+  "No new or updated workouts in Health Connect.": "Nincs új vagy frissített edzés a Health Connectben.",
+  "Import was limited to the last 30 days.": "Az importálás az elmúlt 30 napra korlátozódott.",
+  "{0} workout updated": "{0} edzés frissítve",
+  "{0} workouts updated": "{0} edzés frissítve",
+  "Workouts and weigh-ins go to Health Connect when you finish or change them.": "A befejezett vagy módosított edzések és súlymérések bekerülnek a Health Connectbe.",
   'Training calendar': 'Edzésnaptár',
   'Trends': 'Trendek',
   'Training days': 'Edzésnapok',

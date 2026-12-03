@@ -1,5 +1,17 @@
 // Thai UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Import from Health Connect": "นำเข้าจาก Health Connect",
+  "Importing workouts…": "กำลังนำเข้าการออกกำลังกาย…",
+  "Imported exercise sessions are saved to your openGym account.": "ระบบบันทึกการออกกำลังกายที่นำเข้าไว้ในบัญชี openGym ของคุณ",
+  "Connect to your account to import workouts.": "เชื่อมต่อบัญชีเพื่อนำเข้าการออกกำลังกาย",
+  "Allow exercise access in Health Connect to import workouts.": "อนุญาตให้อ่านการออกกำลังกายใน Health Connect เพื่อนำเข้า",
+  "Health Connect is unavailable.": "Health Connect ไม่พร้อมใช้งาน",
+  "Health Connect import did not finish. You can try again.": "การนำเข้าจาก Health Connect ไม่เสร็จสิ้น คุณลองใหม่ได้",
+  "No new or updated workouts in Health Connect.": "ไม่มีการออกกำลังกายใหม่หรือที่อัปเดตใน Health Connect",
+  "Import was limited to the last 30 days.": "นำเข้าเฉพาะข้อมูลในช่วง 30 วันที่ผ่านมา",
+  "{0} workout updated": "อัปเดตการออกกำลังกาย {0} รายการ",
+  "{0} workouts updated": "อัปเดตการออกกำลังกาย {0} รายการ",
+  "Workouts and weigh-ins go to Health Connect when you finish or change them.": "เมื่อบันทึกเสร็จหรือแก้ไข ระบบจะส่งการออกกำลังกายและข้อมูลน้ำหนักไปยัง Health Connect",
   'Training calendar': 'ปฏิทินการออกกำลังกาย',
   'Trends': 'แนวโน้ม',
   'Training days': 'วันที่ออกกำลังกาย',

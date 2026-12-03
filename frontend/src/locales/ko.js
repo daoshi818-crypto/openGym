@@ -1,5 +1,17 @@
 // Korean UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Import from Health Connect": "Health Connect에서 가져오기",
+  "Importing workouts…": "운동 기록을 가져오는 중…",
+  "Imported exercise sessions are saved to your openGym account.": "가져온 운동 기록은 openGym 계정에 저장됩니다.",
+  "Connect to your account to import workouts.": "운동 기록을 가져오려면 계정에 연결하세요.",
+  "Allow exercise access in Health Connect to import workouts.": "가져오려면 Health Connect에서 운동 기록 접근을 허용하세요.",
+  "Health Connect is unavailable.": "Health Connect를 사용할 수 없습니다.",
+  "Health Connect import did not finish. You can try again.": "Health Connect에서 가져오기를 완료하지 못했습니다. 다시 시도할 수 있습니다.",
+  "No new or updated workouts in Health Connect.": "Health Connect에 새로 추가되거나 수정된 운동 기록이 없습니다.",
+  "Import was limited to the last 30 days.": "최근 30일의 기록만 가져왔습니다.",
+  "{0} workout updated": "운동 기록 {0}건 업데이트됨",
+  "{0} workouts updated": "운동 기록 {0}건 업데이트됨",
+  "Workouts and weigh-ins go to Health Connect when you finish or change them.": "운동 및 체중 기록을 완료하거나 수정하면 Health Connect로 전송됩니다.",
   'Training calendar': '운동 달력',
   'Trends': '추세',
   'Training days': '운동한 날',

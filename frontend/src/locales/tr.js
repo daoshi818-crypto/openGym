@@ -1,5 +1,17 @@
 // Turkish UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Import from Health Connect": "Health Connect’ten içe aktar",
+  "Importing workouts…": "Antrenmanlar içe aktarılıyor…",
+  "Imported exercise sessions are saved to your openGym account.": "İçe aktarılan antrenmanlar openGym hesabına kaydedilir.",
+  "Connect to your account to import workouts.": "Antrenmanları içe aktarmak için hesabına bağlan.",
+  "Allow exercise access in Health Connect to import workouts.": "İçe aktarmak için Health Connect’te antrenmanlara erişim izni ver.",
+  "Health Connect is unavailable.": "Health Connect kullanılamıyor.",
+  "Health Connect import did not finish. You can try again.": "Health Connect’ten içe aktarma tamamlanmadı. Tekrar deneyebilirsin.",
+  "No new or updated workouts in Health Connect.": "Health Connect’te yeni veya güncellenmiş antrenman yok.",
+  "Import was limited to the last 30 days.": "İçe aktarma son 30 günle sınırlıydı.",
+  "{0} workout updated": "{0} antrenman güncellendi",
+  "{0} workouts updated": "{0} antrenman güncellendi",
+  "Workouts and weigh-ins go to Health Connect when you finish or change them.": "Tamamladığın veya düzenlediğin antrenmanlar ve ağırlık ölçümleri Health Connect’e gönderilir.",
   'Training calendar': 'Antrenman takvimi',
   'Trends': 'Eğilimler',
   'Training days': 'Antrenman günleri',

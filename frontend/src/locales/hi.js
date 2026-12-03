@@ -1,5 +1,17 @@
 // Hindi UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Import from Health Connect": "Health Connect से आयात करें",
+  "Importing workouts…": "वर्कआउट आयात हो रहे हैं…",
+  "Imported exercise sessions are saved to your openGym account.": "आयात किए गए वर्कआउट आपके openGym खाते में सहेजे जाते हैं।",
+  "Connect to your account to import workouts.": "वर्कआउट आयात करने के लिए अपना खाता कनेक्ट करें।",
+  "Allow exercise access in Health Connect to import workouts.": "आयात करने के लिए Health Connect में वर्कआउट की अनुमति दें।",
+  "Health Connect is unavailable.": "Health Connect उपलब्ध नहीं है।",
+  "Health Connect import did not finish. You can try again.": "Health Connect से आयात पूरा नहीं हुआ। फिर कोशिश कर सकते हैं।",
+  "No new or updated workouts in Health Connect.": "Health Connect में कोई नया या अपडेट किया गया वर्कआउट नहीं है।",
+  "Import was limited to the last 30 days.": "आयात पिछले 30 दिनों तक सीमित था।",
+  "{0} workout updated": "{0} वर्कआउट अपडेट हुआ",
+  "{0} workouts updated": "{0} वर्कआउट अपडेट हुए",
+  "Workouts and weigh-ins go to Health Connect when you finish or change them.": "वर्कआउट और वज़न की एंट्री पूरी करने या बदलने पर Health Connect में भेजी जाती हैं।",
   'Training calendar': 'प्रशिक्षण कैलेंडर',
   'Trends': 'रुझान',
   'Training days': 'प्रशिक्षण के दिन',

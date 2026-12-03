@@ -245,7 +245,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>openGym v1.4.1</span>
-    <span>71 endpoints</span>
+    <span>72 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -1575,6 +1575,114 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">401</span>
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-undefined">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/data/import/health-connect</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Import an Android Health Connect exercise-session page</span>
+  </summary>
+  <div class="ep-body">
+<p>Adds sessions to the signed-in account's normal workout history and applies newer source revisions in place. Imported sessions start with an empty exercise list. Repeat reads, invalid rows, openGym exports and workouts deleted in openGym are skipped.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">accountId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">The account the device began the import for.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object[]</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions[].source<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Android package that wrote the record.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions[].nativeId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Health Connect record ID.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions[].clientId</span>
+    <span class="p-type">string | null</span>
+    <span class="p-desc">Optional ID supplied by the writing app.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions[].clientVersion<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Decimal representation of the Android long.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions[].modified<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">Source modification time in epoch milliseconds.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions[].day<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(date)</span></span>
+    <span class="p-desc">Session start date in the source time zone.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions[].start<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">Start time in epoch milliseconds.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions[].end<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">End time in epoch milliseconds.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions[].type<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">Android ExerciseSessionRecord exercise type.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions[].title</span>
+    <span class="p-type">string | null</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions[].notes</span>
+    <span class="p-type">string | null</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Import counts for this page.<span class="r-sig">{ added: integer, updated: integer, skipped: integer }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Malformed JSON or invalid batch.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">The supplied account ID differs from the authenticated account.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">413</span>
+    <span class="p-desc">Request body too large.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">The account state could not be read.</span>
   </div>
     </div>
   </div>
