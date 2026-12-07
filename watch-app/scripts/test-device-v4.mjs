@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createDurableWatchLifecycle } from '../../frontend/src/lib/watch-commit.js'
-const disk = new Map(), sent = []; let holdNext=false, releaseSend=null
+const disk = new Map(), sent = []; let holdNext=false, releaseSend=null, holdStorage=false, releaseStorage=null, phoneEpoch=''
 const phoneSession = sid => ({ start:Date.now(), watchSid:sid, watchPhoneSession:true, watchSessionGeneration:sid, cur:0,
  exercises:undefined, entries:[{ id:'bench', entryInstanceId:'entry1', sets:[{setId:'r1',w:40,r:'8',done:false},{setId:'r2',w:45,r:'6',done:false}] }] })
 const phoneState = { unit:'kg', active:phoneSession('s1') }
@@ -11,17 +11,31 @@ const phoneReceiver = createDurableWatchLifecycle({ getState:()=>phoneState, upd
  checkpoint:async()=>{}, finish:()=>{}, rest:()=>{}, stop:()=>{}, send:()=>{}, sendSync:()=>{} })
 const errors=[]
 const conn = { getReadyState({ success }) { success({ status: 0 }) }, send({ data, success, fail }) {
- sent.push(structuredClone(data)); if (data?.protocolVersion===4 && data.phoneLed===true) phoneReceiver(data)
- if (data?.t==='STATE_SNAPSHOT') phoneReceiver(data)
+ sent.push(structuredClone(data))
+ if (data?.protocolVersion===4 && data.phoneLed===true && data.linkEpoch===phoneEpoch) phoneReceiver(data)
+ // STATE_SNAPSHOT is link/recovery metadata, not an update to phone training.
  if (holdNext) { holdNext=false; releaseSend=error => error ? fail(error, 'simulated') : success() } else success()
  }, close() {} }
-globalThis.__testSdk = { storage: { getSync: ({ key }) => structuredClone(disk.get(key)), set: ({ key, value, success }) => { disk.set(key, structuredClone(value)); success?.() } }, rpc: { instance: () => conn } }
+globalThis.__testSdk = { storage: { getSync: ({ key }) => structuredClone(disk.get(key)), set: ({ key, value, success }) => {
+ const write = () => { disk.set(key, structuredClone(value)); success?.() }
+ if (holdStorage && key==='session_state') { holdStorage=false; releaseStorage=write } else write()
+} }, rpc: { instance: () => conn } }
 registerHooks({ resolve(id, ctx, next) { const sdk = { '@blueos.storage.storage': 'storage', '@blueos.bluexlink.connectionManager': 'rpc' }[id]; return sdk ? { url: 'data:text/javascript,export default globalThis.__testSdk.' + sdk, shortCircuit: true } : next(id, ctx) } })
 const rpc = await import('../src/lib/rpc.js'), session = await import('../src/lib/session.js'), rt = (await import('../src/lib/runtime.js')).runtime, valueStep = await import('../src/lib/value-step.js')
 const start = { t: 'START_SESSION', protocolVersion: 4, requestId: 'start1', sid: 's1', workout: '力量', exercises: [{ entryInstanceId: 'entry1', exerciseId: 'bench', name: '卧推', sets: [{ setId: 'r1', reps: 8, weight: 40 }, { setId: 'r2', reps: 6, weight: 45 }] }] }
-const waitFor = async (f) => { for (let i=0;i<150;i++) { if (f()) return; await delay(20) } assert.fail('timed out: ' + f) }
-const query = async id => { conn.onMessage({ t:'STATE_QUERY',requestId:id }); await waitFor(()=>sent.some(m=>m.t==='STATE_SNAPSHOT'&&m.requestId===id)); return sent.find(m=>m.t==='STATE_SNAPSHOT'&&m.requestId===id) }
-const accept = async msg => { const n=sent.length; conn.onMessage(msg); await waitFor(()=>sent.slice(n).some(m=>m.t==='SESSION_ACCEPTED')); return sent.slice(n).find(m=>m.t==='SESSION_ACCEPTED') }
+const waitFor = async (f, tries=150) => { for (let i=0;i<tries;i++) { if (f()) return; await delay(20) } assert.fail('timed out: ' + f) }
+const helloEpoch = () => sent.findLast(frame=>frame.t==='hello')?.linkEpoch
+const receive = body => conn.onMessage({ protocolVersion:4, linkEpoch:phoneEpoch, ...body })
+const query = async id => {
+ phoneEpoch=helloEpoch(); assert.ok(phoneEpoch)
+ receive({ t:'hello_ack', capabilities:{ stateSnapshot:true, deviceSelection:true } })
+ receive({ t:'STATE_QUERY',requestId:id })
+ await waitFor(()=>sent.some(m=>m.t==='STATE_SNAPSHOT'&&m.requestId===id))
+ const frame=sent.find(m=>m.t==='STATE_SNAPSHOT'&&m.requestId===id)
+ assert.equal(frame.linkEpoch,phoneEpoch)
+ return frame
+}
+const accept = async msg => { const n=sent.length; receive(msg); await waitFor(()=>sent.slice(n).some(m=>m.t==='SESSION_ACCEPTED')); return sent.slice(n).find(m=>m.t==='SESSION_ACCEPTED') }
 let entered=0
 try {
  rpc.startServer({ onPhoneStart() { entered++ }, onError(error) { errors.push(error) } }); conn.onOpen(); assert.equal((await query('idle')).active,false)
@@ -33,11 +47,12 @@ try {
  // from the previous durable outbox must be retired at the first v4 query.
  const legacy = [
   {t:'weight',sid:'s1',eventId:'old-weight',protocolVersion:3,phoneLed:true},
-  {t:'reps',sid:'s1',eventId:'old-reps',protocolVersion:3,phoneLed:true}
+  {t:'reps',sid:'s1',eventId:'old-reps',protocolVersion:3,phoneLed:true},
+  {t:'session_close',sid:'s1',eventId:'old-close',protocolVersion:4,phoneLed:true,linkEpoch:'expired'}
  ]
  const terminalEvents = [
-  {t:'session_close',sid:'prior',eventId:'keep-close',protocolVersion:3,phoneLed:true},
-  {t:'summary',sid:'prior',eventId:'keep-summary',protocolVersion:3,phoneLed:true}
+  {t:'session_close',sid:'prior',eventId:'keep-close',protocolVersion:3},
+  {t:'summary',sid:'prior',eventId:'keep-summary',protocolVersion:3}
  ]
  const staleEvents = legacy.map(msg=>({msg,sent:true,receivedAt:1})), keepEvents=terminalEvents.map(msg=>({msg,sent:true,receivedAt:1}))
  rt().rpc.outbox = [...staleEvents,...keepEvents]; disk.set('rpc_outbox',structuredClone(rt().rpc.outbox))
@@ -45,8 +60,8 @@ try {
  assert.equal(rpc.sendLiveValue({t:'weight',sid:'s1',ex:0,set:1,entryInstanceId:'entry1',setId:'r1',weight:41,weightUnit:'kg'}),true)
  await waitFor(()=>sent.slice(beforeLive).some(m=>m.t==='weight'&&m.weight===41))
  const liveFrame=sent.slice(beforeLive).find(m=>m.t==='weight')
- assert.equal(liveFrame.protocolVersion,4); assert.ok(liveFrame.eventId); assert.ok(Number.isSafeInteger(liveFrame.rev)); await phoneReceiver.idle()
- assert.equal(phoneState.active.entries[0].sets[0].w,41); assert.equal(rpc.pendingCount(),4)
+ assert.equal(liveFrame.protocolVersion,4); assert.equal(liveFrame.linkEpoch,phoneEpoch); assert.ok(liveFrame.eventId); assert.ok(Number.isSafeInteger(liveFrame.rev)); await phoneReceiver.idle()
+ assert.equal(phoneState.active.entries[0].sets[0].w,41); assert.equal(rpc.pendingCount(),5)
  // SDK callbacks can still be outstanding when the next live operation is ready.
  const duringControl = sent.length
  holdNext = true
@@ -81,19 +96,20 @@ try {
  assert.equal(live[2].rest, undefined)
  assert.deepEqual(phoneState.active.entries[0].sets.map(row => [row.w, row.r, row.done]), [[44, '10', true], [45, '6', true]])
  assert.equal(rt().rpc.liveInFlight.size, 2)
- assert.equal(rpc.pendingCount(), 4)
+ assert.equal(rpc.pendingCount(), 5)
  finishCompletion()
  finishControl()
  finishWeight()
  assert.equal(rt().rpc.liveInFlight.size, 0)
 
- // A failed live send releases its slot and is never submitted again.
+ // A failure frees the slot; retry work is transient and tied to this epoch.
  holdNext = true
  assert.equal(rpc.sendLiveValue({ ...firstRow, t: 'weight', weight: 45, weightUnit: 'kg' }), true)
  const failedId = sent.at(-1).eventId
  releaseSend(new Error('SDK send failed'))
  releaseSend = null
- assert.ok(errors.some(error => error.code === 'live_state_send_failed' && error.eventId === failedId))
+ assert.equal(rt().rpc.liveRetryTimers.size, 1)
+ assert.ok(!errors.some(error => error.eventId === failedId))
  assert.equal(rt().rpc.liveInFlight.size, 0)
 
  const finishes = []
@@ -104,11 +120,17 @@ try {
   releaseSend = null
  }
  const atCapacity = sent.length
- assert.equal(rpc.sendLiveValue({ ...firstRow, t: 'reps', reps: 18 }), false)
+ const cascadeValues = Array.from({length:12},(_,i)=>18+i)
+ assert.ok((await session.commitSessionAction('s1', () => {
+  for (const reps of cascadeValues) rpc.sendEvent({ ...firstRow, t:'reps', reps, at:Date.now() })
+ })).ok)
  assert.equal(sent.length, atCapacity)
  assert.equal(rt().rpc.liveInFlight.size, 8)
- assert.equal(errors.at(-1).code, 'live_state_send_failed')
+ assert.equal(rt().rpc.liveQueue.length, 12)
  for (const finish of finishes.reverse()) finish()
+ const cascade = sent.slice(atCapacity).filter(frame=>frame.t==='reps')
+ assert.deepEqual(cascade.map(frame=>frame.reps),cascadeValues)
+ assert.ok(cascade.every((frame,i)=>frame.linkEpoch===phoneEpoch && (!i || frame.rev>cascade[i-1].rev)))
  assert.equal(rt().rpc.liveInFlight.size, 0)
  await query('legacy-cleanup')
  await waitFor(()=>rpc.pendingCount()===2)
@@ -120,7 +142,10 @@ try {
  }
  assertLegacyArchiveIsHistorical()
  assert.deepEqual(rt().rpc.outbox.map(e=>e.msg.eventId),['keep-close','keep-summary'])
- assert.deepEqual(sent.filter(m=>['old-weight','old-reps'].includes(m.eventId)),[])
+ assert.deepEqual(sent.filter(m=>['old-weight','old-reps','old-close'].includes(m.eventId)),[])
+ await waitFor(()=>sent.filter(m=>m.eventId===failedId).length===2)
+ const attempts=sent.filter(m=>m.eventId===failedId)
+ assert.equal(attempts[0].rev,attempts[1].rev); assert.equal(attempts[0].linkEpoch,attempts[1].linkEpoch)
  const transact = (t, fields) => session.commitSessionAction('s1', () => rpc.sendEvent({ t, sid: 's1', at: Date.now(), ...fields }))
  assert.ok((await transact('effort', { ex: 0, set: 1, scale: 'rpe', value: 8, effortVersion: Date.now() })).ok)
  await phoneReceiver.idle()
@@ -167,8 +192,15 @@ try {
  const lateRelease = releaseSend
  releaseSend = null
  const disconnectedId = sent.at(-1).eventId
+ holdNext = true
+ assert.equal(rpc.sendLiveValue({ ...firstRow, t:'reps', reps:31 }),true)
+ const abandonedRetryId=sent.at(-1).eventId
+ releaseSend(new Error('retry scheduled just before disconnect')); releaseSend=null
+ assert.equal(rt().rpc.liveRetryTimers.size,1)
+ const oldEpoch=phoneEpoch
  assert.equal(rt().rpc.liveInFlight.size, 1)
  conn.onClose()
+ assert.equal(rt().rpc.liveRetryTimers.size,0)
  assertLegacyArchiveIsHistorical()
  const boundary = sent.length
  assert.equal(rt().rpc.liveInFlight.size, 0)
@@ -178,22 +210,82 @@ try {
  assert.equal(rpc.pendingCount(), 2)
  conn.onOpen()
  assertLegacyArchiveIsHistorical()
+ assert.notEqual(helloEpoch(),oldEpoch)
+ receive({ t:'hello_ack', linkEpoch:oldEpoch })
+ receive({ t:'hello_ack', linkEpoch:undefined })
+ receive({ t:'STATE_QUERY', requestId:'wrong-ack', linkEpoch:helloEpoch() })
+ await delay(50)
+ assert.ok(!sent.some(frame=>frame.requestId==='wrong-ack'))
  const restored = await query('reconnect')
+ assert.equal(rpc.sendLiveValue({ ...firstRow, t:'reps', reps:77 }),false)
  assertLegacyArchiveIsHistorical()
  lateRelease(new Error('stale SDK callback'))
  assert.equal(rt().rpc.liveInFlight.size, 0)
  assert.equal(errors.some(error => error.eventId === disconnectedId), false)
- assert.deepEqual(sent.filter(m => m.eventId === failedId).length, 1)
+ assert.equal(sent.filter(m => m.eventId === abandonedRetryId).length, 1)
  assert.deepEqual(sent.filter(m => m.eventId === disconnectedId).length, 1)
  assert.equal(restored.setIdx, 1)
  assert.deepEqual(restored.rows.map(rows => rows.map(r => r.setId)), [['r2']])
  assert.equal(entered, 1)
  assert.ok(!sent.slice(boundary).some(m => m.t === 'set'))
+ // An edit committed while offline and an offline close remain watch-local.
  conn.onClose()
- const closed = await session.commitLocalClose('s1','saved'); assert.ok(closed.ok, JSON.stringify(closed)); rpc.stopServer(); (await import('../src/lib/runtime.js')).bindRuntime({}); rpc.startServer({}); assertLegacyArchiveIsHistorical(); conn.onOpen(); assertLegacyArchiveIsHistorical(); const terminal=await query('reboot'); assertLegacyArchiveIsHistorical(); assert.equal(terminal.active,false); assert.equal(terminal.terminal.disposition,'saved'); assert.equal(terminal.terminal.sid,'s1'); assert.equal((await accept(start)).reason,'session_closed'); assert.ok(!sent.slice(boundary).some(m=>m.t==='session_close')); assert.equal(disk.get('watch_close_journal_v1')?.entries?.s1,undefined)
+ const closed = await session.commitLocalClose('s1','saved'); assert.ok(closed.ok,JSON.stringify(closed))
+ rpc.stopServer(); (await import('../src/lib/runtime.js')).bindRuntime({}); rpc.startServer({})
+ conn.onOpen()
+ const terminal=await query('reboot'); assertLegacyArchiveIsHistorical()
+ assert.equal(terminal.active,false); assert.equal(terminal.terminal.disposition,'saved'); assert.equal(terminal.terminal.sid,'s1')
+ assert.equal(phoneState.active.watchSid,'s1')
+ assert.equal((await accept(start)).reason,'session_closed')
+ assert.ok(!sent.slice(boundary).some(m=>m.t==='session_close'))
+ assert.equal(disk.get('watch_close_journal_v1')?.entries?.s1,undefined)
+ const startedAt=Date.now()-40000, segmentStartedAt=startedAt+1000, pausedAt=startedAt+20000
+ const authoritative={ ...start,t:'SYNC_STATE',requestId:'authoritative',startedAt,segmentStartedAt,pausedAt,pausedMs:1500,exIdx:0,setIdx:1,
+  rest:{ restId:'phone-rest',startedAt:pausedAt-5000,endsAt:0,totalSec:30,leftSec:25,paused:true,seq:7 } }
+ receive({ ...authoritative, linkEpoch:oldEpoch })
+ await delay(20); assert.equal(session.loadState().active,false)
+ receive(authoritative)
+ await waitFor(()=>session.loadState().active)
+ let current=session.loadState()
+ assert.deepEqual([current.startedAt,current.segmentStartedAt,current.pausedAt,current.pausedMs,current.setIdx], [startedAt,segmentStartedAt,pausedAt,1500,1])
+ assert.deepEqual([current.restId,current.restUntil,current.restTargetSec,current.restLeftSec,current.restVersion], ['phone-rest',0,30,25,7])
+ assert.deepEqual(current.pendingEdits,[])
+ assert.equal(current.workout.rows[0][1].done,false)
+ // A transaction that crossed a link boundary may save locally but cannot submit.
+ holdStorage=true
+ const delayed=transact('reps',{...firstRow,reps:88})
+ await waitFor(()=>!!releaseStorage)
+ conn.onClose(); conn.onOpen(); await query('delayed-commit')
+ receive({ ...authoritative, requestId:'after-delay', pausedAt:0, rest:null })
+ releaseStorage(); releaseStorage=null
+ assert.ok((await delayed).ok)
+ await waitFor(()=>session.loadState().restId==='')
+ assert.ok(!sent.some(frame=>frame.t==='reps'&&frame.reps===88))
+ // The current phone may close the mirror without causing a phone-led echo.
+ receive({ t:'session_close',sid:'s1',disposition:'discarded',eventId:'remote-close',closedAt:Date.now(),linkEpoch:oldEpoch })
+ await delay(20); assert.equal(session.loadState().active,true)
+ receive({ t:'session_close',sid:'s1',disposition:'discarded',eventId:'remote-close',closedAt:Date.now() })
+ await waitFor(()=>sent.some(frame=>frame.t==='session_close_ack'&&frame.eventId==='remote-close'&&frame.linkEpoch===phoneEpoch))
+ assert.equal(session.loadState().active,false)
+ assert.ok(!sent.slice(boundary).some(m=>m.t==='session_close'))
  const next = {...start,sid:'s2',requestId:'start2'}
  phoneState.active = phoneSession('s2')
  assert.equal((await accept(next)).status,'accepted')
+ // A bridge receipt (success()) frees no slot on its own when the phone
+ // advertises durable business receipts. A same-link retry keeps its event ID.
+ receive({ t:'hello_ack', capabilities:{ stateSnapshot:true,deviceSelection:true,liveCommitReceipt:true } })
+ const receiptBoundary = sent.length
+ assert.equal(rpc.sendLiveValue({ ...firstRow, sid:'s2',t:'reps',reps:21 }),true)
+ const waiting = sent[receiptBoundary]
+ assert.ok(waiting.eventId)
+ assert.equal(rt().rpc.liveInFlight.size,1)
+ receive({ t:'live_committed',linkEpoch:oldEpoch,sid:'s2',eventId:waiting.eventId,status:'committed' })
+ assert.equal(rt().rpc.liveInFlight.size,1)
+ await waitFor(()=>sent.filter(frame=>frame.eventId===waiting.eventId).length===2, 400)
+ receive({ t:'live_committed',sid:'s2',eventId:waiting.eventId,status:'committed' })
+ assert.equal(rt().rpc.liveInFlight.size,0)
+ await phoneReceiver.idle()
+ assert.equal(phoneState.active.entries[0].sets[0].r,'21')
  const closeBoundary = sent.length, closedAt = Date.now()
  const liveClose = await session.commitLocalClose('s2','discarded',closedAt)
  assert.ok(liveClose.ok)
@@ -203,6 +295,7 @@ try {
  await phoneReceiver.idle()
  assert.equal(phoneState.active,null)
  assert.equal(phoneState.watchClosed.s2.disposition,'discarded')
+ assert.equal(closeFrame.linkEpoch,phoneEpoch)
  assert.equal(rpc.pendingCount(),2)
- console.log('PASS: V4 start, transient values and effort, independent live sends, failure cleanup, legacy cleanup, offline progress, reconnect snapshots, and immediate close.')
+ console.log('PASS: V4 handshake, epoch-bound sends/retries, cascade overflow, offline close recovery, delayed commits and scoped close.')
 } finally { phoneReceiver.dispose(); rpc.stopServer(); rt().destroyed=true }

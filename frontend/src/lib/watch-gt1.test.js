@@ -43,8 +43,20 @@ describe('v1.4.5 official square Wear UI contracts', () => {
   })
   it('uses the source accent, surfaces and transparent-tint composite', () => {
     const c = css('Workout')
-    for (const token of ['#A3E635','#0C0E12','#1C1C1E','#2C2C2E','#1A2508','#FFD60A','#FF453A']) expect(c).toContain(token)
+    for (const token of ['#A3E635','#0C0E12','#1C1C1E','#2C2C2E','#18240B','#FFD60A','#FF453A']) expect(c).toContain(token)
     expect(c).toContain('.primary-button { width: 220px; height: 64px') // Fit 390×450; retain official capsule.
+    expect(c).toContain('.rest-meta-pill')
+    expect(c).toContain('.edit-bar')
+  })
+  it('binds both number cards and keeps keypad/cancel actions without a cascade switch', () => {
+    const root = tree('Workout'), all = nodes(root)
+    const fields = nodes(all.find(n => n.class === 'inputs'))
+    expect(fields.flatMap(n => n.action ? [n.action] : [])).toEqual(['editWeight', 'editReps'])
+    const pills = nodes(all.find(n => n.class === 'edit-bar'))
+    expect(pills.flatMap(n => n.action ? [n.action] : [])).toEqual(['openSelectedKeypad', 'clearFieldSelection'])
+    expect(fields.filter(n => n.class === 'field-cue').map(n => n.attr.$value))
+      .toEqual([expect.stringContaining('双击键盘'), expect.stringContaining('双击键盘')])
+    expect(root.events.touchcancel).toBe('touchCancel')
   })
   it('replaces the circular primary with arrow / capsule / arrow', () => {
     const nav = nodes(tree('Workout')).find(n => n.class === 'navrow')
@@ -191,6 +203,10 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     expect(await p.onSkipRest()).toBeUndefined()
     expect(ctx.loadState().restUntil).toBe(initialRest)
     vi.advanceTimersByTime(1001)
+    // Immediate rest +/-15 updates UI without waiting for async write, then coalesces on skip.
+    expect(p.restTotalLabel).toBe('1:00')
+    p.onRestPlus()
+    expect(p.restTotalLabel).toBe('1:15')
     expect(await p.onSkipRest()).toBe(true)
     expect(p.isRest).toBe(false)
     vi.advanceTimersByTime(1001)
@@ -333,7 +349,7 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     s.sessionOrigin = 'phone'
     s.phoneSession = { sid: s.sid, generation: 'gen-1' }
     ctx.save(s)
-    ctx.runtime().rpc = { connected: true, v4Ready: true, connectionGeneration: 1 }
+    ctx.runtime().rpc = { connected: true, v4Ready: true, connectionGeneration: 1, linkEpoch: 'test-link', ackEpoch: 'test-link' }
     ctx.runtime().phoneSessionPresence = { active: true, sid: s.sid, generation: 'gen-1', lastSeenAt: Date.now() }
     ctx.runtime().sendLiveEvent = ev => sentLive.push(ev)
     ctx.sendEvent = obj => {

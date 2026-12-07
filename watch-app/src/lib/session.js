@@ -49,7 +49,7 @@ export async function completePhoneConflict() {
 
 const now = () => Date.now()
 const hrFields = ['sid', 'startedAt', 'segmentStartedAt', 'hr', 'active', 'pausedAt', 'closeIntent']
-const rpcFields = { sid: true, active: true, rev: true, commitRev: true, sessionOrigin: true, phoneSession: true, syncBase: ['wireHash', 'commitRev'], pendingStart: true }
+const rpcFields = { sid: true, active: true, rev: true, commitRev: true, protocolVersion: true, sessionOrigin: true, phoneSession: true, syncBase: ['wireHash', 'commitRev'], pendingStart: true }
 const replayFields = { sid: true, active: true, sessionOrigin: true, phoneSession: true, pendingEdits: true }
 function sameHrSession(a, b) {
   return !!a?.sid && a.sid === b?.sid && (a.segmentStartedAt || a.startedAt) === (b.segmentStartedAt || b.startedAt)
@@ -193,7 +193,13 @@ export function save(state) {
 
 // The operation and stable pending intentions enter the SAME candidate document.
 // No candidate is published, sent, or rolled back over a newer value before storage confirms it.
-export async function commitSessionAction(sid, action) {
+export function liveEpochOf(sid) {
+  const r = runtime().rpc
+  return r?.linkEpoch && r.ackEpoch === r.linkEpoch && r.v4Ready &&
+    isV4PhoneSessionLive({ sid }, runtime().phoneSessionPresence, r.connected) ? r.linkEpoch : ''
+}
+
+export async function commitSessionAction(sid, action, epoch = liveEpochOf(sid)) {
   // Reject new work once closing starts, but retain FIFO work already queued
   // ahead of the close transaction. The durable intent is the transform guard.
   if (runtime().closingSid === sid) return { ok: false, error: 'session_closing' }
@@ -203,8 +209,10 @@ export async function commitSessionAction(sid, action) {
     if (candidate?.closeIntent || !candidate?.active || candidate.sid !== sid) throw new Error('session_changed')
     candidate.hr = latestHr(candidate)
     runtime().sessionDraft = candidate
-    try { runtime().stagedLive = liveEvents = []; output = action(candidate) }
-    finally { runtime().sessionDraft = null; runtime().stagedLive = null }
+    try {
+      runtime().stagedLive = liveEvents = []; runtime().stagedLiveEpoch = epoch
+      output = action(candidate)
+    } finally { runtime().sessionDraft = null; runtime().stagedLive = null; runtime().stagedLiveEpoch = null }
     const liveRevision = runtime().rpc?.liveRevisionSid === candidate.sid ? runtime().rpc.liveRevision || 0 : 0
     candidate.rev = Math.max(candidate.rev || 0, liveRevision) + 1
     return candidate
@@ -225,14 +233,16 @@ export function stageSessionEvent(state, event) {
   const live = phoneSession && presence?.active === true && presence.sid === phoneSession.sid &&
     Number.isFinite(presence.lastSeenAt) && now >= presence.lastSeenAt && now - presence.lastSeenAt < 15000
   if (phoneSession && state.protocolVersion === 4) {
-    const v4Live = isV4PhoneSessionLive(phoneSession, presence, runtime().rpc?.connected && runtime().rpc?.v4Ready)
+    const currentEpoch = liveEpochOf(state.sid)
+    const epoch = event.linkEpoch ?? runtime().stagedLiveEpoch ?? currentEpoch
+    const v4Live = !!epoch && epoch === currentEpoch
     if (event.t !== 'session_close' && !v4Live) return { localOnly: true, sid: state.sid, t: event.t }
     const identity = event.eventId ? {} : allocateEventIdentity(state.sid)
     const body = event.t === 'session_close' ? { t: event.t, sid: state.sid, disposition: event.disposition, closedAt: event.closedAt } : event
     const msg = { ...identity, ...eventIdentity(state, event.ex, event.set - 1), ...body, sid: state.sid,
       source: 'watch', phoneLed: true, protocolVersion: 4,
       rev: Math.max(state.rev || 0, runtime().rpc?.liveRevisionSid === state.sid ? runtime().rpc.liveRevision || 0 : 0) + 1,
-      phoneSessionGeneration: presence?.generation, liveGeneration: runtime().rpc?.connectionGeneration }
+      phoneSessionGeneration: presence?.generation, linkEpoch: v4Live ? epoch : '' }
     if (msg.t === 'add_set') {
       const addedId = state.workout.rows[msg.ex]?.[msg.set - 1]?.setId
       msg.newSetIds = addedId ? [addedId] : []
@@ -287,7 +297,7 @@ export function startSession(workout, profile) {
 }
 
 // Never publish a successful start until the session and request identity are on disk.
-export async function commitPhoneStart(msg) {
+export async function commitPhoneStart(msg, isCurrent = () => true) {
   const entries = new Set(), sets = new Set()
   const id = v => typeof v === 'string' && v.length > 0 && v.length <= 128
   if (!id(msg.sid) || !id(msg.requestId) || !Array.isArray(msg.exercises) || !msg.exercises.length || msg.exercises.some(ex => {
@@ -297,6 +307,7 @@ export async function commitPhoneStart(msg) {
   })) return { status: 'rejected', reason: 'invalid_start_session' }
   let status = 'accepted', reason = '', created = false
   const result = await writeStoredAtomic(K_STATE, latest => {
+    if (!isCurrent()) throw new Error('stale_link_epoch')
     if (latest?.active) {
       if (latest.sid !== msg.sid || latest.startRequestId !== msg.requestId || latest.closeIntent) { status = 'rejected'; reason = 'watch_active_session' }
       return latest
@@ -318,7 +329,7 @@ export async function commitPhoneStart(msg) {
 
 // Single-shot authoritative state sync from phone (Option 2A reconnect alignment & mid-workout exercise changes).
 // Preserves active timers, HR capture, and current focus when the focused exercise/set still exists.
-export async function commitPhoneSyncV4(msg) {
+export async function commitPhoneSyncV4(msg, isCurrent = () => true) {
   const entries = new Set(), sets = new Set()
   const id = v => typeof v === 'string' && v.length > 0 && v.length <= 128
   if (!id(msg?.sid) || !id(msg?.requestId) || !Array.isArray(msg.exercises) || !msg.exercises.length || msg.exercises.some(ex => {
@@ -326,14 +337,15 @@ export async function commitPhoneSyncV4(msg) {
     entries.add(ex.entryInstanceId)
     return ex.sets.some(row => { if (!id(row?.setId) || sets.has(row.setId)) return true; sets.add(row.setId); return false })
   })) return { status: 'rejected', reason: 'invalid_sync_state', updated: false }
-  let status = 'applied', updated = false
+  let restored = false
   const result = await writeStoredAtomic(K_STATE, latest => {
-    if (!latest?.active || latest.sid !== msg.sid || latest.sessionOrigin !== 'phone' || latest.closeIntent) {
-      status = 'ignored'
-      return latest
-    }
-    const prevExId = latest.workout?.exercises?.[latest.exIdx]?.entryInstanceId || ''
-    const prevSetId = latest.workout?.rows?.[latest.exIdx]?.[latest.setIdx]?.setId || ''
+    if (!isCurrent()) throw new Error('stale_link_epoch')
+    const mirrored = latest?.active && latest.sid === msg.sid && latest.sessionOrigin === 'phone' && latest.protocolVersion === 4
+    // Only the phone's authoritative SYNC_STATE can reopen a locally ended mirror.
+    // An ordinary START_SESSION still respects the tombstone.
+    const recoverable = !latest?.active && readStored('phone_terminal_v4')?.sid === msg.sid
+    if (!mirrored && !recoverable) throw new Error('session_changed')
+    restored = !mirrored || !!latest.closeIntent
     const exercises = msg.exercises.map(ex => {
       const { sets: workSets, exerciseId, ...spec } = ex
       return { ...spec, id: exerciseId, name: ex.name || '', sets: workSets.length,
@@ -345,41 +357,45 @@ export async function commitPhoneSyncV4(msg) {
       ...(row.warmup === true ? { warmup: true } : {}),
       ...rowEffort(row),
     })))
-    const next = JSON.parse(JSON.stringify(latest))
-    next.workout = { name: msg.workout || latest.workout?.name || '', exercises, rows }
+    const next = mirrored ? { ...latest } : blankState()
+    next.active = true; next.sid = msg.sid; next.protocolVersion = 4; next.sessionOrigin = 'phone'
+    next.phoneSession = { sid: msg.sid, generation: msg.sessionGeneration ?? msg.phoneSessionGeneration ?? next.phoneSession?.generation ?? msg.sid }
+    next.pendingStart = false
+    delete next.closeIntent
+    next.workout = { name: msg.workout ?? next.workout?.name ?? '', exercises, rows }
     if (msg.weightUnit) next.weightUnit = msg.weightUnit
     if (msg.effortScale === 'rpe' || msg.effortScale === 'rir' || msg.effortScale === 'none') next.effortScale = msg.effortScale
     if (typeof msg.accent === 'string' && /^#[0-9a-f]{6}$/i.test(msg.accent)) next.accent = msg.accent
     if (typeof msg.accentInk === 'string' && /^#[0-9a-f]{6}$/i.test(msg.accentInk)) next.accentInk = msg.accentInk
     if (msg.structureRevision != null) next.structureRevision = msg.structureRevision
     if (msg.profile && typeof msg.profile === 'object') next.profile = { ...(next.profile || {}), ...msg.profile }
-    // Keep current exercise/set focus if it still exists; otherwise follow phone focus or first undone set.
-    let exIdx = prevExId ? exercises.findIndex(e => e.entryInstanceId === prevExId) : -1
-    let setIdx = -1
-    if (exIdx >= 0) {
-      setIdx = prevSetId ? rows[exIdx].findIndex(r => r.setId === prevSetId) : -1
-      if (setIdx < 0) {
-        const firstUndone = rows[exIdx].findIndex(r => !r.done)
-        setIdx = firstUndone >= 0 ? firstUndone : Math.min(Math.max(0, latest.setIdx || 0), rows[exIdx].length - 1)
-      }
-    } else if (Number.isInteger(msg.exIdx) && msg.exIdx >= 0 && msg.exIdx < exercises.length) {
-      exIdx = msg.exIdx
-      const targetRows = rows[exIdx] || []
-      setIdx = Number.isInteger(msg.setIdx) && msg.setIdx >= 0 && msg.setIdx < targetRows.length
-        ? msg.setIdx : Math.max(0, targetRows.findIndex(r => !r.done))
-    } else {
-      const first = nextUndone({ workout: { exercises, rows } })
-      exIdx = first ? first.exIdx : 0
-      setIdx = first ? first.setIdx : 0
-    }
-    next.exIdx = exIdx
-    next.setIdx = setIdx
+    const nonnegative = value => Number.isSafeInteger(value) && value >= 0 ? value : 0
+    const first = nextUndone(next)
+    const inBounds = (index, length) => Number.isInteger(index) && index >= 0 && index < length
+    next.exIdx = inBounds(msg.exIdx, exercises.length) ? msg.exIdx : first?.exIdx || 0
+    const targetRows = rows[next.exIdx]
+    next.setIdx = inBounds(msg.setIdx, targetRows.length) ? msg.setIdx : Math.max(0, targetRows.findIndex(row => !row.done))
+    next.focusAt = nonnegative(msg.focusAt)
+    next.startedAt = nonnegative(msg.startedAt) || next.startedAt || now()
+    next.segmentStartedAt = nonnegative(msg.segmentStartedAt) || next.segmentStartedAt || next.startedAt
+    if (!sameHrSession(next, latest)) next.hr = blankState().hr
+    next.pausedAt = nonnegative(msg.pausedAt)
+    next.pausedMs = nonnegative(msg.pausedMs)
+    next.pauseVersion = nonnegative(msg.pauseVersion)
+    const rest = msg.rest
+    next.restId = rest?.restId || msg.restId || ''
+    next.restStartedAt = nonnegative(rest?.startedAt ?? msg.restStartedAt)
+    next.restUntil = rest?.paused || next.pausedAt ? 0 : nonnegative(rest?.endsAt ?? msg.restUntil)
+    next.restTargetSec = nonnegative(rest?.totalSec ?? msg.restTargetSec)
+    next.restLeftSec = nonnegative(rest?.leftSec ?? msg.restLeftSec)
+    next.restVersion = nonnegative(rest?.seq ?? msg.restVersion)
     next.pendingEdits = []
-    next.rev = Math.max(latest.rev || 0, runtime().rpc?.liveRevisionSid === msg.sid ? runtime().rpc.liveRevision || 0 : 0) + 1
-    updated = true
+    next.rev = Math.max(next.rev || 0, nonnegative(msg.rev), runtime().rpc?.liveRevisionSid === msg.sid ? runtime().rpc.liveRevision || 0 : 0) + 1
     return next
   })
-  return result.ok ? { status, updated } : { status: 'rejected', reason: 'storage_failed', updated: false }
+  if (!result.ok) return { status: result.error === 'session_changed' ? 'ignored' : 'rejected', reason: result.error, updated: false }
+  if (isCurrent()) reconcileHrCapture(readStored(K_STATE, hrFields))
+  return { status: 'applied', updated: true, restored }
 }
 
 // New watch-start follows the same one-document commit boundary as row actions.
@@ -845,13 +861,15 @@ export function eventIdentity(s, ex, set) {
 export async function commitLocalClose(sid, disposition, closedAt = now(), options = {}) {
   if (runtime().closingSid) return { ok: false, error: 'close_busy' }
   runtime().closingSid = sid
+  const epoch = options.remote ? '' : liveEpochOf(sid)
   try {
     const frozen = await writeStoredAtomic(K_STATE, latest => {
+      if (options.isCurrent && !options.isCurrent()) throw new Error('stale_link_epoch')
       if (!latest?.active || latest.sid !== sid) throw new Error('session_changed')
       if (latest.closeIntent) return latest
       latest.hr = latestHr(latest)
       const session = buildSessionSummary(latest, latest.profile, closedAt)
-      const closeEvent = stageSessionEvent(latest, { t: 'session_close', sid, disposition, closedAt, at: closedAt,
+      const closeEvent = stageSessionEvent(latest, { t: 'session_close', sid, disposition, closedAt, at: closedAt, ...(latest.protocolVersion === 4 ? { linkEpoch: epoch } : {}),
         ...(disposition === 'saved' ? { workout: latest.workout, startedAt: latest.startedAt, weightUnit: latest.weightUnit || 'kg',
           summary: { minutes: session.minutes, avgHr: session.avgHr, maxHr: session.maxHr, calories: session.calories, volume: session.volume }, completedSets: session.sets } : {}) })
       if (options.conflictWith && phoneConflict()?.watchSid === sid) {
@@ -873,7 +891,7 @@ export async function commitLocalClose(sid, disposition, closedAt = now(), optio
     if (!frozen.ok) return frozen
     reconcileHrCapture(readStored(K_STATE, hrFields))
     const result = await finishLocalClose(frozen.value.closeIntent)
-    if (result.ok && frozen.value.closeIntent.close.closeEvent?.protocolVersion === 4) runtime().sendLiveEvent?.(frozen.value.closeIntent.close.closeEvent)
+    if (result.ok && !options.remote && frozen.value.closeIntent.close.closeEvent?.protocolVersion === 4) runtime().sendLiveEvent?.(frozen.value.closeIntent.close.closeEvent)
     return result
   } finally { runtime().closingSid = null }
 }
@@ -891,8 +909,13 @@ async function finishLocalClose(intent) {
   const closed = await writeStoredAtomic('closed_sessions', value => [...(value || []).filter(id => id !== close.sid), close.sid].slice(-500))
   const summary = close.disposition !== 'saved' || (await writeStoredAtomic('summary_last', () => intent.summaryLast || ({ ...session, totalMinutes: session.minutes, totalCalories: session.calories, sets: session.sets.length }))).ok
   if (!closed.ok || !summary) return { ok: true, entry, session, pendingRecovery: true }
-  const cleared = await writeStoredAtomic(K_STATE, latest => latest?.sid === close.sid ? blankState() : latest)
-  if (cleared.ok) runtime().hrCapture?.stop()
+  let clearedIntent = false
+  const cleared = await writeStoredAtomic(K_STATE, latest => {
+    if (latest?.sid !== close.sid || latest.closeIntent?.close?.eventId !== close.eventId) return latest
+    clearedIntent = true
+    return blankState()
+  })
+  if (cleared.ok && clearedIntent) runtime().hrCapture?.stop()
   return { ok: true, entry, session, pendingRecovery: !cleared.ok }
 }
 export async function recoverLocalClose() {

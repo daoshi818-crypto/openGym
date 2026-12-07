@@ -5,10 +5,11 @@ const same = (a, b) => a && b && a.sid === b.sid && a.entryInstanceId === b.entr
   a.setId === b.setId && a.exIdx === b.exIdx && a.setIdx === b.setIdx && a.weightUnit === b.weightUnit
 
 // One bounded, raw draft for the shown unfinished set. Never a session copy or an event.
-export function numberDraft(state, previous) {
+export function numberDraft(state, previous, epoch) {
   const target = captureRow(state), found = rowTarget(state, target)
   if (!found || found.row.done || state.pausedAt || state.restUntil || state.closeIntent) return null
-  const draft = same(previous?.target, target) ? previous : { target, w: '', r: '', dirtyW: false, dirtyR: false }
+  const draft = same(previous?.target, target) && previous.epoch === epoch ? previous :
+    { target, epoch, w: '', r: '', dirtyW: false, dirtyR: false }
   // Untouched fields follow the phone; deliberately edited fields stay with the lifter.
   if (!draft.dirtyW) draft.w = text(found.row.w)
   if (!draft.dirtyR) draft.r = text(found.row.r)
@@ -32,6 +33,23 @@ export function applyNumberDraft(state, draft) {
     throw new Error('目标已变化，请重新填写')
   if (draft.dirtyW) found.row.w = draft.w
   if (draft.dirtyR) found.row.r = draft.r
+}
+
+// Apply only the edited fields to every later unfinished work set of this entry.
+export function cascadeNumberDraft(state, draft) {
+  const updated = []
+  if (!draft?.dirtyW && !draft?.dirtyR) return updated
+  const found = rowTarget(state, draft.target)
+  if (!found || found.row.done) return updated
+  const rows = state.workout.rows[found.exIdx]
+  for (let setIdx = found.setIdx + 1; setIdx < rows.length; setIdx++) {
+    const row = rows[setIdx]
+    if (!row || row.done || row.warmup) continue
+    if (draft.dirtyW) row.w = draft.w
+    if (draft.dirtyR) row.r = draft.r
+    updated.push({ exIdx: found.exIdx, setIdx, setId: row.setId })
+  }
+  return updated
 }
 
 export function keypadPress(buffer, key, field, replace) {

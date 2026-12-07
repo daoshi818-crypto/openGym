@@ -8,7 +8,7 @@ function harness() {
   vi.useFakeTimers()
   vi.setSystemTime(1000000)
   const h = watchPersistence(), samples = []
-  const health = { DATA_TYPES: { HEART_RATE: 1 }, subscribeSample: vi.fn(o => samples.push(o)), unsubscribeSample: vi.fn() }
+  const health = { DATA_TYPES: { HEART_RATE: 1 }, subscribeSample: vi.fn(o => samples.push(o)), unsubscribeSample: vi.fn(), getRecentSamples: vi.fn() }
   const original = h.storage.set
   h.storage.set = vi.fn(original)
   const page = () => {
@@ -17,7 +17,7 @@ function harness() {
     loadWatchModule('close-journal', ctx, ['prepareClose', 'journalEntry'])
     loadWatchModule('session', ctx, ['startSession', 'save', 'loadState', 'readSessionHr', 'addHr', 'flushHr',
       'calories', 'buildSessionSummary', 'closeSession', 'endSession', 'applySync'])
-    loadWatchModule('sensors', ctx, ['startSessionHr', 'stopSessionHr'])
+    loadWatchModule('sensors', ctx, ['startSessionHr', 'stopSessionHr', 'readFallbackHr', 'extractHeartSample', 'resolveHrType'])
     return ctx
   }
   const a = page(), b = page()
@@ -392,4 +392,58 @@ it('retains a failed stop flush in runtime and allows an explicit retry', async 
   expect(h.b.readSessionHr('s').count).toBe(2)
   expect((await h.b.flushHr()).ok).toBe(true)
   expect(h.disk.get('session_state').hr.count).toBe(2)
+})
+
+it('uses pre-session getRecentSamples as cold-start fallback without polluting avgHr, and deduplicates live timestamps', () => {
+  const h = harness()
+  const baseNow = 1796636400000
+  vi.setSystemTime(baseNow)
+  h.a.startSession({ ...h.plan, sid: 's' })
+  const preSessionTs = baseNow - 120000
+  h.health.getRecentSamples.mockImplementation(({ dataTypes, success }) => {
+    expect(dataTypes).toEqual([1])
+    success([{ dataType: 1, data: { value: 78, timeStamp: preSessionTs } }])
+  })
+  h.a.startSessionHr()
+  expect(h.a.readFallbackHr('s', baseNow)).toMatchObject({ bpm: 78, sampleTs: preSessionTs })
+  expect(h.a.readSessionHr('s').count).toBe(0)
+
+  const liveTs = baseNow + 15000
+  vi.setSystemTime(liveTs)
+  h.health.getRecentSamples.mockImplementation(({ success }) => {
+    success([{ dataType: 1, data: { heartRate: 134, timestamp: Math.floor(liveTs / 1000) } }])
+  })
+  h.a.startSessionHr({ poke: true })
+  h.a.startSessionHr({ poke: true })
+  // Second poke within 10s is throttled; same timestamp is also deduplicated.
+  expect(h.a.readSessionHr('s')).toMatchObject({ count: 1, sum: 134, last: 134 })
+  expect(h.a.readFallbackHr('s', baseNow)).toBeNull()
+})
+
+it('polls getRecentSamples after 25s of silence and retries subscribeSample with backoff after failure', () => {
+  const h = harness()
+  let recentCall = 0
+  h.health.getRecentSamples.mockImplementation(({ success, fail }) => {
+    recentCall += 1
+    if (recentCall === 3) success([{ dataType: 1, data: { value: 142, timeStamp: Date.now() } }])
+    else fail?.('empty', 100)
+  })
+  h.a.startSessionHr()
+  expect(h.health.subscribeSample).toHaveBeenCalledTimes(1)
+  // Trigger initial subscription failure -> schedules retry at 3s.
+  h.samples[0].fail('busy', 201)
+  vi.advanceTimersByTime(3000)
+  expect(h.health.subscribeSample).toHaveBeenCalledTimes(2)
+  // Advance 25s without subscribeSample callbacks -> silence poll fetches recent HR.
+  vi.advanceTimersByTime(25000)
+  expect(h.a.readSessionHr('s')).toMatchObject({ count: 1, last: 142 })
+})
+
+it('falls back to numeric HEART_RATE=0 when DATA_TYPES is absent and parses nested firmware shapes', () => {
+  const h = harness()
+  delete h.health.DATA_TYPES
+  expect(h.a.resolveHrType(h.health)).toBe(0)
+  expect(h.a.extractHeartSample([{ dataType: 0, data: { hr: 118, timeStamp: 1700000000 } }], 0, 0, true))
+    .toEqual({ value: 118, ts: 1700000000000 })
+  expect(h.a.extractHeartSample({ dataType: 9, data: { value: 80, timeStamp: 1700000000000 } }, 0, 0, true)).toBeNull()
 })

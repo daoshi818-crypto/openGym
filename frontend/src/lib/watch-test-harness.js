@@ -8,11 +8,21 @@ import { commitPageAction } from '../../../watch-app/src/lib/local-action.js'
 import { rotationStep, crownDetentStep, valueStep } from '../../../watch-app/src/lib/value-step.js'
 import { captureRow, rowTarget, setDotWindow, createSetDotPicker } from '../../../watch-app/src/lib/workout-interaction.js'
 import { zoneView, muscleView } from '../../../watch-app/src/lib/official-metrics.js'
-import { numberDraft, changeNumber, applyNumberDraft, keypadPress } from '../../../watch-app/src/lib/number-draft.js'
+import { numberDraft, changeNumber, applyNumberDraft, cascadeNumberDraft, keypadPress } from '../../../watch-app/src/lib/number-draft.js'
 import { summarizeWorkoutRows } from '../../../watch-app/src/lib/workout-summary.js'
 
 // Real page imports, not stubs: keep VM tests in sync with the shipped page modules.
-export const watchInteractionDeps = { numberDraft, changeNumber, applyNumberDraft, keypadPress, zoneView, muscleView, summarizeWorkoutRows, isPhoneConnected: () => false, replayPendingEvents: () => {}, sendLiveValue: () => true, commitPageAction, rotationStep, crownDetentStep, valueStep, captureRow, rowTarget, setDotWindow, createSetDotPicker, crownTick: () => {}, holdTick: () => {} }
+export const watchInteractionDeps = { liveEpochOf: () => undefined, numberDraft, changeNumber, applyNumberDraft, cascadeNumberDraft, keypadPress, zoneView, muscleView, summarizeWorkoutRows, isPhoneConnected: () => false, replayPendingEvents: () => {}, sendLiveValue: () => true, commitPageAction, rotationStep, crownDetentStep, valueStep, captureRow, rowTarget, setDotWindow, createSetDotPicker, crownTick: () => {}, holdTick: () => {} }
+
+// The SDK substitute echoes the newest outgoing hello, just like the phone bridge.
+export function queryWatchV4(connection, sent, requestId) {
+  const linkEpoch = sent.findLast(frame => frame.t === 'hello')?.linkEpoch
+  if (!linkEpoch) throw new Error('No outgoing V4 hello')
+  const receive = body => connection.onMessage({ data: { protocolVersion: 4, linkEpoch, ...body } })
+  receive({ t: 'hello_ack', capabilities: { deviceSelection: true, stateSnapshot: true } })
+  receive({ t: 'STATE_QUERY', requestId })
+  return { linkEpoch, receive }
+}
 
 export const watchSource = path => readFileSync(new URL('../../../watch-app/src/' + path, import.meta.url), 'utf8')
 export const stripImports = code => code
@@ -49,7 +59,7 @@ export function loadWatchModule(name, ctx, names) {
   if (name === 'close-journal') names = [...new Set([...names, 'pendingCloseEvents', 'markEntry'])]
   if (name === 'rpc' && !ctx.pendingCloseEvents) ctx.pendingCloseEvents = () => [] // Legacy isolated transport fixtures.
   if (name === 'session' && !ctx.wireHash) loadWatchModule('sync-wire', ctx, ['wireHash', 'expandWireDelta'])
-  if (name === 'session') names = [...new Set([...names, 'readSessionHr', 'commitSessionAction', 'stageSessionEvent', 'commitLocalClose', 'commitPhoneSyncV4', 'commitWireSnapshot', 'commitSessionStart', 'recoverLocalClose', 'reconcileCommittedSnapshot', 'phoneConflict', 'recordPhoneConflict', 'completePhoneConflict'])]
+  if (name === 'session') names = [...new Set([...names, 'readSessionHr', 'commitSessionAction', 'stageSessionEvent', 'commitLocalClose', 'commitPhoneStart', 'commitPhoneSyncV4', 'commitWireSnapshot', 'commitSessionStart', 'recoverLocalClose', 'reconcileCommittedSnapshot', 'phoneConflict', 'recordPhoneConflict', 'completePhoneConflict'])]
   const body = stripImports(watchSource('lib/' + name + '.js'))
   // Each module gets its own function scope, like a real ES module: the flattened global
   // would otherwise let one module's top-level `save`/`loadState` overwrite another's.

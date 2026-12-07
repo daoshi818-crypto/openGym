@@ -2,9 +2,33 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'vite'
+import { build, defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { lazyAssets, stampSw } from './scripts/sw-stamp.mjs'
+
+// Android's SDK receiver reduces V4 business events when no WebView JS is running.
+// Ship a single script with no DOM, network, or bridge access; do not add it to the web build.
+const watchNativeReducer = {
+  name: 'opengym-watch-native-reducer',
+  apply: 'build',
+  async writeBundle(options) {
+    if (process.env.VITE_MOBILE !== '1') return
+    // Rhino lacks spread in function calls. Rolldown's oldest target still
+    // emits it, so lower only this detached native bundle to ES5.
+    const ts = (await import('typescript')).default
+    const [output] = await build({ configFile: false, publicDir: false, logLevel: 'warn', build: {
+      write: false, target: 'es2015', minify: true,
+      lib: { entry: fileURLToPath(new URL('./src/lib/watch-native-reducer.js', import.meta.url)),
+        formats: ['iife'], name: 'OpenGymWatchReducer', fileName: () => 'watch-native-reducer.js' },
+    } })
+    const chunk = output.output.find(file => file.type === 'chunk')
+    const { outputText } = ts.transpileModule(chunk.code, {
+      compilerOptions: { target: ts.ScriptTarget.ES5, downlevelIteration: true, removeComments: true },
+      fileName: 'watch-native-reducer.js',
+    })
+    writeFileSync(join(options.dir, chunk.fileName), outputText)
+  },
+}
 
 const backend = process.env.API_TARGET || 'http://127.0.0.1:3000'
 // The API refuses a state-changing request that a browser sent from anywhere other than its own
@@ -102,7 +126,7 @@ const appVersion = process.env.APP_BUILD ? `${pkgVersion}+${process.env.APP_BUIL
 
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(appVersion) },
-  plugins: [react(), umami, flavor, swStamp, catalogueMedia],
+  plugins: [react(), umami, flavor, swStamp, catalogueMedia, watchNativeReducer],
   base: './',
   server: {
     // The Coach's core (payload, validator, prompts, HTTP adapters) lives in ../api/coach/core

@@ -18,7 +18,7 @@ import { wireHash, wireBytes, acceptWireChunk, expandWireDelta, v4StateHash } fr
 //    日志重建 outbox，而不是依赖打烊前是否调用过 sendEvent。
 import interconnect from '@blueos.bluexlink.connectionManager'
 import storage from '@blueos.storage.storage'
-import { commitPhoneStart, commitPhoneSyncV4, loadState, buildSessionSummary, summaryEventOf, closeSession, save, stageSessionEvent, recoverLocalClose, commitWireSnapshot, reconcileCommittedSnapshot, phoneConflict, recordPhoneConflict, completePhoneConflict } from './session.js'
+import { commitPhoneStart, commitPhoneSyncV4, commitLocalClose, loadState, buildSessionSummary, summaryEventOf, closeSession, save, stageSessionEvent, recoverLocalClose, commitWireSnapshot, reconcileCommittedSnapshot, phoneConflict, recordPhoneConflict, completePhoneConflict } from './session.js'
 import { allocateEventIdentity, rememberEventAt } from './event-id.js'
 import { confirmPhoneSession, applyPhonePresence, isPhoneSessionLive, isV4PhoneSessionLive } from './session-presence.js'
 import { pendingSummaries, pendingCloseEvents, pendingEntry, journalEntry, prepareClose, releaseCandidate, markPhase, markEntry, markDelivered } from './close-journal.js'
@@ -220,12 +220,15 @@ function sendHello() {
 
 function resetPeer(r) {
   runtime().phoneSessionPresence = null
-  r.peerProtocol = 0; r.v4Ready = false; r.controls = []; r.transfers = {}; r.lastPhoneAt = 0
+  r.peerProtocol = 0; r.v4Ready = false; r.linkEpoch = ''; r.ackEpoch = ''
+  r.controls = []; r.transfers = {}; r.phoneSnapshotProof = null; r.lastPhoneAt = 0; r.liveQueue = []
   for (const token of r.liveInFlight || []) cancelAppTimeout(token.timer)
   r.liveInFlight?.clear()
+  for (const timer of r.liveRetryTimers || []) cancelAppTimeout(timer)
+  r.liveRetryTimers?.clear()
 }
 
-const V4_EVENT_FIELDS = ['t', 'sid', 'eventId', 'rev', 'at', 'source', 'phoneLed', 'protocolVersion', 'phoneSessionGeneration']
+const V4_EVENT_FIELDS = ['t', 'sid', 'eventId', 'rev', 'at', 'source', 'phoneLed', 'protocolVersion', 'phoneSessionGeneration', 'linkEpoch']
 const V4_EVENT_TARGET = ['entryInstanceId', 'setId', 'ex', 'set']
 const V4_EVENT_PAYLOAD = Object.assign(Object.create(null), {
   set: V4_EVENT_TARGET,
@@ -243,7 +246,7 @@ const V4_EVENT_PAYLOAD = Object.assign(Object.create(null), {
 
 function sendLiveEvent(event) {
   const r = rpcState()
-  if (!r.v4Ready || !r.connected || event.liveGeneration !== r.connectionGeneration || !isV4PhoneSessionLive({ sid: event.sid }, runtime().phoneSessionPresence, r.connected)) return false
+  if (!isCurrentV4(r, event.linkEpoch)) return false
   // Completion is an edge: only its stable target and revision cross the wire.
   const fields = [...V4_EVENT_FIELDS, ...(V4_EVENT_PAYLOAD[event.t] || [])]
   const msg = Object.fromEntries(fields.filter(key => event[key] !== undefined).map(key => [key, event[key]]))
@@ -251,10 +254,9 @@ function sendLiveEvent(event) {
 }
 
 const legacyPhoneEditTypes = new Set(['weight', 'reps', 'set', 'unset', 'effort', 'rest', 'pause', 'focus', 'add_set', 'remove_set'])
-function discardLegacyPhoneEditsForV4() {
+async function discardPhoneEditsForV4(current) {
   const r = rpcState(), state = loadState('replay')
-  const stale = event => event && event.protocolVersion !== 4 && legacyPhoneEditTypes.has(event.t) &&
-    (event.phoneLed === true || state.sessionOrigin === 'phone' && event.sid === state.sid)
+  const stale = event => event && (isPhoneLedEvent(event) || state.sessionOrigin === 'phone' && event.sid === state.sid)
   const staleIds = new Set(r.outbox.filter(item => stale(item.msg)).map(item => item.msg.eventId).filter(Boolean))
   const before = r.outbox.length
   r.outbox = r.outbox.filter(item => !stale(item.msg))
@@ -266,58 +268,82 @@ function discardLegacyPhoneEditsForV4() {
   const pending = state.pendingEdits || []
   const kept = pending.filter(event => !stale(event) && !staleIds.has(event.eventId))
   if (kept.length !== pending.length) {
-    state.pendingEdits = kept
-    save(state)
+    await writeStoredAtomic('session_state', latest => {
+      if (!current() || latest?.sid !== state.sid) throw new Error('stale_link_epoch')
+      latest.pendingEdits = (latest.pendingEdits || []).filter(event => !stale(event) && !staleIds.has(event.eventId))
+      return latest
+    })
   }
   return removed
 }
 
+const v4LinkTypes = new Set(['STATE_QUERY', 'STATE_SNAPSHOT_ACK', 'START_SESSION', 'SYNC_STATE'])
+function isCurrentV4(r, epoch) {
+  return !!epoch && r.connected && r.v4Ready && r.linkEpoch === epoch && r.ackEpoch === epoch
+}
+
 function handleV4(msg) {
-  const r = rpcState(), generation = r.connectionGeneration
-  if (msg.t === 'STATE_SNAPSHOT_ACK') return true
+  if (!v4LinkTypes.has(msg.t)) return false
+  const r = rpcState(), epoch = msg.linkEpoch
+  const current = () => isCurrentV4(r, epoch)
+  if (msg.t === 'STATE_SNAPSHOT_ACK') {
+    const snapshot = r.phoneSnapshotProof
+    if (msg.phoneSession === true && snapshot && snapshot.requestId === msg.requestId &&
+        snapshot.sid === msg.sid && snapshot.hash === msg.wireHash) {
+      const current = loadState('rpc')
+      if (current.active && current.sid === msg.sid && current.sessionOrigin === 'phone' &&
+          v4StateHash(current) === snapshot.stateHash) {
+        confirmPhoneSession(runtime(), msg.sid, msg.sessionGeneration)
+      }
+    }
+    return true
+  }
   if (msg.t === 'STATE_QUERY') {
-    if (typeof msg.requestId !== 'string' || !msg.requestId || msg.requestId.length > 128) return true
+    if (msg.protocolVersion !== 4 || typeof msg.requestId !== 'string' || !msg.requestId || msg.requestId.length > 128) return true
     r.peerProtocol = 4; r.v4Ready = true
-    serial(() => {
-      if (!r.connected || r.connectionGeneration !== generation) return
-      discardLegacyPhoneEditsForV4()
+    serial(async () => {
+      if (!current()) return
+      await discardPhoneEditsForV4(current)
+      if (!current()) return
       const s = loadState(), ex = s.workout?.exercises?.[s.exIdx], row = s.workout?.rows?.[s.exIdx]?.[s.setIdx]
-      if (s.active && s.sessionOrigin === 'phone') confirmPhoneSession(runtime(), s.sid, s.phoneSession?.generation || s.sid)
       const closed = readStored('closed_sessions') || [], last = closed[closed.length - 1], entry = last && readStored('watch_close_journal_v1', { entries: { [last]: { closedAt: true, disposition: true } } })?.entries?.[last]
       const marker = readStored('phone_terminal_v4')
       const terminal = marker && (!entry || marker.closedAt >= entry.closedAt) ? marker : entry ? { sid: last, disposition: entry.disposition, closedAt: entry.closedAt || 0 } : null
-      const value = { t: 'STATE_SNAPSHOT', protocolVersion: 4, requestId: msg.requestId, sid: s.active ? s.sid : terminal?.sid || last || '', active: !!s.active,
+      const value = { t: 'STATE_SNAPSHOT', protocolVersion: 4, linkEpoch: epoch, requestId: msg.requestId, sid: s.active ? s.sid : terminal?.sid || last || '', active: !!s.active,
         stateHash: s.active ? v4StateHash(s) : '',
         terminal, workout: s.workout?.name || '', exercises: ex ? [{ id: ex.id, entryInstanceId: ex.entryInstanceId, name: ex.name }] : [], rows: row ? [[row]] : [],
         exIdx: s.exIdx || 0, setIdx: s.setIdx || 0, startedAt: s.startedAt || 0, pausedAt: s.pausedAt || 0, pausedMs: s.pausedMs || 0,
         restUntil: s.restUntil || 0, restTargetSec: s.restTargetSec || 0, restLeftSec: s.restLeftSec || 0,
         rev: Math.max(s.rev || 0, r.liveRevisionSid === s.sid ? r.liveRevision || 0 : 0), commitRev: s.commitRev || 0, structureRevision: s.structureRevision || null }
-      sendControl({ ...value, wireHash: wireHash(value) })
+      const hash = wireHash(value)
+      r.phoneSnapshotProof = { requestId: msg.requestId, sid: value.sid, hash, stateHash: value.stateHash }
+      sendControl({ ...value, wireHash: hash })
     }); return true
   }
   if (msg.t === 'SYNC_STATE') {
     if (!r.v4Ready || msg.protocolVersion !== 4) return true
     serial(async () => {
-      if (!r.connected || r.connectionGeneration !== generation) return
-      const result = await commitPhoneSyncV4(msg)
-      if (result.updated) {
+      if (!current()) return
+      const result = await commitPhoneSyncV4(msg, current)
+      if (result.updated && current()) {
         const latest = loadState()
+        confirmPhoneSession(runtime(), latest.sid, latest.phoneSession?.generation || latest.sid)
         try { r.handlers.onSync?.({ sid: latest.sid, exercises: latest.workout?.exercises || [] }, { persisted: true }) }
         catch (error) { trace('page_sync_error', msg, error) }
       }
     }); return true
   }
   if (msg.t === 'START_SESSION') {
-    const reply = { t: 'SESSION_ACCEPTED', protocolVersion: 4, sid: msg.sid || '', requestId: msg.requestId || '' }
+    const reply = { t: 'SESSION_ACCEPTED', protocolVersion: 4, linkEpoch: epoch, sid: msg.sid || '', requestId: msg.requestId || '' }
     if (!r.v4Ready || msg.protocolVersion !== 4) { sendControl({ ...reply, status: 'rejected', reason: 'query_required' }); return true }
     serial(async () => {
-      if (!r.connected || r.connectionGeneration !== generation) return
-      const result = await commitPhoneStart(msg)
-      if (r.connected && r.connectionGeneration === generation) {
-        if (result.status === 'accepted') confirmPhoneSession(runtime(), msg.sid, msg.sessionGeneration || msg.sid)
+      if (!current()) return
+      const result = await commitPhoneStart(msg, current)
+      if (current()) {
+        if (result.created) confirmPhoneSession(runtime(), msg.sid, msg.sessionGeneration || msg.sid)
         sendControl({ ...reply, status: result.status, ...(result.reason ? { reason: result.reason } : {}) })
       }
-      if (result.created) r.handlers.onPhoneStart?.()
+      if (result.created && current()) r.handlers.onPhoneStart?.()
     }); return true
   }
   return false
@@ -405,6 +431,7 @@ export function replayPendingEvents() {
         ...pendingSummaries().map(e => e.summaryEvent)]
       const presence = runtime().phoneSessionPresence
       const candidates = rawCandidates.filter(e => {
+        if (e.protocolVersion === 4 && e.phoneLed === true) return false
         if (isPhoneLedEvent(e)) {
           if (e.t === 'session_close') return e.sid === presence?.sid && isPhoneSessionLive({ sid: e.sid }, presence)
           return state.active && state.sid === e.sid && e.phoneSessionGeneration != null &&
@@ -477,6 +504,7 @@ function flush() {
   const presence = runtime().phoneSessionPresence
   const presenceLive = phoneLed && isPhoneSessionLive(phoneSession, presence)
   const sendableOutbox = !r.peerProtocol || r.peerProtocol >= 4 ? [] : r.outbox.filter(e => {
+    if (e.msg.protocolVersion === 4 && e.msg.phoneLed === true) return false
     if (isPhoneLedEvent(e.msg)) {
       if (e.msg.t === 'session_close') return e.msg.sid === presence?.sid && isPhoneSessionLive({ sid: e.msg.sid }, presence)
       return current.active && current.sid === e.msg.sid && e.msg.phoneSessionGeneration != null &&
@@ -765,19 +793,59 @@ export function startServer(h) {
     if (target) { const { targetInstallationId, ...body } = msg; msg = body }
     // 能收到有效业务包就是连接已恢复的证据，不依赖遗漏的 onOpen。
     if (!rpcState().connected) resumeConnection()
-    rpcState().lastPhoneAt = Date.now()
-    if (msg.t === 'sync_chunk' && rpcState().v4Ready) {
-      if (!msg.transferId?.startsWith('start:') && !msg.transferId?.startsWith('syncv4:')) return
-      try { msg = acceptWireChunk(rpcState().transfers ||= {}, msg, Date.now()); if (!msg || (msg.t !== 'START_SESSION' && msg.t !== 'SYNC_STATE')) return }
-      catch (error) { trace('invalid_start_chunk', {}, error); return }
+    const r = rpcState(), epoch = r.linkEpoch
+    if (msg.t === 'hello_ack') {
+      // Legacy peers did not echo the hello. They cannot downgrade a V4 handshake.
+      if (msg.protocolVersion >= 4 || msg.linkEpoch != null || r.ackEpoch) {
+        if (!epoch || msg.linkEpoch !== epoch || msg.protocolVersion < 4) return
+        r.ackEpoch = epoch
+      } else {
+        try { if (loadState('rpc').protocolVersion === 4) return }
+        catch (error) { trace('hello_session_read_failed', msg, error); return }
+      }
+      r.peerProtocol = msg.protocolVersion >= 4 ? 4 : msg.protocolVersion >= 3 ? 3 : 2
+      r.peerCapabilities = msg.capabilities || {}
+      r.lastPhoneAt = Date.now()
+      serial(resumePhoneConflict); replayPendingEvents(); flush(); return
+    }
+    const v4Chunk = msg.t === 'sync_chunk' && /^(start|syncv4):/.test(msg.transferId || '')
+    const v4SessionMessage = msg.phoneLed === true || legacyPhoneEditTypes.has(msg.t) ||
+      ['ended', 'session_close', 'session_presence'].includes(msg.t)
+    const v4Packet = v4Chunk || v4LinkTypes.has(msg.t) || msg.protocolVersion === 4 || msg.linkEpoch != null ||
+      (r.ackEpoch || (v4SessionMessage && loadState('rpc').protocolVersion === 4)) && v4SessionMessage
+    if (v4Packet && (!epoch || msg.linkEpoch !== epoch || r.ackEpoch !== epoch)) return
+    if (v4Packet && !r.v4Ready && !v4LinkTypes.has(msg.t)) return
+    if (v4Packet && legacyPhoneEditTypes.has(msg.t) &&
+        !isV4PhoneSessionLive(msg, runtime().phoneSessionPresence, r.connected)) return
+    r.lastPhoneAt = Date.now()
+    if (v4Chunk) {
+      try {
+        const body = acceptWireChunk(r.transfers, msg, Date.now())
+        if (!body || !['START_SESSION', 'SYNC_STATE'].includes(body.t) || body.linkEpoch != null && body.linkEpoch !== epoch) return
+        msg = { ...body, linkEpoch: epoch }
+      } catch (error) { trace('invalid_start_chunk', {}, error); return }
     }
     if (handleV4(msg)) return
-    if (rpcState().v4Ready && (['sync', 'plan', 'sync_delta'].includes(msg.t) || /^p:/.test(msg.transferId || ''))) return
+    if (msg.t === 'live_committed') {
+      if (msg.status === 'committed' || msg.status === 'ignored') {
+        const receipt = [...(r.liveInFlight || [])].find(item => item.eventId === msg.eventId && item.sid === msg.sid)
+        receipt?.resolve()
+        trace(msg.status === 'committed' ? 'live_business_committed' : 'live_business_ignored', msg)
+      }
+      return
+    }
+    if ((['sync', 'plan', 'sync_delta'].includes(msg.t) || msg.t === 'sync_chunk') &&
+        (r.ackEpoch || loadState('rpc').protocolVersion === 4)) return
     if (msg.t === 'link_probe') { sendControl({ t: 'link_probe_ack', requestId: msg.requestId, installationId: rpcState().installationId, sourceInstallationId: rpcState().installationId }); return }
-    if (msg.t === 'link_discover') { sendHello(); return }
+    if (msg.t === 'link_discover') {
+      if (target && msg.renewEpoch === true) resetPeer(r)
+      sendHello()
+      return
+    }
     if (msg.t === 'watch_log_request') { sendControl(diagnosticLogPage(msg, WATCH_VERSION)); return }
     if (!['watch_diagnostics_request', 'watch_log_request'].includes(msg.t)) recordDiagnostic('rpc_receive', { type: msg.t, status: msg.status, pending: rpcState().outbox.length })
     if (msg.t === 'session_presence') {
+      if (v4Packet && !runtime().phoneSessionPresence) return // Wait for START_SESSION or authoritative SYNC_STATE.
       const state = loadState('rpc'), phoneSession = state.sessionOrigin === 'phone' && state.phoneSession?.sid === state.sid ? state.phoneSession : null
       const hasPhoneLedClose = !phoneSession && (rpcState().v4Ready ? readStored('phone_terminal_v4')?.sid === msg.sid : journalEntry(msg.sid)?.closeEvent?.phoneLed === true)
       const expectedSid = phoneSession?.sid === msg.sid ? phoneSession.sid : hasPhoneLedClose ? msg.sid : ''
@@ -787,7 +855,6 @@ export function startServer(h) {
       }
       return
     }
-    if (msg.t === 'hello_ack') { rpcState().peerProtocol = rpcState().v4Ready || msg.protocolVersion >= 4 ? 4 : msg.protocolVersion >= 3 ? 3 : 2; rpcState().peerCapabilities = msg.capabilities || {}; serial(resumePhoneConflict); replayPendingEvents(); flush(); return }
     if (msg.t === 'watch_diagnostics_request') {
       const log = diagnosticLog()
       const snapshot = { t: 'watch_diagnostics', watchVersion: WATCH_VERSION,
@@ -952,6 +1019,22 @@ export function startServer(h) {
       } else if (rpcState().handlers.onStartAck) rpcState().handlers.onStartAck(msg)
       return
     }
+    if (msg.t === 'session_close' && v4Packet) {
+      const current = () => isCurrentV4(r, epoch)
+      serial(async () => {
+        if (!current() || !['saved', 'discarded'].includes(msg.disposition)) return
+        const state = loadState('rpc')
+        if (state.active && state.sid === msg.sid && state.sessionOrigin === 'phone' && state.protocolVersion === 4) {
+          const result = await commitLocalClose(msg.sid, msg.disposition, Number(msg.closedAt) || Date.now(), { remote: true, isCurrent: current })
+          if (!result.ok || !current()) return
+          runtime().phoneSessionPresence = null
+          drainV4Live(r)
+          r.handlers.onEnded?.(msg)
+        }
+        if (current()) sendControl({ t: 'session_close_ack', sid: msg.sid, eventId: msg.eventId, protocolVersion: 4, linkEpoch: epoch })
+      })
+      return
+    }
     if (msg.t === 'session_close') {
       // 关闭与汇总分成两个状态机：这里只保证“已冻结并尝试入队”，回执不代表热量到了手机。
       serial(async () => {
@@ -973,6 +1056,7 @@ export function startServer(h) {
       return
     }
     if (msg.t === 'ended') {
+      if (v4Packet) return // V4 closes use the scoped session_close command.
       serial(async () => {
         try { await handleEnded(msg) } finally {
           sendControl({ t: 'ended_ack', sid: msg.sid, watchVersion: WATCH_VERSION })
@@ -1078,6 +1162,7 @@ export function sendEvent(obj) {
   if (obj.eventId && rpcState().outbox.some(e => e.msg.eventId === obj.eventId)) return true
   const s = loadState(), presence = runtime().phoneSessionPresence
   const phoneSession = s.sessionOrigin === 'phone' && s.phoneSession?.sid === s.sid ? s.phoneSession : null
+  if (phoneSession && s.protocolVersion === 4) return false
   const phoneLed = !!phoneSession || isPhoneLedEvent(obj)
   const expectedSid = phoneSession?.sid || (obj.phoneLed ? obj.sid : '')
   const livePhoneSession = phoneLed && obj.sid === expectedSid && isPhoneSessionLive({ sid: expectedSid }, presence)
@@ -1151,7 +1236,7 @@ function freezeOwnClose(obj) {
 export function sendControl(obj) {
   const r = rpcState()
   if (!r.connected || !r.connect || !obj) return false
-  if (obj.protocolVersion === 4 && obj.phoneLed === true) return dispatchV4Live(r, obj)
+  if (obj.protocolVersion === 4 && obj.phoneLed === true) return enqueueV4Live(r, obj)
   const controls = r.controls ||= []
   const key = JSON.stringify(obj)
   if (controls.some(e => e.key === key)) return true
@@ -1162,49 +1247,82 @@ export function sendControl(obj) {
 }
 
 const V4_LIVE_IN_FLIGHT_LIMIT = 8
-function dispatchV4Live(r, msg) {
+const V4_LIVE_QUEUE_LIMIT = 512 // Two fields per row, plus completion and timer events.
+const V4_LIVE_RETRY_DELAYS = [700, 1600]
+
+function v4CanSend(r, msg) {
   const presence = runtime().phoneSessionPresence
-  if (!r.v4Ready || !isV4PhoneSessionLive(msg, presence, r.connected) ||
-      msg.phoneSessionGeneration != null && msg.phoneSessionGeneration !== presence.generation) return false
+  return isCurrentV4(r, msg.linkEpoch) && isV4PhoneSessionLive(msg, presence, r.connected) &&
+    msg.phoneSessionGeneration === presence.generation
+}
 
-  const stateFrame = ['focus', 'weight', 'reps', 'rest', 'pause', 'row_value'].includes(msg.t)
-  const inFlight = r.liveInFlight ||= new Set()
-  const prefix = stateFrame ? 'live' : 'live_event'
-  const reportFailure = () => r.handlers.onError?.({
-    code: stateFrame ? 'live_state_send_failed' : 'live_event_send_failed',
-    sid: msg.sid, eventId: msg.eventId, operation: msg.t,
-  })
-  if (inFlight.size >= V4_LIVE_IN_FLIGHT_LIMIT) {
-    trace(prefix + '_send_fail', msg, null, 'in_flight_limit')
-    reportFailure()
-    return false
+function livePrefix(msg) {
+  return ['focus', 'weight', 'reps', 'rest', 'pause', 'row_value'].includes(msg.t) ? 'live' : 'live_event'
+}
+function liveFailure(r, msg) {
+  r.handlers.onError?.({ code: livePrefix(msg) === 'live' ? 'live_state_send_failed' : 'live_event_send_failed',
+    sid: msg.sid, eventId: msg.eventId, operation: msg.t })
+}
+
+function enqueueV4Live(r, msg, attempt = 0) {
+  if (!v4CanSend(r, msg)) return false
+  const queue = r.liveQueue ||= []
+  if (queue.length >= V4_LIVE_QUEUE_LIMIT) { liveFailure(r, msg); return false }
+  if (attempt === 0) {
+    const state = loadState('rpc')
+    const storedRev = state.sid === msg.sid ? Number(state.rev) || 0 : 0
+    const liveRev = r.liveRevisionSid === msg.sid ? Number(r.liveRevision) || 0 : 0
+    r.liveRevisionSid = msg.sid
+    r.liveRevision = Math.max(storedRev, liveRev, Number(msg.rev) || 0) + 1
+    msg = { ...msg, rev: r.liveRevision }
   }
+  queue.push({ msg, attempt })
+  drainV4Live(r)
+  return true
+}
 
-  const state = loadState('rpc')
-  const storedRev = state.sid === msg.sid ? Number(state.rev) || 0 : 0
-  const liveRev = r.liveRevisionSid === msg.sid ? Number(r.liveRevision) || 0 : 0
-  r.liveRevisionSid = msg.sid
-  r.liveRevision = Math.max(storedRev, liveRev, Number(msg.rev) || 0) + 1
+// A connection-local FIFO feeds the native SDK. SDK receipts free slots, but
+// never turn pending cascade frames into durable work for a future connection.
+function drainV4Live(r) {
+  if (r.drainingLive) return
+  r.drainingLive = true
+  try {
+    const inFlight = r.liveInFlight ||= new Set()
+    while (r.liveQueue?.length && inFlight.size < V4_LIVE_IN_FLIGHT_LIMIT) {
+      const { msg, attempt } = r.liveQueue.shift()
+      if (v4CanSend(r, msg)) dispatchV4Live(r, msg, attempt, inFlight)
+    }
+  } finally { r.drainingLive = false }
+}
 
-  const data = routeToPhone(r, { ...msg, rev: r.liveRevision })
-  const bytes = wireBytes(JSON.stringify(data))
-  const token = { timer: null }
+function dispatchV4Live(r, msg, attempt, inFlight) {
+  const prefix = livePrefix(msg), data = routeToPhone(r, msg), bytes = wireBytes(JSON.stringify(data))
+  const requireCommit = r.peerCapabilities?.liveCommitReceipt === true
+  const token = { timer: null, eventId: msg.eventId, sid: msg.sid, resolve: () => complete('success') }
   inFlight.add(token)
   const complete = (stage, error, code) => {
     if (!inFlight.delete(token)) return
     cancelAppTimeout(token.timer)
     trace(prefix + '_send_' + stage, msg, error, code, { bytes })
-    if (stage !== 'success') reportFailure()
+    if (stage !== 'success' && v4CanSend(r, msg)) {
+      if (attempt < V4_LIVE_RETRY_DELAYS.length) {
+        const timers = r.liveRetryTimers ||= new Set()
+        const timer = appTimeout(() => {
+          timers.delete(timer)
+          enqueueV4Live(r, msg, attempt + 1)
+        }, V4_LIVE_RETRY_DELAYS[attempt])
+        timers.add(timer)
+      } else liveFailure(r, msg)
+    }
+    drainV4Live(r)
   }
   token.timer = appTimeout(() => complete('timeout'), 6000)
   trace(prefix + '_send_attempt', msg, null, null, { bytes })
-  try {
-    r.connect.send({ data, success: () => complete('success'), fail: (error, code) => complete('fail', error, code) })
-    return true
-  } catch (error) {
-    complete('fail', error, 'exception')
-    return false
-  }
+  try { r.connect.send({ data, success: () => {
+    if (requireCommit) trace(prefix + '_transport_received', msg, null, null, { bytes })
+    else complete('success')
+  }, fail: (error, code) => complete('fail', error, code) }) }
+  catch (error) { complete('fail', error, 'exception') }
 }
 
 /** Send the latest phone-led value without adding it to the persistent outbox. */
@@ -1227,7 +1345,7 @@ export function sendLiveValue(value) {
     ...(value.setId ? { setId: String(value.setId).slice(0, 120) } : {}),
     ...(value.weightUnit ? { weightUnit: String(value.weightUnit).slice(0, 8) } : {}),
     [value.t]: number, at: Number(value.at) || Date.now(), source: 'watch',
-    phoneSessionGeneration: presence.generation }
+    phoneSessionGeneration: presence.generation, linkEpoch: r.linkEpoch }
   return sendControl(msg)
 }
 

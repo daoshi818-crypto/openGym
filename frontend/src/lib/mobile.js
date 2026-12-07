@@ -48,12 +48,12 @@ export async function nativeLoad() {
   } catch (e) { return null }   // first launch, or unreadable — localStorage copy takes over
 }
 
-export async function nativeSave(state, { strict = false } = {}) {
+export async function nativeSave(state, { strict = false, owner = '', cursor = '' } = {}) {
   try {
     if (await isAndroid()) {
       const { registerPlugin } = await import('@capacitor/core')
-      await registerPlugin('WatchRpc').checkpointState({ json: JSON.stringify(state) })
-      return
+      const result = await registerPlugin('WatchRpc').checkpointState({ json: JSON.stringify(state), owner, cursor })
+      return result?.json ? JSON.parse(result.json) : null
     }
     const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem')
     await Filesystem.writeFile({ path: FILE, directory: Directory.Data, data: JSON.stringify(state), encoding: Encoding.UTF8 })

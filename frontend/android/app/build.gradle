@@ -7,8 +7,8 @@ android {
         applicationId "ch.duartesantos.opengym"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 96
-        versionName "1.6.48"
+        versionCode 97
+        versionName "1.6.49"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -47,6 +47,9 @@ dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     // vivo 智能终端设备 SDK（device-rpc.aar）：手机侧 RPC 通道。
     implementation files('libs/device-rpc.aar')
+    // Pure Java interpreter: no WebView, JIT, or extra native ABIs in the receive path.
+    // Rhino 1.9 uses MethodHandle instructions D8 cannot emit below Android O.
+    implementation 'org.mozilla:rhino:1.8.1'
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
@@ -56,6 +59,7 @@ dependencies {
     implementation "androidx.health.connect:connect-client:$healthConnectVersion"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
+    testImplementation 'org.json:json:20250107'
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')

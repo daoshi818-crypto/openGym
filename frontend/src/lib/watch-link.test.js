@@ -9,6 +9,7 @@ import { loadWatchModule, watchPersistence } from './watch-test-harness.js'
 
 const native = vi.hoisted(() => ({
   events: {},
+  configureLiveWatch: vi.fn(), armLiveWatch: vi.fn(),
   addListener: vi.fn(), connect: vi.fn(), disconnect: vi.fn(),
   getDeviceInfo: vi.fn(), isSupported: vi.fn(),
   getVersion: vi.fn(),
@@ -25,6 +26,8 @@ beforeEach(async () => {
   vi.resetModules()
   vi.clearAllMocks()
   native.events = {}
+  native.configureLiveWatch.mockResolvedValue({})
+  native.armLiveWatch.mockResolvedValue({ armed: true })
   native.addListener.mockImplementation((name, cb) => { native.events[name] = cb })
   native.connect.mockResolvedValue({ connected: false })
   native.disconnect.mockResolvedValue({})
@@ -900,7 +903,7 @@ describe('WATCH GT v4 selected route', () => {
   const settle = async () => { for (let i = 0; i < 45; i++) await Promise.resolve() }
   const query = () => sent().findLast(msg => msg.t === 'STATE_QUERY')
   const state = (requestId, fields = {}, wire = {}) => {
-    const value = { t: 'STATE_SNAPSHOT', protocolVersion: 4, requestId, active: false, sid: '', rev: 0, ...fields }
+    const value = { t: 'STATE_SNAPSHOT', protocolVersion: 4, requestId, linkEpoch: query()?.linkEpoch, active: false, sid: '', rev: 0, ...fields }
     native.events.watchEvent({ ...value, wireHash: wireHash(value), _kind: 'business', sourceInstallationId: id, ...wire })
   }
   const workout = { sid: 'a', workout: 'Push', weightUnit: 'kg', profile: { birthYear: 1990 }, exercises: [
@@ -915,7 +918,10 @@ describe('WATCH GT v4 selected route', () => {
     expect(proof.targetInstallationId).toBe(id)
     native.events.watchEvent({ t: 'link_probe_ack', requestId: proof.requestId, sourceInstallationId: id })
     await settle()
-    expect(query()).toMatchObject({ targetInstallationId: id })
+    expect(native.configureLiveWatch).toHaveBeenLastCalledWith({ active: false, sid: '', owner: '', deviceId: id })
+    expect(native.armLiveWatch).not.toHaveBeenCalled()
+    expect(sent().findLast(msg => msg.t === 'hello_ack')).toMatchObject({ targetInstallationId: id, linkEpoch: 'first' })
+    expect(query()).toMatchObject({ targetInstallationId: id, linkEpoch: 'first' })
     expect(link.watchConnection()).toMatchObject({ appConnected: true, canStartWorkout: false })
   }
   it('waits for the current routed idle snapshot and exact acceptance before reporting success', async () => {
@@ -928,6 +934,8 @@ describe('WATCH GT v4 selected route', () => {
     await settle()
     expect(query()).toMatchObject({ requestId: request, reason: 'snapshot_checksum' })
     state(request)
+    await settle()
+    expect(native.armLiveWatch).toHaveBeenLastCalledWith({ deviceId: id, linkEpoch: 'first' })
     expect(link.watchConnection().canStartWorkout).toBe(true)
     const report = vi.fn()
     const pending = link.continueOnWatch(workout, report)
@@ -939,7 +947,7 @@ describe('WATCH GT v4 selected route', () => {
     expect(start).toHaveProperty('profile', { birthYear: 1990 })
     expect(start.exercises[0]).not.toHaveProperty('lastTime')
     expect(link.watchConnection().canStartWorkout).toBe(false)
-    const accepted = { t: 'SESSION_ACCEPTED', protocolVersion: 4, requestId: start.requestId, sid: 'a', status: 'accepted', sourceInstallationId: id }
+    const accepted = { t: 'SESSION_ACCEPTED', protocolVersion: 4, requestId: start.requestId, linkEpoch: start.linkEpoch, sid: 'a', status: 'accepted', sourceInstallationId: id }
     native.events.watchEvent({ ...accepted, requestId: 'old-start' })
     native.events.watchEvent({ ...accepted, sourceInstallationId: 'other' })
     expect(report).not.toHaveBeenCalledWith('手表已确认，可继续训练')
@@ -967,7 +975,7 @@ describe('WATCH GT v4 selected route', () => {
     expect(await link.pushSyncToWatch(workout)).toBe(false)
     const current = query()
     state(current.requestId, { active: true, sid: 'a', rev: 11, exIdx: 2, setIdx: 3 })
-    expect(received).toHaveBeenLastCalledWith(expect.objectContaining({ t: 'STATE_SNAPSHOT', sid: 'a', exIdx: 2, setIdx: 3 }))
+    expect(received).not.toHaveBeenCalled()
     expect(sent().slice(boundary).filter(msg => ['START_SESSION', 'plan', 'sync', 'sync_chunk', 'weight'].includes(msg.t))).toHaveLength(0)
     expect(sent().filter(msg => msg.t === 'weight')).toHaveLength(1)
     expect(sent().slice(boundary).filter(msg => msg.t === 'STATE_QUERY')).toHaveLength(1)
@@ -1156,7 +1164,6 @@ describe('WATCH GT v4 selected route', () => {
       // 2. Option 2A Reconnect Alignment: disconnect, edit watch locally, then reconnect.
       sdk.onClose()
       native.events.watchState({ state: 'ready', connected: false })
-      const watchStartedAt = watch.loadState().startedAt
       const offline = watch.loadState()
       offline.workout.rows[0][0].w = 99
       offline.workout.rows[0][0].done = true
@@ -1171,8 +1178,8 @@ describe('WATCH GT v4 selected route', () => {
       await receive.idle()
       expect(sent().filter(m => m.t === 'SYNC_STATE')).toHaveLength(beforeSyncCount + 1)
       expect(watch.loadState().workout.rows[0][0]).toMatchObject({ setId: 'r1', w: 65, done: false })
-      expect(watch.loadState().startedAt).toBe(watchStartedAt)
-      expect(watch.loadState().restUntil).toBe(offline.restUntil)
+      expect(watch.loadState().startedAt).toBe(S.active.start)
+      expect(watch.loadState().restUntil).toBe(0)
       expect(S.active.entries[0].sets[0]).toMatchObject({ w: 65, done: false })
       expect(watchOnSyncCalls).toBeGreaterThanOrEqual(1)
 
@@ -1193,6 +1200,52 @@ describe('WATCH GT v4 selected route', () => {
       expect(watch.loadState().workout.rows[1][0]).toMatchObject({ setId: 's2-1', w: 100, r: '5', done: false })
       expect(watch.loadState().exIdx).toBe(0)
       expect(watch.pendingCount()).toBe(0)
+
+      // A stale event left in the native inbox and the watch's locally completed row
+      // must both be discarded. The next connection takes the committed phone rows.
+      const beforeDisconnectSync = sent().filter(m => m.t === 'SYNC_STATE').length
+      const firstSet = watch.loadState().workout.rows[0][0]
+      const watchInstallId = frames.find(f => f.sourceInstallationId)?.sourceInstallationId
+      const setPayload = {
+        t: 'set', sid: 'a', ex: 0, set: 1, at: Date.now(), rev: (watch.loadState().rev || 1) + 1,
+        protocolVersion: 4, phoneLed: true, phoneSessionGeneration: S.active.watchSessionGeneration,
+        entryInstanceId: 'e1', setId: firstSet.setId, rest: { mode: 'none', leftSec: 0, targetSec: 0, totalSec: 0 },
+        eventId: 'bg-set-1', linkEpoch: query().linkEpoch, sourceInstallationId: watchInstallId, _inboxId: 'inbox-bg-set-1',
+      }
+      // An obsolete event delivered while disconnected is deleted.
+      sdk.onClose()
+      native.events.watchState({ state: 'ready', connected: false })
+      native.completeInbox.mockClear()
+      native.events.watchEvent({ ...setPayload, _kind: 'business' })
+      await settle()
+      expect(native.completeInbox).toHaveBeenCalledWith({ id: 'inbox-bg-set-1' })
+
+      // Watch also holds the completed set locally and reports matching snapshot on reconnect.
+      const doneLocally = watch.loadState()
+      doneLocally.workout.rows[0][0].done = true
+      doneLocally.rev = setPayload.rev
+      watch.save(doneLocally)
+
+      native.drainInbox.mockResolvedValueOnce({ events: [{ ...setPayload, _kind: 'business' }] })
+      native.events.watchState({ state: 'connected', connected: true })
+      sdk.onOpen()
+      await vi.advanceTimersByTimeAsync(300)
+      await receive.idle()
+      expect(S.active.entries[0].sets[0].done).toBe(false)
+      expect(watch.loadState().workout.rows[0][0].done).toBe(false)
+      expect(sent().filter(m => m.t === 'SYNC_STATE')).toHaveLength(beforeDisconnectSync + 1)
+
+      sdk.onClose()
+      native.events.watchState({ state: 'ready', connected: false })
+      expect((await watch.commitLocalClose('a', 'discarded')).ok).toBe(true)
+      native.events.watchState({ state: 'connected', connected: true })
+      sdk.onOpen()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(S.active.watchSid).toBe('a')
+      expect(watch.loadState()).toMatchObject({ active: true, sid: 'a' })
+      expect(watch.sendLiveValue({ t: 'reps', sid: 'a', ex: 0, set: 1, entryInstanceId: 'e1', setId: 'r1', reps: 12 })).toBe(true)
+      await receive.idle()
+      expect(S.active.entries[0].sets[0].r).toBe('12')
     } finally {
       watch.stopServer()
       off()

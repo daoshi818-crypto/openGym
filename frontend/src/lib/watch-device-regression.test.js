@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { watchSource, stripImports, watchInteractionDeps, watchPersistence, loadWatchModule } from './watch-test-harness.js'
 import * as effort from '../../../watch-app/src/lib/effort-scale.js'
 import * as protocol from '../../../watch-app/src/lib/protocol.js'
+import { createDurableWatchLifecycle } from './watch-commit.js'
 import { lastTimeView } from '../../../watch-app/src/lib/watch-last-time.js'
 import { dependenciesFor, causalAncestor, selectReadyEvent } from '../../../watch-app/src/lib/event-dependencies.js'
 
@@ -123,7 +124,9 @@ it('keeps keyboard draft objects out of the native proxy map and commits final v
   const writes = vi.spyOn(storage, 'set')
   page.editWeight()
   for (let i = 0; i < 200; i++) page.onRotation({ delta: 1 })
-  page.editWeight(); page.numberKey8(); page.numberKey0(); page.saveNumberKeypad()
+  // Crown editing breaks the first pair; two fresh taps enter the keypad.
+  page.editWeight(); page.editWeight()
+  page.numberKey8(); page.numberKey0(); page.saveNumberKeypad()
   page.editReps(); page.onRotation({ delta: 1 })
   expect(writes).not.toHaveBeenCalled()
   expect(page.keypadOn).toBe(false); expect(page.weightNum).toBe('80')
@@ -131,6 +134,8 @@ it('keeps keyboard draft objects out of the native proxy map and commits final v
   expect(await page.onComplete()).toBe(true)
   const s = ctx.loadState(), events = s.pendingEdits
   expect(s.workout.rows[0][0]).toMatchObject({ w: '80', r: '13', done: true })
+  expect(s.workout.rows[0].slice(1).map(row => [row.w, row.r, row.done]))
+    .toEqual(Array.from({ length: 4 }, () => ['80', '13', false]))
   expect(events.filter(e => e.t === 'set')).toHaveLength(1)
   expect(events.find(e => e.t === 'set').setId).toBeUndefined()
   expect(events.find(e => e.t === 'set').weight).toBe('80')
@@ -138,6 +143,86 @@ it('keeps keyboard draft objects out of the native proxy map and commits final v
   expect(events.filter(e => ['weight','reps'].includes(e.t))).toHaveLength(0)
   expect(writes.mock.calls.filter(([v]) => v.key === 'session_state')).toHaveLength(1)
 })
+it('clears keypad/tap state on hide without discarding a prior crown edit', async () => {
+  const { page, ctx, retained } = setup()
+  page.editWeight(); page.onRotation({ delta: 1 })
+  page.editWeight(); page.editWeight()
+  expect(page.keypadOn).toBe(true)
+  page.numberKey9()
+  await page.onHide()
+  expect(page.keypadOn).toBe(false)
+  expect(page.selectedField).toBeNull()
+  expect(ctx.loadState().workout.rows[0].map(row => row.w)).toEqual(Array(5).fill('12.5'))
+  page.editWeight(); expect(page.keypadOn).toBe(false)
+  page.onShow(); page.editWeight()
+  expect(page.selectedField).toBe('w')
+  expect(page.keypadOn).toBe(false)
+  expect([...retained.keys()].some(o => 'at' in o && 'field' in o && 'target' in o)).toBe(false)
+})
+
+it.each(['standalone', 'watch-v3', 'phone-v4', 'phone-v4-offline'])('cascades crown and keypad edits in %s without touching warmup, done, earlier or other-entry rows', async mode => {
+  const { page, ctx } = setup()
+  const s = ctx.loadState()
+  const rows = s.workout.rows[0]
+  s.setIdx = 1
+  rows.forEach((row, i) => Object.assign(row, { setId: `work-${i}`, w: String(20 + i), r: String(10 + i) }))
+  rows[2].done = true; rows[3].warmup = true
+  s.workout.exercises[0].setIds = rows.map(row => row.setId)
+  // Even the same catalogue exercise is separate when it is a separate workout entry.
+  s.workout.exercises.push({ ...s.workout.exercises[0], entryInstanceId: 'other', sets: 1, setIds: ['other-0'] })
+  s.workout.rows.push([{ setId: 'other-0', w: '90', r: '2', done: false }])
+  const live = []
+  if (mode === 'watch-v3') s.sessionOrigin = 'watch'
+  if (mode.startsWith('phone-v4')) {
+    s.sessionOrigin = 'phone'; s.protocolVersion = 4
+    s.phoneSession = { sid: s.sid, generation: 'phone-gen' }
+    if (mode === 'phone-v4') {
+      Object.assign(ctx.runtime(), {
+        rpc: { connected: true, v4Ready: true, connectionGeneration: 1, linkEpoch: 'test-link', ackEpoch: 'test-link' },
+        phoneSessionPresence: { active: true, sid: s.sid, generation: 'phone-gen', lastSeenAt: Date.now() },
+        sendLiveEvent: ev => live.push(ev),
+      })
+    }
+  }
+  const phone = mode === 'phone-v4' ? { unit: 'kg', active: {
+    start: Date.now(), watchSid: s.sid, watchPhoneSession: true, watchSessionGeneration: 'phone-gen', cur: 0,
+    entries: s.workout.exercises.map((ex, index) => ({ ...ex, sets: structuredClone(s.workout.rows[index]) })),
+  } } : null
+  ctx.save(s); page.adoptSession(ctx.loadState()); page.refresh()
+  page.touchStart({ touches: [{ clientX: 120, clientY: 210 }] })
+  page.touchEnd({ changedTouches: [{ clientX: 120, clientY: 210 }] })
+  page.editWeight(); page.onRotation({ delta: 1 })
+  expect(page.weightNum).toBe('21.5')
+  page.editReps(); page.editReps()
+  expect(page.keypadOn).toBe(true)
+  page.numberKey6(); page.saveNumberKeypad()
+  expect(await page.flushNumberDraft()).toBe(true)
+  const latest = ctx.loadState(), [after, other] = latest.workout.rows
+  expect(after.map(row => [row.w, row.r])).toEqual([
+    ['20', '10'], ['21.5', '6'], ['22', '12'], ['23', '13'], ['21.5', '6'],
+  ])
+  expect(other[0]).toMatchObject({ w: '90', r: '2' })
+  const edits = (mode === 'phone-v4' ? live : latest.pendingEdits || []).filter(e => ['weight', 'reps'].includes(e.t))
+  if (mode === 'standalone' || mode === 'phone-v4-offline') expect(edits).toHaveLength(0)
+  else {
+    expect(edits.map(e => [e.t, e.setId, e.weight ?? e.reps])).toEqual([
+      ['weight', 'work-1', '21.5'], ['reps', 'work-1', '6'],
+      ['weight', 'work-4', '21.5'], ['reps', 'work-4', '6'],
+    ])
+    expect(new Set(edits.map(e => e.eventId)).size).toBe(4)
+  }
+  if (phone) {
+    const receive = createDurableWatchLifecycle({ getState: () => phone, update: mutate => mutate(phone),
+      isForeground: () => true, checkpoint: async () => {}, send: () => {}, sendSync: () => {} })
+    try {
+      edits.forEach(edit => expect(receive(edit)).toBe(true))
+      await receive.idle()
+      expect(phone.active.entries.map(ex => ex.sets.map(row => [String(row.w), String(row.r)])))
+        .toEqual(latest.workout.rows.map(sets => sets.map(row => [row.w, row.r])))
+    } finally { receive.dispose() }
+  }
+})
+
 it('keeps the number draft after failed completion and retries without duplicating a set event', async () => {
   const { page, ctx, storage } = setup()
   page.editWeight(); page.onRotation({ delta: 1 })
