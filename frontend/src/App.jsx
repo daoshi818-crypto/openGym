@@ -34,7 +34,7 @@ import { effortOf } from './lib/history.js'
 import { isWarmupRow } from './lib/workout-model.js'
 import { rememberClose } from './lib/watch-events.js'
 import { createDurableWatchLifecycle } from './lib/watch-commit.js'
-import { holdWatchOutbound, completeWatchInbox, drainWatchInbox, setWatchCommitStatus, prepareWatchCommandState, coverWatchCommandPlan } from './lib/watch-link.js'
+import { configureLiveWatch, holdWatchOutbound, completeWatchInbox, drainWatchInbox, setWatchCommitStatus, prepareWatchCommandState, coverWatchCommandPlan } from './lib/watch-link.js'
 import { exitWorkoutEdit, startFlow, finishWorkoutFromWatch, staleWorkoutRecoverySheet } from './sheets.jsx'
 import { analyzeStaleWorkout } from './lib/stale-workout.js'
 import Icon from './components/Icon.jsx'
@@ -173,10 +173,29 @@ function Shell() {
       holdOutbound: holdWatchOutbound, completeInbox: completeWatchInbox, status: setWatchCommitStatus,
       presenceSupported: watchSessionPresenceReady, isForeground: () => watchForeground.current && document.visibilityState !== 'hidden',
     })
+    const liveConfig = () => {
+      const { S, user } = useStore.getState()
+      const active = S.active
+      const sid = active && !active.editingWorkoutId && active.watchStarted !== true ? watchSidOf(active) : ''
+      return { active: !!sid, sid, owner: user?.id || '' }
+    }
+    const refreshNative = () => useStore.getState().checkpointWatchState().catch(() => {})
+    let lastConfig
+    const updateRoute = () => {
+      const config = liveConfig()
+      const key = JSON.stringify(config)
+      if (key === lastConfig) return
+      lastConfig = key
+      void configureLiveWatch(config).catch(() => {})
+      if (config.active) void refreshNative()
+    }
     const unbind = bindWatchLifecycle(receive, { getState: () => useStore.getState().S,
       update: fn => useStore.getState().update(fn), getTimer: () => useUI.getState().timer,
-      checkpoint: () => useStore.getState().checkpointWatchState(), currentWorkoutOnly: true })
+      checkpoint: () => useStore.getState().checkpointWatchState(), liveConfig, refreshNative, currentWorkoutOnly: true })
+    const offStore = useStore.subscribe(updateRoute)
+    updateRoute()
     const offActive = onAppActive(() => {
+      void refreshNative()
       receive.retry()
       const conn = watchConnection()
       if (!conn.sdkConnected) {
@@ -190,7 +209,7 @@ function Shell() {
       })
     })
     watchAvailable().then(result => { if (result.available) connectWatch() })
-    return () => { offActive?.(); unbind(); receive.dispose() }
+    return () => { offStore(); offActive?.(); unbind(); receive.dispose(); void configureLiveWatch({ owner: liveConfig().owner, enabled: false }).catch(() => {}) }
   }, [ready, watchOn])
   useEffect(() => {
     if (!MOBILE || !ready || !watchOn) return

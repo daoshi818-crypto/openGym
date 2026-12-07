@@ -30,35 +30,17 @@ const live = (fields = {}) => ({ t: 'set', protocolVersion: 4, phoneLed: true, s
   phoneSessionGeneration: 3, entryInstanceId: 'bench-2', setId: 'b1', ex: 0, set: 1, weight: 72, reps: '7', at: 1500, ...fields })
 
 describe('v4 phone session reconciliation', () => {
-  it('adopts focused set and timers without importing disconnected set edits or erasing earlier sets', async () => {
+  it('uses the snapshot only as link metadata even when it contains focus, rest, pause or an offline completion', async () => {
     const a = rig()
-    const before = structuredClone(a.S.active.entries)
+    const before = structuredClone(a.S)
     await a.dispatch(snapshot({ restLeftSec: 20, restTargetSec: 60 }))
-    expect(a.disk().active).toMatchObject({ entries: before, cur: 1, watchFocus: { ex: 1, set: 1 }, pausedAt: 1234, pausedMs: 10 })
-    expect(a.deps.rest).toHaveBeenCalledWith(expect.objectContaining({ sid: 'a', leftSec: 20, totalSec: 60, paused: true }))
-    expect(a.deps.send).toHaveBeenCalledExactlyOnceWith({ t: 'STATE_SNAPSHOT_ACK', protocolVersion: 4, sid: 'a', requestId: 'query-1', wireHash: 'hash-1' })
-    expect(a.deps.checkpoint.mock.invocationCallOrder[0]).toBeLessThan(a.deps.send.mock.invocationCallOrder[0])
-    expect(a.deps.sendSync).not.toHaveBeenCalled()
-  })
-
-  it('restores only the current focus after offline completion without importing the missed group', async () => {
-    const S = state()
-    S.active.entries[0].sets[0].done = false
-    S.active.entries[0].sets.push({ setId: 'a2', w: 62, r: '8', done: false })
-    const a = rig(S)
-    const before = structuredClone(S.active.entries)
-    await a.dispatch(snapshot({ exIdx: 0, setIdx: 1,
-      exercises: [{ entryInstanceId: 'bench-1' }], rows: [[{ setId: 'a2', done: false, w: 62, r: '8' }]] }))
-    expect(a.disk().active.watchFocus).toMatchObject({ ex: 0, set: 2 })
-    expect(a.disk().active.entries).toEqual(before)
-    expect(a.disk().active.entries[0].sets[0].done).toBe(false)
-    expect(a.deps.sendSync).not.toHaveBeenCalled()
+    expect(a.S).toEqual(before)
+    expect(a.deps.rest).not.toHaveBeenCalled()
   })
 
   it('applies a live group once, routes by stable ID, and does not import stale or duplicate changes', async () => {
     const a = rig()
     await a.dispatch(snapshot())
-    await a.dispatch(live({ eventId: 'stale', rev: 10 }))
     await a.dispatch(live({ eventId: 'wrong-session', sid: 'b' }))
     await a.dispatch(live({ eventId: 'old-generation', phoneSessionGeneration: 2 }))
     expect(a.S.active.entries[1].sets[0].done).toBe(false)
@@ -66,7 +48,7 @@ describe('v4 phone session reconciliation', () => {
     await a.dispatch(live({ rest }))
     await a.dispatch(live({ eventId: 'duplicate-set', rev: 12, weight: 200, rest }))
     expect(a.S.active.entries[1].sets[0]).toMatchObject({ done: true, w: 72, r: '7' })
-    expect(a.deps.rest.mock.calls.map(([value]) => value.restId)).toEqual([undefined, 'rest-1'])
+    expect(a.deps.rest.mock.calls.map(([value]) => value.restId)).toEqual(['rest-1'])
     const reboot = rig(a.disk())
     await reboot.dispatch(live({ rest }))
     await reboot.dispatch(live({ t: 'SET_UNDONE', eventId: 'undo', rev: 13, entryInstanceId: undefined, setId: undefined, groupId: 'b1', weight: 100, reps: '10' }))
@@ -137,25 +119,27 @@ describe('v4 phone session reconciliation', () => {
     await a.dispatch(snapshot({ rev: 12 }))
     await a.dispatch(live({ t: 'add_set', eventId: 'repeat-add', rev: 13, newSetIds: [removedId, 'invalid'] }))
     expect(a.disk().active.entries.map(entry => entry.sets.map(row => row.setId))).toEqual([['a1'], ['b1']])
-    expect(a.disk().active.watchV4Rev).toBe(12)
+    expect(a.disk().active.watchV4Rev).toBe(11)
   })
-  it('uses the accepted snapshot watermark for structural frames and keeps newer sets on stale snapshots', async () => {
+  it('applies current route structure events without importing a snapshot watermark', async () => {
     const a = rig()
     const oldId = 'watch-set:a:old', freshId = 'watch-set:a:fresh'
-    await a.dispatch(snapshot({ rev: 12 }))
+    await a.dispatch(snapshot({ rev: 30 }))
     await a.dispatch(live({ t: 'add_set', eventId: 'old-add', rev: 12, sets: 2, newSetIds: [oldId] }))
-    await a.dispatch(live({ t: 'add_set', eventId: 'fresh-add', rev: 14, sets: 2, newSetIds: [freshId] }))
-    await a.dispatch(snapshot({ rev: 13, requestId: 'stale-query' }))
-    await a.dispatch(live({ t: 'remove_set', eventId: 'old-remove', rev: 12, sets: 1, removedSetIds: [freshId] }))
-    expect(a.disk().active.entries[1].sets.map(row => row.setId)).toEqual(['b1', freshId])
-    expect(a.disk().active.watchV4SnapshotRev).toBe(12)
+    await a.dispatch(live({ t: 'add_set', eventId: 'fresh-add', rev: 14, sets: 3, newSetIds: [freshId] }))
+    await a.dispatch(snapshot({ rev: 31, requestId: 'stale-query' }))
+    await a.dispatch(live({ t: 'remove_set', eventId: 'old-remove', rev: 12, sets: 2, removedSetIds: [freshId] }))
+    expect(a.disk().active.entries[1].sets.map(row => row.setId)).toEqual(['b1', oldId, freshId])
+    expect(a.disk().active.watchV4SnapshotRev).toBeUndefined()
     expect(a.disk().active.watchV4Rev).toBe(14)
   })
-  it('settles a matching terminal against phone rows only and never resaves an already finished workout', async () => {
+  it('saves only a live close and ignores the same terminal echoed by a snapshot', async () => {
     const a = rig()
     await a.dispatch(snapshot())
     const terminal = snapshot({ active: false, rev: 0, terminal: { sid: 'a', disposition: 'saved', closedAt: 1800 } })
     await a.dispatch(terminal)
+    expect(a.S.active.watchSid).toBe('a')
+    await a.dispatch(live({ t: 'session_close', disposition: 'saved', closedAt: 1800 }))
     expect(a.S.active).toBeNull()
     expect(a.S.watchClosed.a).toMatchObject({ disposition: 'saved', closedAt: 1800 })
     expect(a.S.workouts[0].entries[1].sets[0]).toMatchObject({ done: false, w: 70, r: '6' })
@@ -167,9 +151,9 @@ describe('v4 phone session reconciliation', () => {
     expect(reboot.deps.finish).not.toHaveBeenCalled()
   })
 
-  it('applies an abandoned watch terminal without saving phone history', async () => {
+  it('applies a live abandoned close without saving phone history', async () => {
     const a = rig()
-    await a.dispatch(snapshot({ active: false, rev: 0, terminal: { sid: 'a', disposition: 'abandoned', closedAt: 1800 } }))
+    await a.dispatch(live({ t: 'session_close', disposition: 'abandoned', closedAt: 1800 }))
     expect(a.S.active).toBeNull(); expect(a.deps.finish).not.toHaveBeenCalled()
     expect(a.S.watchClosed.a.disposition).toBe('abandoned')
   })
@@ -218,7 +202,7 @@ describe('v4 phone session reconciliation', () => {
   it('retries a failed phone checkpoint without replaying the finish or acknowledging it early', async () => {
     const a = rig()
     a.deps.checkpoint.mockRejectedValueOnce(new Error('storage failed'))
-    await a.dispatch(snapshot({ active: false, rev: 0, terminal: { sid: 'a', disposition: 'saved', closedAt: 1800 } }))
+    await a.dispatch(live({ t: 'session_close', disposition: 'saved', closedAt: 1800 }))
     expect(a.deps.send).not.toHaveBeenCalled()
     expect(a.deps.stop).not.toHaveBeenCalled()
     await a.receive.retry()
@@ -226,6 +210,6 @@ describe('v4 phone session reconciliation', () => {
     expect(a.disk().workouts).toHaveLength(1)
     expect(a.deps.finish).toHaveBeenCalledOnce()
     expect(a.deps.stop).toHaveBeenCalledOnce()
-    expect(a.deps.send).toHaveBeenCalledOnce()
+    expect(a.deps.send).not.toHaveBeenCalled()
   })
 })

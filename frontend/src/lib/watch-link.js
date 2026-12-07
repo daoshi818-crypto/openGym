@@ -96,6 +96,34 @@ let lastPlanClear = null
 let lastPublishedPlan = null
 let onWatchLifecycle = () => false
 let trainingStore = null
+let routeConfig = Promise.resolve(), configuredRoute = null
+export function configureLiveWatch({ active = false, sid = '', owner = '', enabled = true } = {}) {
+  const deviceId = enabled ? devices.read().selectedId : ''
+  routeConfig = routeConfig.catch(() => {}).then(async () => {
+    const p = await watchPlugin()
+    await p?.WatchRpc.configureLiveWatch?.({ deviceId, owner, sid, active: !!deviceId && active })
+    const renew = deviceId && configuredRoute?.deviceId === deviceId && configuredRoute.owner !== owner
+    configuredRoute = { deviceId, owner }
+    if (renew) {
+      resetV4()
+      peerNegotiated = false
+      void sendWatchEvent({ t: 'link_discover', targetInstallationId: deviceId, renewEpoch: true })
+    }
+  })
+  routeConfig.catch(error => { listenerError = 'watch service: ' + error.message })
+  return routeConfig
+}
+function configureCurrentRoute() {
+  return configureLiveWatch(trainingStore?.liveConfig?.())
+}
+const liveSessionId = () => {
+  const active = trainingStore?.getState()?.active
+  return active && !active.editingWorkoutId && active.watchStarted !== true ? String(active.watchSid || active.start || '') : ''
+}
+const sameV4Epoch = (ev, link) => ev.linkEpoch === link.epoch
+const v4QueryId = () => 'state-' + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + '-' + Math.random().toString(36).slice(2))
+const v4Control = new Set(['hello_ack', 'STATE_QUERY', 'STATE_SNAPSHOT_ACK', 'START_SESSION', 'SYNC_STATE'])
+
 let peerNegotiated = false
 let sessionPresenceSupported = false
 let negotiationKey = ''
@@ -121,7 +149,7 @@ function resetV4() {
 function refreshV4(link) {
   if (!v4Current(link)) return
   clearTimeout(link.timer)
-  link.id = 'state-' + Date.now().toString(36) + '-' + (++planSequence)
+  link.id = v4QueryId()
   link.snapshot = null; link.tries = 0
   emitConnection()
   queryV4(link)
@@ -141,26 +169,34 @@ function completeLinkInbox(ev) {
 }
 function receiveV4Snapshot(ev) {
   const link = v4Link
-  if (!v4Current(link) || link.snapshot || ev.protocolVersion !== 4 || ev.requestId !== link.id || typeof ev.active !== 'boolean') return
+  if (!v4Current(link) || link.snapshot || ev.protocolVersion !== 4 || !sameV4Epoch(ev, link) || ev.requestId !== link.id || typeof ev.active !== 'boolean') return
   // The watch hashes its payload before adding installation routing; Capacitor adds its own envelope fields.
   const { wireHash: hash, sourceInstallationId, _kind, _inboxId, ...value } = ev
   if (wireHash(value) !== hash) { queryV4(link, 'snapshot_checksum'); return }
   clearTimeout(link.timer)
   link.snapshot = value
   link.snapshotReceipt = { requestId: value.requestId, sid: value.sid, wireHash: hash }
-  onWatchLifecycle({ ...value, wireHash: hash, sourceInstallationId, _inboxId })
+  completeLinkInbox(ev)
   emitConnection()
-  if (value.active === true && value.sid && typeof value.stateHash === 'string' && value.stateHash && trainingStore) {
-    const idle = typeof onWatchLifecycle?.idle === 'function' ? onWatchLifecycle.idle() : Promise.resolve()
-    Promise.resolve(idle).then(() => {
-      if (!v4Current(link) || link.snapshot !== value || !trainingStore) return
-      const phoneSnapshot = watchSnapshotOf(trainingStore.getState(), trainingStore.getTimer?.())
-      if (phoneSnapshot?.sid === value.sid && v4StateHash(phoneSnapshot) !== value.stateHash) {
-        pushV4SyncState(value.sid)
-      }
-    })
-  }
-  if (pendingPlan) void flushPendingPlan()
+  void watchPlugin().then(async p => {
+    if (!v4Current(link) || link.snapshot !== value) return
+    const receipt = await p?.WatchRpc.armLiveWatch?.({ deviceId: sourceInstallationId || peerId, linkEpoch: link.epoch })
+    if (!v4Current(link) || link.snapshot !== value) return
+    if (receipt?.armed === false) { refreshV4(link); return }
+    if (!value.active && value.terminal?.sid === liveSessionId()) void pushV4SyncState(value.terminal.sid, true)
+    else if (value.active && value.sid === liveSessionId()) {
+      const phone = watchSnapshotOf(trainingStore.getState(), trainingStore.getTimer?.())
+      if (phone && value.stateHash && value.stateHash === v4StateHash(phone) &&
+          value.exIdx === phone.exIdx && value.setIdx === phone.setIdx &&
+          (value.pausedAt || 0) === phone.pausedAt && (value.pausedMs || 0) === phone.pausedMs &&
+          (value.restUntil || 0) === (phone.rest?.endsAt || 0) &&
+          (!phone.rest?.paused || value.restLeftSec === phone.rest.leftSec)) {
+        void sendWatchEvent({ t: 'STATE_SNAPSHOT_ACK', protocolVersion: 4, requestId: value.requestId, sid: value.sid,
+          wireHash: hash, phoneSession: true, sessionGeneration: phone.sessionGeneration || phone.sid })
+      } else void pushV4SyncState(value.sid)
+    }
+    if (pendingPlan) void flushPendingPlan()
+  }).catch(error => { listenerError = 'watch snapshot: ' + error.message })
 }
 function finishV4Plan(plan, status, reason = '') {
   if (v4Start?.plan === plan) { clearTimeout(v4Start.timer); v4Start = null }
@@ -174,7 +210,7 @@ function finishV4Plan(plan, status, reason = '') {
 }
 function receiveV4Acceptance(ev) {
   const attempt = v4Start
-  if (!attempt || attempt.plan.cancelled || attempt.plan.signal?.aborted || !v4Current(attempt.link) || ev.protocolVersion !== 4 || ev.requestId !== attempt.plan.planId || ev.sid !== attempt.plan.sid) return
+  if (!attempt || attempt.plan.cancelled || attempt.plan.signal?.aborted || !v4Current(attempt.link) || !sameV4Epoch(ev, attempt.link) || ev.protocolVersion !== 4 || ev.requestId !== attempt.plan.planId || ev.sid !== attempt.plan.sid) return
   if (ev.status === 'accepted') {
     attempt.link.snapshot = { ...attempt.link.snapshot, active: true, sid: ev.sid }
     finishV4Plan(attempt.plan, 'applied')
@@ -457,7 +493,10 @@ function verifyCurrentPeer(hello, source) {
       resetWatchSelection(false).then(() => {
         peerId = source; identifiedPeer = true
         setState('connected')
-        onNativeWatchEvent({ ...hello, _routeConfirmed: true })
+        if (hello._nativeEpoch === false) {
+          // Native saw the candidate before JS selected its installation.
+          void sendWatchEvent({ t: 'link_discover' })
+        } else onNativeWatchEvent({ ...hello, _routeConfirmed: true })
         lastVerifiedAt = Date.now(); emitConnection(); resolve(true)
       }).catch(() => resolve(false))
     } }
@@ -525,13 +564,16 @@ function onNativeWatchEvent(ev, fromInbox = false) {
       completeLinkInbox(ev)
       return
     }
-    if (fromInbox && ev.protocolVersion >= 4 && ev.phoneLed === true) {
-      const active = trainingStore?.getState()?.active
-      const activeSid = active && !active.editingWorkoutId && active.watchStarted !== true ? String(active.watchSid || active.start || '') : ''
-      if (!activeSid || ev.sid !== activeSid) {
-        completeLinkInbox(ev)
-        return
-      }
+    if (ev.t === 'native_watch_commit') { void trainingStore?.refreshNative?.(); return }
+    if (fromInbox && ((ev.protocolVersion >= 4 && (ev.linkEpoch != null || ev.t === 'STATE_SNAPSHOT')) ||
+        (ev.phoneLed === true && (ev.protocolVersion >= 4 || trainingStore?.getState()?.active?.watchPhoneSession)))) {
+      completeLinkInbox(ev)
+      return
+    }
+    if (ev.protocolVersion >= 4 && ev.phoneLed === true &&
+        (!v4Current(v4Link) || !sameV4Epoch(ev, v4Link) || liveSessionId() !== ev.sid || trainingStore?.refreshNative)) {
+      completeLinkInbox(ev)
+      return
     }
     if (!['hello', 'device', 'link_probe_ack'].includes(ev.t) && devices.read().selectedId && source !== devices.read().selectedId) return
     if (source && !['hello', 'device', 'link_probe_ack'].includes(ev.t) && (!peerNegotiated || !targetReady())) return
@@ -562,13 +604,6 @@ function onNativeWatchEvent(ev, fromInbox = false) {
     if (ev.watchVersion) watchVersion = String(ev.watchVersion)
     if (ev.t === 'STATE_SNAPSHOT') { receiveV4Snapshot(ev); return }
     if (ev.t === 'SESSION_ACCEPTED') { receiveV4Acceptance(ev); return }
-    if (syncProtocol === 4 && ev.phoneLed === true && ev.protocolVersion >= 4 && !fromInbox && (!v4Current(v4Link) || !v4MatchesSession(ev.sid))) {
-      const activePhoneSid = phoneLedActiveSessionId()
-      if (!activePhoneSid || (ev.sid && activePhoneSid !== ev.sid)) {
-        completeLinkInbox(ev)
-      }
-      return
-    }
     if (syncProtocol === 4 && ['plan_ack', 'sync_ack', 'sync_request'].includes(ev.t)) return
     if (syncProtocol === 4 && (ev.t === 'watch_start' || (v4MatchesSession(ev.sid) &&
         (ev.t === 'session_close_ack' || (ev.t === 'session_close' && ev.phoneLed === true && ev.protocolVersion === 4))))) {
@@ -585,7 +620,8 @@ function onNativeWatchEvent(ev, fromInbox = false) {
       const key = JSON.stringify([source || '', ev.linkEpoch || ev.helloId || '', ev.protocolVersion, ev.capabilities])
       const fresh = !peerNegotiated || negotiationKey !== key
       const modern = ev.protocolVersion >= 4 && ev.capabilities?.stateSnapshot === true
-      if (modern && !fresh && syncProtocol === 4) { void drainWatchInbox(); completeLinkInbox(ev); return }
+      if (modern && (!ev.linkEpoch || ev._nativeEpoch === false)) { completeLinkInbox(ev); return }
+      if (modern && !fresh && v4Current(v4Link)) return
       resetV4()
       negotiationKey = key
       peerNegotiated = true
@@ -597,7 +633,7 @@ function onNativeWatchEvent(ev, fromInbox = false) {
       watchReceiptsSupported = ev.receipts === true
       persistentEnabled = !trainingStore?.currentWorkoutOnly && !modern && ev.protocolVersion >= 3 && ev.capabilities?.durableCommit === true && ev.capabilities?.snapshotChunks === true && ev.capabilities?.selectiveChunkAck === true && ev.capabilities?.persistentTransfers === true
       commandReceiptsEnabled = !modern && ev.protocolVersion >= 3 && ev.capabilities?.commandReceipts === true && ev.capabilities?.durableCommit === true
-      const helloAck = { t: 'hello_ack', protocolVersion: modern ? 4 : 3, capabilities: { stateSnapshot: modern, sessionConflict: true, inlineSnapshots: !modern && inlineSnapshots, deviceSelection: ev.capabilities?.deviceSelection === true, planCatalogChunks: false, snapshotGenerations, narrowDependencies: ev.capabilities?.narrowDependencies === true, causalFrontier: ev.capabilities?.causalFrontier === true, durableCommit: true, snapshotChunks: !modern, watchEventChunks: true, commandReceipts: commandReceiptsEnabled, sessionPresence: true, dependencyEvents: ev.capabilities?.dependencyEvents === true, selectiveChunkAck: ev.capabilities?.selectiveChunkAck === true, persistentTransfers: !modern && ev.capabilities?.persistentTransfers === true } }
+      const helloAck = { t: 'hello_ack', protocolVersion: modern ? 4 : 3, capabilities: { stateSnapshot: modern, liveCommitReceipt: modern && !!trainingStore?.refreshNative, sessionConflict: true, inlineSnapshots: !modern && inlineSnapshots, deviceSelection: ev.capabilities?.deviceSelection === true, planCatalogChunks: false, snapshotGenerations, narrowDependencies: ev.capabilities?.narrowDependencies === true, causalFrontier: ev.capabilities?.causalFrontier === true, durableCommit: true, snapshotChunks: !modern, watchEventChunks: true, commandReceipts: commandReceiptsEnabled, sessionPresence: true, dependencyEvents: ev.capabilities?.dependencyEvents === true, selectiveChunkAck: ev.capabilities?.selectiveChunkAck === true, persistentTransfers: !modern && ev.capabilities?.persistentTransfers === true } }
       if (!modern) void sendWatchEvent(helloAck)
       if (fresh && persistentEnabled) snapshotSender().resume().then(() => kickPersistent()).catch(error => { lastError = error.message; kickPersistent(6000) })
       else if (!persistentEnabled) clearTimeout(persistentPumpTimer)
@@ -608,14 +644,16 @@ function onNativeWatchEvent(ev, fromInbox = false) {
       }
       if (modern) {
         persistentHasWork = false
-        const link = v4Link = { id: 'state-' + Date.now().toString(36) + '-' + (++planSequence), tries: 0 }
+        helloAck.linkEpoch = ev.linkEpoch
+        const link = v4Link = { id: v4QueryId(), epoch: ev.linkEpoch, tries: 0 }
+
         if (pendingPlan?.delivery !== 'queued' || pendingPlan.automatic || pendingPlan.legacyShortcut) pendingPlan = null
-        // Drain inbox events queued while in background before querying snapshot so v4 rev/stateHash stay ahead of or equal to snapshot.
-        const drainFirst = fresh ? drainWatchInbox() : Promise.resolve()
-        // Advertise the selected-device envelope before querying. The snapshot hash excludes it.
-        void drainFirst
-          .then(() => sendWatchEvent(helloAck, () => v4Current(link)))
-          .then(() => queryV4(link))
+        void routeConfig.then(async () => {
+          if (!v4Current(link)) return
+          await trainingStore?.checkpoint?.()
+          if (!v4Current(link)) return
+          if (await sendWatchEvent(helloAck, () => v4Current(link))) queryV4(link)
+        }).catch(error => { listenerError = 'watch handshake: ' + error.message })
         completeLinkInbox(ev)
         emitConnection()
         return
@@ -707,6 +745,7 @@ export async function connectWatch() {
   if (!p) { setState('error', 'web'); return false }
   setState('connecting')
   try {
+    await configureCurrentRoute().catch(() => {})
     const r = await p.WatchRpc.connect()
     if (epoch !== connectEpoch) return false
     device = { ...(device || {}), connected: !!r?.connected }
@@ -823,6 +862,7 @@ async function resetWatchSelection(discover = true) {
   peerNegotiated = false
   emitConnection()
   scheduleInboxDrain()
+  await configureCurrentRoute().catch(() => {})
   // Health owns the current physical route. A fresh discovery proves it, never a label switch.
   if (discover) await sendWatchEvent({ t: 'link_discover' })
   return { ok: true }
@@ -1141,6 +1181,10 @@ async function sendWatchEvent(obj, stillCurrent = () => true, workoutStartToken)
     if (syncProtocol === 4 && (legacySessionWire(obj) || (live && (!v4Current(link) || !v4MatchesSession(obj.sid))))) return false
     if ((live && !v4Current(link)) || (snapshotAck && !currentSnapshotAck())) return false
     if (live && liveEdits.has(obj.t)) obj = { ...obj, protocolVersion: 4 }
+    if (modern && (live || v4Control.has(obj.t) || (obj.t === 'sync_chunk' && /^(start|syncv4):/.test(obj.transferId || '')))) {
+      if (!v4Current(link)) return false
+      obj = { ...obj, linkEpoch: link.epoch }
+    }
     const r = await p.WatchRpc.sendEvent({ json: JSON.stringify(routed(obj)), ...(workoutStartToken ? { workoutStartToken } : {}) })
     phoneWatchLog.record('send_result', { ...obj, ok: !!r?.ok })
     if (r && !r.ok) lastError = r.data || 'send event failed'
@@ -1278,24 +1322,28 @@ export async function continueOnWatch(snapshot, onStatus) {
 }
 
 /** V4 单次权威状态对齐（重连发现哈希分叉，或手机中途增/删/换动作时下发一次，无队列无重放风暴）。 */
-export async function pushV4SyncState(sid) {
+export async function pushV4SyncState(sid, restore = false) {
   if (!MOBILE || !sid || syncProtocol !== 4 || !trainingStore || v4Start) return false
   const link = v4Link
-  if (!v4Current(link) || !v4MatchesSession(sid)) return false
+  const matches = () => v4MatchesSession(sid) || (restore && link?.snapshot?.active === false && link.snapshot.terminal?.sid === sid && liveSessionId() === sid)
+  if (!v4Current(link) || !matches()) return false
   const snapshot = watchSnapshotOf(trainingStore.getState(), trainingStore.getTimer?.())
   if (!snapshot || snapshot.sid !== sid) return false
   const requestId = 'syncv4-' + Date.now().toString(36) + '-' + (++planSequence)
   const baseDto = watchWorkoutDTOOf({ ...snapshot, name: snapshot.workout }, sid, requestId)
   if (!baseDto) return false
-  const dto = { ...baseDto, t: 'SYNC_STATE', exIdx: snapshot.exIdx, setIdx: snapshot.setIdx }
+  const dto = { ...baseDto, t: 'SYNC_STATE', exIdx: snapshot.exIdx, setIdx: snapshot.setIdx,
+    focusAt: snapshot.focusAt, startedAt: snapshot.startedAt, segmentStartedAt: snapshot.segmentStartedAt,
+    pausedAt: snapshot.pausedAt, pausedMs: snapshot.pausedMs, pauseVersion: snapshot.pauseVersion, rest: snapshot.rest }
   let frames
   try { frames = splitWire(dto, 'syncv4:' + requestId) } catch { return false }
   const epoch = ++v4SyncEpoch
-  const current = () => epoch === v4SyncEpoch && syncProtocol === 4 && v4Current(link) && v4MatchesSession(sid) && !v4Start
+  const current = () => epoch === v4SyncEpoch && syncProtocol === 4 && v4Current(link) && matches() && !v4Start
   for (const frame of frames) {
     if (!current()) return false
     if (!(await sendWatchEvent(frame, current))) return false
   }
+  if (restore && current()) refreshV4(link)
   return true
 }
 

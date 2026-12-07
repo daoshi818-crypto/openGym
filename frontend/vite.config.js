@@ -13,11 +13,20 @@ const watchNativeReducer = {
   apply: 'build',
   async writeBundle(options) {
     if (process.env.VITE_MOBILE !== '1') return
-    await build({ configFile: false, publicDir: false, logLevel: 'warn', build: {
-      write: true, outDir: options.dir, emptyOutDir: false, target: 'es2015', minify: true,
+    // Rhino lacks spread in function calls. Rolldown's oldest target still
+    // emits it, so lower only this detached native bundle to ES5.
+    const ts = (await import('typescript')).default
+    const [output] = await build({ configFile: false, publicDir: false, logLevel: 'warn', build: {
+      write: false, target: 'es2015', minify: true,
       lib: { entry: fileURLToPath(new URL('./src/lib/watch-native-reducer.js', import.meta.url)),
         formats: ['iife'], name: 'OpenGymWatchReducer', fileName: () => 'watch-native-reducer.js' },
     } })
+    const chunk = output.output.find(file => file.type === 'chunk')
+    const { outputText } = ts.transpileModule(chunk.code, {
+      compilerOptions: { target: ts.ScriptTarget.ES5, downlevelIteration: true, removeComments: true },
+      fileName: 'watch-native-reducer.js',
+    })
+    writeFileSync(join(options.dir, chunk.fileName), outputText)
   },
 }
 

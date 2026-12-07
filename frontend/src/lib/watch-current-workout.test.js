@@ -18,7 +18,10 @@ const update = active => { state.active = active; onStore() }
 const settle = async () => { for (let i = 0; i < 90; i++) await Promise.resolve() }
 const sent = () => native.sendEvent.mock.calls.map(([input]) => JSON.parse(input.json))
 const starts = () => sent().filter(m => m.t === 'START_SESSION' || m.transferId?.startsWith('start:'))
-const emit = (message, sourceInstallationId = selected) => native.events.watchEvent({ ...message, sourceInstallationId })
+const emit = (message, sourceInstallationId = selected) => {
+  const routed = message.t === 'SESSION_ACCEPTED' ? { linkEpoch: sent().findLast(m => m.t === 'STATE_QUERY')?.linkEpoch, ...message } : message
+  native.events.watchEvent({ ...routed, sourceInstallationId })
+}
 const online = connected => native.events.watchState({ state: connected ? 'connected' : 'ready', connected })
 const hello = async (epoch = 'one', protocolVersion = 4) => {
   emit({ t: 'hello', helloId: epoch, linkEpoch: epoch, installationId: selected, protocolVersion,
@@ -35,7 +38,7 @@ const confirmOpenWatch = async () => {
 }
 const snapshot = (data = {}, source = selected) => {
   const query = sent().findLast(m => m.t === 'STATE_QUERY')
-  const value = { t: 'STATE_SNAPSHOT', protocolVersion: 4, requestId: query.requestId, sid: '', active: false, ...data }
+  const value = { t: 'STATE_SNAPSHOT', protocolVersion: 4, requestId: query.requestId, linkEpoch: query.linkEpoch, sid: '', active: false, ...data }
   emit({ ...value, wireHash: wireHash(value) }, source)
 }
 

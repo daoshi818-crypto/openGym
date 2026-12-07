@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { runInNewContext } from 'node:vm'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { loadWatchModule, stripImports, watchPersistence, watchSource } from './watch-test-harness.js'
+import { loadWatchModule, queryWatchV4, stripImports, watchPersistence, watchSource } from './watch-test-harness.js'
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
@@ -44,8 +44,8 @@ it('ignores old inline/chunk catalog traffic without loading the old cache or bl
   expect(h.writes.mock.calls.some(([item]) => item.key.includes('catalog'))).toBe(false)
   expect(h.disk.get('plan_catalog')).toEqual(previous)
   expect(h.router.replace).not.toHaveBeenCalled()
-  h.connection.onMessage({ t: 'STATE_QUERY', requestId: 'query1' })
-  h.connection.onMessage(start)
+  const { receive } = queryWatchV4(h.connection, h.sent, 'query1')
+  receive(start)
   await finishRpc()
   expect(h.disk.get('session_state').workout.exercises.map(ex => ex.name)).toEqual(['卧推'])
   expect(h.sent).toContainEqual(expect.objectContaining({ t: 'SESSION_ACCEPTED', sid: 's1', status: 'accepted' }))
@@ -55,13 +55,13 @@ it('ignores old inline/chunk catalog traffic without loading the old cache or bl
 it('opens a durable START exactly once if it arrives before Index is ready', async () => {
   const h = boot()
   h.home.onInit(); h.connection.onOpen()
-  h.connection.onMessage({ t: 'STATE_QUERY', requestId: 'query1' })
-  h.connection.onMessage(start)
+  const { receive } = queryWatchV4(h.connection, h.sent, 'query1')
+  receive(start)
   await finishRpc()
   expect(h.disk.get('session_state').sid).toBe('s1')
   expect(h.router.replace).not.toHaveBeenCalled()
   h.home.onReady(); h.home.onShow()
-  h.connection.onMessage(start)
+  receive(start)
   await finishRpc()
   expect(h.router.replace).toHaveBeenCalledExactlyOnceWith({ uri: '/Workout' })
 })
@@ -70,14 +70,14 @@ it('does not open a START that fails storage, and opens once after a valid retry
   const h = boot(), write = h.storage.set
   h.home.onInit(); h.home.onReady(); h.connection.onOpen()
   h.storage.set = args => { if (args.key === 'session_state') args.fail(); else write(args) }
-  h.connection.onMessage({ t: 'STATE_QUERY', requestId: 'query1' })
-  h.connection.onMessage(start)
+  const { receive } = queryWatchV4(h.connection, h.sent, 'query1')
+  receive(start)
   await finishRpc()
   expect(h.router.replace).not.toHaveBeenCalled()
   expect(h.ctx.loadState().active).toBe(false)
   expect(h.sent).toContainEqual(expect.objectContaining({ t: 'SESSION_ACCEPTED', status: 'rejected', reason: 'storage_failed' }))
   h.storage.set = write
-  h.connection.onMessage(start)
+  receive(start)
   await finishRpc()
   expect(h.router.replace).toHaveBeenCalledExactlyOnceWith({ uri: '/Workout' })
 })

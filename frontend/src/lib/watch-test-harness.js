@@ -12,7 +12,7 @@ import { numberDraft, changeNumber, applyNumberDraft, cascadeNumberDraft, keypad
 import { summarizeWorkoutRows } from '../../../watch-app/src/lib/workout-summary.js'
 
 // Real page imports, not stubs: keep VM tests in sync with the shipped page modules.
-export const watchInteractionDeps = { numberDraft, changeNumber, applyNumberDraft, cascadeNumberDraft, keypadPress, zoneView, muscleView, summarizeWorkoutRows, isPhoneConnected: () => false, replayPendingEvents: () => {}, sendLiveValue: () => true, commitPageAction, rotationStep, crownDetentStep, valueStep, captureRow, rowTarget, setDotWindow, createSetDotPicker, crownTick: () => {}, holdTick: () => {} }
+export const watchInteractionDeps = { liveEpochOf: () => undefined, numberDraft, changeNumber, applyNumberDraft, cascadeNumberDraft, keypadPress, zoneView, muscleView, summarizeWorkoutRows, isPhoneConnected: () => false, replayPendingEvents: () => {}, sendLiveValue: () => true, commitPageAction, rotationStep, crownDetentStep, valueStep, captureRow, rowTarget, setDotWindow, createSetDotPicker, crownTick: () => {}, holdTick: () => {} }
 
 // The SDK substitute echoes the newest outgoing hello, just like the phone bridge.
 export function queryWatchV4(connection, sent, requestId) {

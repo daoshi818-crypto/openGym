@@ -12,7 +12,7 @@ import { numberDraft, changeNumber, applyNumberDraft, cascadeNumberDraft, keypad
 import { captureRow, rowTarget, setDotWindow, createSetDotPicker } from '../lib/workout-interaction.js'
 import brightness from '@blueos.hardware.display.brightness'
 import {
-  loadState, readSessionHr, save, commitSessionAction, stageSessionEvent, replacePlan, applySync, toggleSet, nextUndone, nextUndoneFrom,
+  loadState, liveEpochOf, readSessionHr, save, commitSessionAction, stageSessionEvent, replacePlan, applySync, toggleSet, nextUndone, nextUndoneFrom,
   endSession, closeSession, commitLocalClose, addSet, removeSet, addRestTime, setRowValue, setEffort, calories,
 } from '../lib/session.js'
 import {
@@ -134,7 +134,7 @@ const pageDefinition = {
     this.logInteraction('crown_input', { detail, type: String(this.pageIndex) })
   },
   updateNumbers() {
-    const draft = numberDraft(this.stateOf(), this.numberDraftOf())
+    const draft = numberDraft(this.stateOf(), this.numberDraftOf(), liveEpochOf(this.stateOf()?.sid))
     this.numberDraftOf(draft)
     let crown = this.numberCrownOf()
     if (crown && (crown.draft !== draft || draft[crown.field] !== crown.target)) {
@@ -917,7 +917,7 @@ const pageDefinition = {
     crown.timer = setTimeout(() => {
       crown.timer = null
       if (this.numberCrownOf() !== crown) return
-      if (numberDraft(this.stateOf(), this.numberDraftOf()) !== crown.draft || crown.draft[crown.field] !== crown.target) {
+      if (numberDraft(this.stateOf(), this.numberDraftOf(), liveEpochOf(this.stateOf()?.sid)) !== crown.draft || crown.draft[crown.field] !== crown.target) {
         this.updateNumbers()
         return
       }
@@ -961,7 +961,7 @@ const pageDefinition = {
       const generation = this.numberGenerationOf()
       const sid = snapshot.target.sid
       const operation = commitSessionAction(sid, state => {
-        if (numberDraft(state, snapshot) !== snapshot) return 'superseded'
+        if (numberDraft(state, snapshot, liveEpochOf(sid)) !== snapshot) return 'superseded'
         const target = snapshot.target
         applyNumberDraft(state, snapshot)
         const cascaded = cascadeNumberDraft(state, snapshot)
@@ -972,7 +972,7 @@ const pageDefinition = {
           }
         }
         return 'saved'
-      })
+      }, snapshot.epoch)
       this.numberFlushOf(operation)
       let result
       try { result = await operation }

@@ -23,7 +23,7 @@ globalThis.__testSdk = { storage: { getSync: ({ key }) => structuredClone(disk.g
 registerHooks({ resolve(id, ctx, next) { const sdk = { '@blueos.storage.storage': 'storage', '@blueos.bluexlink.connectionManager': 'rpc' }[id]; return sdk ? { url: 'data:text/javascript,export default globalThis.__testSdk.' + sdk, shortCircuit: true } : next(id, ctx) } })
 const rpc = await import('../src/lib/rpc.js'), session = await import('../src/lib/session.js'), rt = (await import('../src/lib/runtime.js')).runtime, valueStep = await import('../src/lib/value-step.js')
 const start = { t: 'START_SESSION', protocolVersion: 4, requestId: 'start1', sid: 's1', workout: '力量', exercises: [{ entryInstanceId: 'entry1', exerciseId: 'bench', name: '卧推', sets: [{ setId: 'r1', reps: 8, weight: 40 }, { setId: 'r2', reps: 6, weight: 45 }] }] }
-const waitFor = async (f) => { for (let i=0;i<150;i++) { if (f()) return; await delay(20) } assert.fail('timed out: ' + f) }
+const waitFor = async (f, tries=150) => { for (let i=0;i<tries;i++) { if (f()) return; await delay(20) } assert.fail('timed out: ' + f) }
 const helloEpoch = () => sent.findLast(frame=>frame.t==='hello')?.linkEpoch
 const receive = body => conn.onMessage({ protocolVersion:4, linkEpoch:phoneEpoch, ...body })
 const query = async id => {
@@ -271,6 +271,21 @@ try {
  const next = {...start,sid:'s2',requestId:'start2'}
  phoneState.active = phoneSession('s2')
  assert.equal((await accept(next)).status,'accepted')
+ // A bridge receipt (success()) frees no slot on its own when the phone
+ // advertises durable business receipts. A same-link retry keeps its event ID.
+ receive({ t:'hello_ack', capabilities:{ stateSnapshot:true,deviceSelection:true,liveCommitReceipt:true } })
+ const receiptBoundary = sent.length
+ assert.equal(rpc.sendLiveValue({ ...firstRow, sid:'s2',t:'reps',reps:21 }),true)
+ const waiting = sent[receiptBoundary]
+ assert.ok(waiting.eventId)
+ assert.equal(rt().rpc.liveInFlight.size,1)
+ receive({ t:'live_committed',linkEpoch:oldEpoch,sid:'s2',eventId:waiting.eventId,status:'committed' })
+ assert.equal(rt().rpc.liveInFlight.size,1)
+ await waitFor(()=>sent.filter(frame=>frame.eventId===waiting.eventId).length===2, 400)
+ receive({ t:'live_committed',sid:'s2',eventId:waiting.eventId,status:'committed' })
+ assert.equal(rt().rpc.liveInFlight.size,0)
+ await phoneReceiver.idle()
+ assert.equal(phoneState.active.entries[0].sets[0].r,'21')
  const closeBoundary = sent.length, closedAt = Date.now()
  const liveClose = await session.commitLocalClose('s2','discarded',closedAt)
  assert.ok(liveClose.ok)

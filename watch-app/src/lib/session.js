@@ -193,17 +193,16 @@ export function save(state) {
 
 // The operation and stable pending intentions enter the SAME candidate document.
 // No candidate is published, sent, or rolled back over a newer value before storage confirms it.
-function liveEpochOf(sid) {
+export function liveEpochOf(sid) {
   const r = runtime().rpc
   return r?.linkEpoch && r.ackEpoch === r.linkEpoch && r.v4Ready &&
     isV4PhoneSessionLive({ sid }, runtime().phoneSessionPresence, r.connected) ? r.linkEpoch : ''
 }
 
-export async function commitSessionAction(sid, action) {
+export async function commitSessionAction(sid, action, epoch = liveEpochOf(sid)) {
   // Reject new work once closing starts, but retain FIFO work already queued
   // ahead of the close transaction. The durable intent is the transform guard.
   if (runtime().closingSid === sid) return { ok: false, error: 'session_closing' }
-  const epoch = liveEpochOf(sid)
   let output, liveEvents
   const result = await writeStoredAtomic(K_STATE, candidate => {
     // Atomic storage passes a detached copy; use it as the transaction draft.

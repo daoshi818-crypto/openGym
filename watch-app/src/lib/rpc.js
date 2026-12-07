@@ -221,7 +221,7 @@ function sendHello() {
 function resetPeer(r) {
   runtime().phoneSessionPresence = null
   r.peerProtocol = 0; r.v4Ready = false; r.linkEpoch = ''; r.ackEpoch = ''
-  r.controls = []; r.transfers = {}; r.lastPhoneAt = 0; r.liveQueue = []
+  r.controls = []; r.transfers = {}; r.phoneSnapshotProof = null; r.lastPhoneAt = 0; r.liveQueue = []
   for (const token of r.liveInFlight || []) cancelAppTimeout(token.timer)
   r.liveInFlight?.clear()
   for (const timer of r.liveRetryTimers || []) cancelAppTimeout(timer)
@@ -286,7 +286,18 @@ function handleV4(msg) {
   if (!v4LinkTypes.has(msg.t)) return false
   const r = rpcState(), epoch = msg.linkEpoch
   const current = () => isCurrentV4(r, epoch)
-  if (msg.t === 'STATE_SNAPSHOT_ACK') return true
+  if (msg.t === 'STATE_SNAPSHOT_ACK') {
+    const snapshot = r.phoneSnapshotProof
+    if (msg.phoneSession === true && snapshot && snapshot.requestId === msg.requestId &&
+        snapshot.sid === msg.sid && snapshot.hash === msg.wireHash) {
+      const current = loadState('rpc')
+      if (current.active && current.sid === msg.sid && current.sessionOrigin === 'phone' &&
+          v4StateHash(current) === snapshot.stateHash) {
+        confirmPhoneSession(runtime(), msg.sid, msg.sessionGeneration)
+      }
+    }
+    return true
+  }
   if (msg.t === 'STATE_QUERY') {
     if (msg.protocolVersion !== 4 || typeof msg.requestId !== 'string' || !msg.requestId || msg.requestId.length > 128) return true
     r.peerProtocol = 4; r.v4Ready = true
@@ -304,7 +315,9 @@ function handleV4(msg) {
         exIdx: s.exIdx || 0, setIdx: s.setIdx || 0, startedAt: s.startedAt || 0, pausedAt: s.pausedAt || 0, pausedMs: s.pausedMs || 0,
         restUntil: s.restUntil || 0, restTargetSec: s.restTargetSec || 0, restLeftSec: s.restLeftSec || 0,
         rev: Math.max(s.rev || 0, r.liveRevisionSid === s.sid ? r.liveRevision || 0 : 0), commitRev: s.commitRev || 0, structureRevision: s.structureRevision || null }
-      sendControl({ ...value, wireHash: wireHash(value) })
+      const hash = wireHash(value)
+      r.phoneSnapshotProof = { requestId: msg.requestId, sid: value.sid, hash, stateHash: value.stateHash }
+      sendControl({ ...value, wireHash: hash })
     }); return true
   }
   if (msg.t === 'SYNC_STATE') {
@@ -786,7 +799,10 @@ export function startServer(h) {
       if (msg.protocolVersion >= 4 || msg.linkEpoch != null || r.ackEpoch) {
         if (!epoch || msg.linkEpoch !== epoch || msg.protocolVersion < 4) return
         r.ackEpoch = epoch
-      } else if (loadState('rpc').protocolVersion === 4) return
+      } else {
+        try { if (loadState('rpc').protocolVersion === 4) return }
+        catch (error) { trace('hello_session_read_failed', msg, error); return }
+      }
       r.peerProtocol = msg.protocolVersion >= 4 ? 4 : msg.protocolVersion >= 3 ? 3 : 2
       r.peerCapabilities = msg.capabilities || {}
       r.lastPhoneAt = Date.now()
@@ -810,10 +826,22 @@ export function startServer(h) {
       } catch (error) { trace('invalid_start_chunk', {}, error); return }
     }
     if (handleV4(msg)) return
+    if (msg.t === 'live_committed') {
+      if (msg.status === 'committed' || msg.status === 'ignored') {
+        const receipt = [...(r.liveInFlight || [])].find(item => item.eventId === msg.eventId && item.sid === msg.sid)
+        receipt?.resolve()
+        trace(msg.status === 'committed' ? 'live_business_committed' : 'live_business_ignored', msg)
+      }
+      return
+    }
     if ((['sync', 'plan', 'sync_delta'].includes(msg.t) || msg.t === 'sync_chunk') &&
         (r.ackEpoch || loadState('rpc').protocolVersion === 4)) return
     if (msg.t === 'link_probe') { sendControl({ t: 'link_probe_ack', requestId: msg.requestId, installationId: rpcState().installationId, sourceInstallationId: rpcState().installationId }); return }
-    if (msg.t === 'link_discover') { sendHello(); return }
+    if (msg.t === 'link_discover') {
+      if (target && msg.renewEpoch === true) resetPeer(r)
+      sendHello()
+      return
+    }
     if (msg.t === 'watch_log_request') { sendControl(diagnosticLogPage(msg, WATCH_VERSION)); return }
     if (!['watch_diagnostics_request', 'watch_log_request'].includes(msg.t)) recordDiagnostic('rpc_receive', { type: msg.t, status: msg.status, pending: rpcState().outbox.length })
     if (msg.t === 'session_presence') {
@@ -1269,7 +1297,8 @@ function drainV4Live(r) {
 
 function dispatchV4Live(r, msg, attempt, inFlight) {
   const prefix = livePrefix(msg), data = routeToPhone(r, msg), bytes = wireBytes(JSON.stringify(data))
-  const token = { timer: null }
+  const requireCommit = r.peerCapabilities?.liveCommitReceipt === true
+  const token = { timer: null, eventId: msg.eventId, sid: msg.sid, resolve: () => complete('success') }
   inFlight.add(token)
   const complete = (stage, error, code) => {
     if (!inFlight.delete(token)) return
@@ -1289,7 +1318,10 @@ function dispatchV4Live(r, msg, attempt, inFlight) {
   }
   token.timer = appTimeout(() => complete('timeout'), 6000)
   trace(prefix + '_send_attempt', msg, null, null, { bytes })
-  try { r.connect.send({ data, success: () => complete('success'), fail: (error, code) => complete('fail', error, code) }) }
+  try { r.connect.send({ data, success: () => {
+    if (requireCommit) trace(prefix + '_transport_received', msg, null, null, { bytes })
+    else complete('success')
+  }, fail: (error, code) => complete('fail', error, code) }) }
   catch (error) { complete('fail', error, 'exception') }
 }
 

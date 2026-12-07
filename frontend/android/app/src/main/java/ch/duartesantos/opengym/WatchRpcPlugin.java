@@ -71,6 +71,8 @@ public class WatchRpcPlugin extends Plugin {
     private WatchInbox inbox;
     private WatchNativeState nativeState;
     private final Object routeLock = new Object();
+    private boolean liveWorkout;
+    private String nativeQuery = "";
     private synchronized WatchNativeState business() {
         if (nativeState == null) {
             AtomicFile file = new AtomicFile(new File(getContext().getFilesDir(), "opengym-state.json"));
@@ -84,22 +86,41 @@ public class WatchRpcPlugin extends Plugin {
         }
         return nativeState;
     }
-    private void invalidateRoute() { synchronized (routeLock) { business().invalidate(); } }
+    private void invalidateRoute() {
+        synchronized (routeLock) {
+            business().invalidate();
+            nativeQuery = "";
+        }
+    }
 
     @PluginMethod
     public void configureLiveWatch(PluginCall call) {
-        synchronized (routeLock) { business().select(call.getString("deviceId", ""), call.getString("owner", "")); }
         boolean enable = Boolean.TRUE.equals(call.getBoolean("active", false));
-        try { WatchWorkoutService.enable(getContext(), enable); call.resolve(); }
-        catch (RuntimeException error) { call.reject("Could not change watch sync service", error); }
+        boolean changed;
+        synchronized (routeLock) {
+            business().select(call.getString("deviceId", ""), call.getString("owner", ""));
+            business().setSession(enable ? call.getString("sid", "") : "");
+            changed = liveWorkout != enable;
+            liveWorkout = enable;
+        }
+        try {
+            if (changed) WatchWorkoutService.enable(getContext(), enable);
+            call.resolve();
+        } catch (RuntimeException error) {
+            synchronized (routeLock) { liveWorkout = false; }
+            call.reject("Could not change watch sync service", error);
+        }
     }
 
     @PluginMethod
     public void armLiveWatch(PluginCall call) {
+        boolean armed;
         synchronized (routeLock) {
-            if (isConnectedInternal()) business().arm(call.getString("deviceId", ""), call.getString("linkEpoch", ""));
+            armed = isConnectedInternal() && business().arm(call.getString("deviceId", ""), call.getString("linkEpoch", ""));
         }
-        call.resolve();
+        JSObject result = new JSObject();
+        result.put("armed", armed);
+        call.resolve(result);
     }
 
     private final WatchEventChunks eventChunks = new WatchEventChunks();
@@ -118,16 +139,18 @@ public class WatchRpcPlugin extends Plugin {
         sendRpc(request, callback, priority, false, "");
     }
     private void sendRpc(Request request, Callback callback, int priority, boolean workout, String token) {
-        String target = "", epoch = "";
+        String target = "", epoch = "", proof = "";
         if (Constant.Action.ACTION_DEVICE_BUSINESS_DATA.equals(request.getAction())) {
             try {
                 JSONObject payload = new JSONObject(request.getData());
                 target = payload.optString("targetInstallationId"); epoch = payload.optString("linkEpoch");
+                if ("STATE_QUERY".equals(payload.optString("t"))) proof = payload.optString("requestId");
             } catch (Exception ignored) { }
         }
-        final String expectedPeer = target, expectedEpoch = epoch;
+        final String expectedPeer = target, expectedEpoch = epoch, expectedProof = proof;
         sendHandler.post(() -> sendGate.offer(request, priority, callback::onResponse,
-                () -> (expectedEpoch.isEmpty() || (isConnectedInternal() && business().matches(expectedPeer, expectedEpoch))) &&
+                () -> (expectedEpoch.isEmpty() || (isConnectedInternal() && business().matches(expectedPeer, expectedEpoch) &&
+                            (expectedProof.isEmpty() || business().beginProof(expectedPeer, expectedEpoch, expectedProof)))) &&
                     (!workout || (isConnectedInternal() && getBridge().getApp().isActive() && !cancelledWorkoutStarts.contains(token)))));
     }
     @PluginMethod
@@ -183,7 +206,7 @@ public class WatchRpcPlugin extends Plugin {
         try {
             String json = call.getString("json");
             if (json == null) throw new IOException("state required");
-            JSONObject current = business().checkpoint(new JSONObject(json), call.getString("owner", ""));
+            JSONObject current = business().checkpoint(new JSONObject(json), call.getString("owner", ""), call.getString("cursor", ""));
             JSObject result = new JSObject();
             if (current != null) result.put("json", current.toString());
             call.resolve(result);
@@ -323,6 +346,37 @@ public class WatchRpcPlugin extends Plugin {
         }
     };
 
+    private void sendLiveControl(JSONObject frame, String source, String epoch, Callback callback) throws Exception {
+        frame.put("linkEpoch", epoch);
+        frame.put("targetInstallationId", source);
+        Request request = new Request.Builder()
+                .action(Constant.Action.ACTION_DEVICE_BUSINESS_DATA).pkgName(TARGET_PACKAGE)
+                .data(frame.toString()).timeout(Constant.DEFAULT_TIMEOUT).build();
+        sendRpc(request, callback, messagePriority(frame.toString()));
+    }
+
+    private void queryFromNative(String source, String epoch) throws Exception {
+        String id = "native-" + java.util.UUID.randomUUID();
+        nativeQuery = id;
+        JSONObject ack = new JSONObject().put("t", "hello_ack").put("protocolVersion", 4)
+                .put("capabilities", new JSONObject().put("stateSnapshot", true).put("sessionPresence", true).put("deviceSelection", true).put("liveCommitReceipt", true));
+        JSONObject query = new JSONObject().put("t", "STATE_QUERY").put("protocolVersion", 4).put("requestId", id);
+        sendLiveControl(ack, source, epoch, result -> {
+            try {
+                if (result != null && result.getCode() == 0) sendLiveControl(query, source, epoch, ignored -> {});
+            } catch (Exception error) { log("Native watch query failed"); }
+        });
+    }
+
+    private void sendNativeSync(org.json.JSONArray frames, int index, String source, String epoch) throws Exception {
+        if (index >= frames.length()) return;
+        sendLiveControl(frames.getJSONObject(index), source, epoch, result -> {
+            try {
+                if (result != null && result.getCode() == 0) sendNativeSync(frames, index + 1, source, epoch);
+            } catch (Exception error) { log("Native watch sync failed"); }
+        });
+    }
+
     private void emit(String json, String kind) {
         if (json == null || json.isEmpty()) { log("RX business empty"); return; }
         try {
@@ -350,7 +404,23 @@ public class WatchRpcPlugin extends Plugin {
             String epoch = data.optString("linkEpoch", "");
             if ("hello".equals(type) && data.optInt("protocolVersion", 0) >= 4) {
                 synchronized (routeLock) {
-                    if (isConnectedInternal()) data.put("_nativeEpoch", business().hello(source, epoch));
+                    boolean accepted = isConnectedInternal() && business().hello(source, epoch);
+                    data.put("_nativeEpoch", accepted);
+                    if (accepted && liveWorkout && !getBridge().getApp().isActive()) queryFromNative(source, epoch);
+                }
+            }
+            if ("STATE_SNAPSHOT".equals(type)) {
+                synchronized (routeLock) {
+                    String requestId = data.optString("requestId");
+                    if (!isConnectedInternal() || data.optInt("protocolVersion") != 4 ||
+                            !(data.opt("active") instanceof Boolean) || data.optString("wireHash").isEmpty() ||
+                            !business().receiveProof(source, epoch, requestId)) return;
+                    if (nativeQuery.equals(requestId)) {
+                        nativeQuery = "";
+                        org.json.JSONArray frames = business().syncFrames(json, System.currentTimeMillis());
+                        if (frames.length() > 0 && business().arm(source, epoch)) sendNativeSync(frames, 0, source, epoch);
+                        return;
+                    }
                 }
             }
             boolean v4Live = data.optInt("protocolVersion", 0) >= 4 && data.optBoolean("phoneLed", false);
@@ -359,15 +429,30 @@ public class WatchRpcPlugin extends Plugin {
                 JSONObject commit;
                 synchronized (routeLock) {
                     if (!isConnectedInternal()) { business().invalidate(); return; }
-                    commit = business().commit(data, System.currentTimeMillis());
+                    commit = business().commit(data, System.currentTimeMillis(), this::isConnectedInternal);
+                    if (commit != null && commit.has("state") && "session_close".equals(type)) {
+                        business().setSession("");
+                        liveWorkout = false;
+                    }
                 }
                 if (commit != null) {
-                    JSObject changed = new JSObject();
-                    changed.put("t", "native_watch_commit");
-                    notifyListeners("watchEvent", changed);
-                    if ("session_close".equals(type)) WatchWorkoutService.enable(getContext(), false);
+                    if (commit.has("state")) {
+                        JSObject changed = new JSObject();
+                        changed.put("t", "native_watch_commit");
+                        notifyListeners("watchEvent", changed);
+                        log("Watch training committed sid=" + data.optString("sid") + " eventId=" + data.optString("eventId"));
+                        if ("session_close".equals(type)) {
+                            WatchWorkoutService.enable(getContext(), false);
+                        }
+                    }
+                    JSONObject receipt = new JSONObject().put("t", "live_committed").put("protocolVersion", 4)
+                            .put("status", commit.getString("status"))
+                            .put("sid", data.optString("sid")).put("eventId", data.optString("eventId"));
+                    sendLiveControl(receipt, source, epoch, ignored -> {});
                 }
                 return;
+            } else if (("session_close_ack".equals(type) && !epoch.isEmpty())) {
+                synchronized (routeLock) { if (!isConnectedInternal() || !business().matches(source, epoch)) return; }
             } else if (java.util.Arrays.asList("watch_start", "session_close", "session_close_ack", "pause", "rest", "effort", "weight", "reps", "set", "unset", "add_set", "remove_set", "focus", "end", "summary").contains(type)
                     || ("hello".equals(type) && data.optInt("protocolVersion", 0) < 4)) {
                 try {
@@ -456,7 +541,8 @@ public class WatchRpcPlugin extends Plugin {
     private void handleDeviceDynamic(String data) {
         // SDK 自身的动态通知只表示 Android 服务绑定，不表示手表在线。
         if ((TARGET_PACKAGE + ":false").equals(data)) {
-            synchronized (routeLock) { watchConnected = false; invalidateRoute(); }
+            watchConnected = false;
+            invalidateRoute();
             sendHandler.post(sendGate::invalidate);
             if (initialized) notifyState("ready", null);
         } else if ((TARGET_PACKAGE + ":true").equals(data)) {
@@ -475,7 +561,8 @@ public class WatchRpcPlugin extends Plugin {
                 boolean connected = device.getBoolean("connected");
                 boolean changed = watchConnected != connected;
                 if (watchConnected != connected) sendHandler.post(sendGate::invalidate);
-                synchronized (routeLock) { watchConnected = connected; if (!connected) invalidateRoute(); }
+                watchConnected = connected;
+                if (!connected) invalidateRoute();
                 if (initialized && changed) notifyState(connected ? "connected" : "ready", null);
             }
             JSObject event = JSObject.fromJSONObject(device);
@@ -498,7 +585,8 @@ public class WatchRpcPlugin extends Plugin {
             if (response != null && response.getCode() == 0) {
                 updateDeviceInfo(response.getData());
             } else if (watchConnected) {
-                synchronized (routeLock) { watchConnected = false; invalidateRoute(); }
+                watchConnected = false;
+                invalidateRoute();
                 if (sessionActive) notifyState("ready", null);
             }
             callback.onResponse(response);
@@ -790,7 +878,9 @@ public class WatchRpcPlugin extends Plugin {
     public void disconnect(PluginCall call) {
         sendHandler.post(sendGate::invalidate);
         // SDK 没有公开的 unbind；停止业务收发并把状态交回前端即可。
-        synchronized (routeLock) { sessionActive = false; watchConnected = false; invalidateRoute(); }
+        sessionActive = false;
+        watchConnected = false;
+        invalidateRoute();
         WatchWorkoutService.enable(getContext(), false);
         notifyState("off", null);
         call.resolve();

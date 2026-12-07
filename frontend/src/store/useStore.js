@@ -1,3 +1,4 @@
+import { mergeNativeWatch, stripNativeWatchMetadata } from '../lib/watch-native-merge.js'
 import { applyExerciseMerges } from '../lib/exercise-merge.js'
 import { ensureWatchIdentity } from '../lib/watch-identity.js'
 import { create } from 'zustand'
@@ -492,13 +493,38 @@ export const useStore = create((set, get) => {
   // so a mirror write that failed, or a kill between the two writes, leaves a file that is never
   // taken. One write at a time, each of the copy in the store when its turn comes: a slow write
   // can never land after a later one.
+  let nativeCursor = ''
+  const adoptNativeWatch = (saved, owner) => {
+    const pending = saved?._watchNative
+    if (!pending || pending.owner !== (owner || '') || nativeCursor === pending.id) return
+    const before = get().S
+    const next = mergeNativeWatch(before, saved)
+    nativeCursor = pending.id
+    persist(next, true, false)
+    const stopped = before.active && !next.active
+    if (stopped || next.watchRest !== before.watchRest) {
+      void import('./useUI.js').then(({ useUI }) => {
+        if (get().S.watchRest !== next.watchRest || (stopped && get().S.active)) return
+        const ui = useUI.getState()
+        if (next.watchRest) ui.followWatchRest(next.watchRest)
+        else ui.stopRest('watch')
+        if (stopped) ui.stopWork()
+      })
+    }
+  }
   const saveMirror = (strict = false) => {
     const write = mirrorQ.catch(() => {}).then(async () => {
-    const S = get().S
-    let owner = null
-    try { owner = localStorage.getItem('gym_owner') } catch { /* unknown — the file is then nobody's */ }
-    await nativeSave(S, { strict: true })
-    await writeJsonFile(MIRROR_OWNER_FILE, { owner, ts: S._ts || 0 }, { strict })
+      const owner = readOwner()
+      for (;;) {
+        const S = get().S
+        const pending = await nativeSave(S, { strict: true, owner: owner || '', cursor: nativeCursor })
+        if (owner !== readOwner()) return
+        if (!pending) {
+          await writeJsonFile(MIRROR_OWNER_FILE, { owner, ts: S._ts || 0 }, { strict })
+          return
+        }
+        adoptNativeWatch(pending, owner)
+      }
     })
     mirrorQ = write.catch(() => {})
     return strict ? write : mirrorQ
@@ -1293,15 +1319,21 @@ export const useStore = create((set, get) => {
   // deleted meanwhile, where a push with a matching baseRev dropped the other side's work.
   const restoreFromMirror = async remote => {
     const saved = await nativeLoad()
-    if (!saved || (saved._ts || 0) <= (get().S._ts || 0)) return
+    if (!saved) return
     const of = await readJsonFile(MIRROR_OWNER_FILE)
     const who = remote?.user?.id || null
     let owner = null
     try { owner = localStorage.getItem('gym_owner') } catch { /* evicted along with the copy */ }
-    if (!who || of?.owner !== who || (owner && owner !== who) || of.ts !== (saved._ts || 0)) return
+    if (!who || (owner && owner !== who)) return
+    const pending = saved._watchNative?.owner === who && saved._nativeMirrorOwner === who
+    if (!pending && (of?.owner !== who || of.ts !== (saved._ts || 0) || (saved._ts || 0) <= (get().S._ts || 0))) return
     try { if (!owner) localStorage.setItem('gym_owner', who) } catch { /* setUser writes it again */ }
     seenOwner = readOwner()
-    persist(sanitizeAccent(Object.assign(clone(DEF), saved)), false, false)
+    if (pending && hasData(get().S)) adoptNativeWatch(saved, who)
+    else {
+      if (pending) nativeCursor = saved._watchNative.id
+      persist(sanitizeAccent(Object.assign(clone(DEF), stripNativeWatchMetadata(saved))), false, false)
+    }
     dropSync()
     markOwed(true)
   }
@@ -1961,8 +1993,12 @@ export const useStore = create((set, get) => {
         }
         const saved = await nativeLoad()
         const S = get().S
-        if (saved && (!hasData(S) || (saved._ts || 0) >= (S._ts || 0))) {
-          persist(sanitizeAccent(Object.assign(clone(DEF), saved)), false, false)
+        const localMirror = saved && (!saved._nativeMirrorOwner || saved._nativeMirrorOwner === (readOwner() || ''))
+        const pending = localMirror && saved._watchNative?.owner === (readOwner() || '')
+        if (pending && hasData(S)) adoptNativeWatch(saved, readOwner())
+        else if (localMirror && (!hasData(S) || (saved._ts || 0) >= (S._ts || 0))) {
+          if (pending) nativeCursor = saved._watchNative.id
+          persist(sanitizeAccent(Object.assign(clone(DEF), stripNativeWatchMetadata(saved))), false, false)
         } else if (hasData(S)) {
           nativePersist(true)   // first run after an update from a file-less version: seed the mirror
         }

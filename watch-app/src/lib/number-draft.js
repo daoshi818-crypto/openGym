@@ -5,10 +5,11 @@ const same = (a, b) => a && b && a.sid === b.sid && a.entryInstanceId === b.entr
   a.setId === b.setId && a.exIdx === b.exIdx && a.setIdx === b.setIdx && a.weightUnit === b.weightUnit
 
 // One bounded, raw draft for the shown unfinished set. Never a session copy or an event.
-export function numberDraft(state, previous) {
+export function numberDraft(state, previous, epoch) {
   const target = captureRow(state), found = rowTarget(state, target)
   if (!found || found.row.done || state.pausedAt || state.restUntil || state.closeIntent) return null
-  const draft = same(previous?.target, target) ? previous : { target, w: '', r: '', dirtyW: false, dirtyR: false }
+  const draft = same(previous?.target, target) && previous.epoch === epoch ? previous :
+    { target, epoch, w: '', r: '', dirtyW: false, dirtyR: false }
   // Untouched fields follow the phone; deliberately edited fields stay with the lifter.
   if (!draft.dirtyW) draft.w = text(found.row.w)
   if (!draft.dirtyR) draft.r = text(found.row.r)

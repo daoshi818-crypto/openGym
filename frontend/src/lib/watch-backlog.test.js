@@ -101,7 +101,12 @@ describe('watch backlog fairness and durable replay', () => {
     vi.useFakeTimers()
     const h = device(4, new Map([['rpc_outbox', []]]))
     h.connection.onOpen()
-    h.loadState.mockImplementationOnce(() => { throw new Error('temporary read error') })
+    const read = h.loadState.getMockImplementation()
+    let failed = false
+    h.loadState.mockImplementation(scope => {
+      if (scope === 'replay' && !failed) { failed = true; throw new Error('temporary read error') }
+      return read(scope)
+    })
     h.connection.onMessage({ t: 'hello_ack', protocolVersion: 3, capabilities: { dependencyEvents: true } })
     h.ctx.replayPendingEvents()
     expect(h.ctx.pendingCount()).toBe(2)

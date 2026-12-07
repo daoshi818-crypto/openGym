@@ -459,3 +459,26 @@ describe('inline official keyboard', () => {
     expect(s.workout.rows[0].some(r => r.w === '9')).toBe(false)
   })
 })
+
+it('discards an old crown or keypad draft before a fast reconnect can send it', async () => {
+  const { page, ctx, s } = workout()
+  s.protocolVersion = 4
+  s.sessionOrigin = 'phone'
+  s.workout.rows[0][0].w = '40'
+  let epoch = 'first'
+  ctx.liveEpochOf = () => epoch
+  page.pageIndex = 1
+  page.editWeight()
+  page.adjustSelectedField(1)
+  expect(page.numberDraftOf()).toMatchObject({ dirtyW: true, epoch: 'first' })
+  epoch = 'second'
+  expect(await page.flushNumberDraft()).toBe(true)
+  expect(s.workout.rows[0][0].w).toBe('40')
+  page.updateNumbers()
+  page.openNumberKeypad('w')
+  page.numberKey('8')
+  epoch = 'third'
+  page.saveNumberKeypad()
+  expect(s.workout.rows[0][0].w).toBe('40')
+  expect(page.keypadOn).toBe(false)
+})

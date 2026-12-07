@@ -86,7 +86,7 @@ function applyTerminal({ getState, update, finish }, sid, value) {
   // This marker expresses the user's choice. The workout itself is built by the
   // normal phone finish action from the phone's rows, which the watch never uploads.
   update(S => {
-    rememberClose(S, { sid, disposition: value.disposition, closedAt: value.closedAt,
+    rememberClose(S, { sid, disposition: value.disposition, closedAt: value.closedAt, eventId: value.eventId,
       phoneLedSession: true, sessionGeneration: S.active.watchSessionGeneration })
     S.watchRest = null
   })
