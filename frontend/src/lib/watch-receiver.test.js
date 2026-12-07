@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { applyEdit, applyRest, restOf, applyFocus } from '../../../watch-app/src/lib/protocol.js'
-import { loadWatchModule, watchPersistence, watchInteractionDeps } from './watch-test-harness.js'
+import { loadWatchModule, watchPersistence, watchInteractionDeps, queryWatchV4 } from './watch-test-harness.js'
 import { effortScaleOf, effortValueOf, effortKindOf, stepEffortValue, effortMeaning, effortSummaryText, formatEffort } from '../../../watch-app/src/lib/effort-scale.js'
 import { createDurableWatchLifecycle } from './watch-commit.js'
 
@@ -192,7 +192,7 @@ describe('watch completed sets and rest clock', () => {
     workout.onInit(); workout.showCurrent(); workout.editReps()
     const writes = vi.spyOn(sessions.storage, 'set')
     workout.onRotation({ delta: 1, state: 2 })
-    vi.advanceTimersByTime(120)
+    vi.advanceTimersByTime(160)
     workout.onRotation({ delta: 1, state: 2 })
     expect(writes).not.toHaveBeenCalled()
 
@@ -738,24 +738,69 @@ describe('watch business message boundary', () => {
     expect(workout.state.restUntil).toBe(after)
   })
 
+  it('retries a transient V4 live send failure before reporting an error', async () => {
+    vi.useFakeTimers()
+    const shared = { phoneSessionPresence: null }, sessions = session(shared)
+    let liveAttempts = 0
+    const sent = []
+    const c = {
+      sent,
+      getReadyState({ success }) { success({ status: 1 }) },
+      send({ data, success, fail }) {
+        sent.push(data)
+        if (data.t === 'weight' && liveAttempts++ === 0) {
+          fail({ message: 'bg_pause' }, -1)
+          return
+        }
+        success()
+      },
+    }
+    sessions.startSession({ name: plan.workout, sid: plan.sid, exercises: plan.exercises })
+    const s = sessions.loadState()
+    s.sessionOrigin = 'phone'; s.protocolVersion = 4
+    s.phoneSession = { sid: s.sid, generation: s.sid }
+    s.workout.rows[0][0].setId = 'bench-1'
+    sessions.save(s)
+    const onError = vi.fn()
+    const rpc = transport(c, sessions, shared)
+    rpc.startServer({ onError }); c.onOpen()
+    queryWatchV4(c, c.sent, 'retry-route')
+    shared.phoneSessionPresence = { active: true, sid: s.sid, generation: s.sid, lastSeenAt: Date.now() }
+    try {
+      expect(rpc.sendLiveValue({ t: 'weight', sid: s.sid, ex: 0, set: 1, entryInstanceId: 'e1', setId: 'bench-1', weight: '65' })).toBe(true)
+      expect(liveAttempts).toBe(1)
+      expect(onError).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(700)
+      expect(liveAttempts).toBe(2)
+      expect(onError).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
   it('lets the crown fine tune an inline keyboard draft without persisting it', () => {
     const sessions = session(), rpc = transport(connection())
     sessions.startSession({ name: plan.workout, sid: plan.sid, exercises: plan.exercises })
     const workout = training(sessions, rpc); workout.onInit()
-    workout.editWeight(); workout.editWeight()
+    workout.editWeight(); workout.openSelectedKeypad()
     workout.onRotation({ delta: 1, state: 1 }); workout.saveNumberKeypad()
     expect(workout.weightNum).toBe('60.5')
     expect(sessions.loadState().workout.rows[0][0].w).toBe('60')
   })
 
   it.each([[-100, 2], [100, 0]])(
-    'opens the horizontal panel for a BlueOS touches-only gesture (%s)', (dx, panel) => {
+    'ignores a canceled swipe and opens the horizontal panel for a BlueOS touches-only gesture (%s)', (dx, panel) => {
       const sessions = session(), rpc = transport(connection())
       sessions.startSession({ name: plan.workout, sid: plan.sid, exercises: plan.exercises })
       const workout = training(sessions, rpc)
       workout.onInit()
-      workout.touchStart({ touches: [{ clientX: 180, clientY: 160 }] })
-      workout.touchMove?.({ touches: [{ clientX: 180 + dx, clientY: 165 }] })
+      const start = { touches: [{ clientX: 180, clientY: 160 }] }
+      const move = { touches: [{ clientX: 180 + dx, clientY: 165 }] }
+      workout.touchStart(start)
+      workout.touchMove(move)
+      workout.touchCancel()
+      workout.touchEnd({ touches: [] })
+      expect(workout.pageIndex).toBe(1)
+      workout.touchStart(start)
+      workout.touchMove(move)
       workout.touchEnd({ touches: [] })
       expect(workout.pageIndex).toBe(panel)
       if (dx > 0) expect(workout.menuOn).toBe(false)
@@ -832,20 +877,24 @@ describe('watch business message boundary', () => {
     try {
       const rpc = transport(c, sessions, shared)
       rpc.startServer({}); c.onOpen()
-      c.onMessage({ data:{ t:'STATE_QUERY',protocolVersion:4,requestId:'phone-route' } })
+      queryWatchV4(c, c.sent, 'phone-route')
       shared.phoneSessionPresence = { active:true,sid:watchState.sid,generation:watchState.sid,lastSeenAt:Date.now() }
       const workout = training(sessions, rpc); workout.onInit()
       workout.selectField('w'); workout.adjustSelectedField(1)
-      workout.selectField('r'); workout.selectField('r')
+      workout.selectField('r'); workout.openSelectedKeypad()
       workout.numberKey9(); workout.saveNumberKeypad()
       const liveValues = () => c.sent.filter(message => ['weight', 'reps'].includes(message.t) && message.phoneLed === true)
       expect(liveValues()).toHaveLength(0)
       await workout.flushNumberDraft()
       const valueFrames = liveValues()
-      expect(valueFrames.map(frame => frame.t)).toEqual(['weight', 'reps'])
+      expect(valueFrames.map(({ t, entryInstanceId, setId, weight, reps }) => [t, entryInstanceId, setId, weight ?? reps]))
+        .toEqual(rows[0].flatMap(row => [
+          ['weight', exercise.entryInstanceId, row.setId, '60.5'],
+          ['reps', exercise.entryInstanceId, row.setId, '9'],
+        ]))
       expect(valueFrames.every(message=>Object.keys(message).filter(key=>['weight','reps'].includes(key)).length===1)).toBe(true)
       valueFrames.forEach(frame=>receiver(frame)); await receiver.idle()
-      expect(phone.active.entries[0].sets[0]).toMatchObject({ w: 60.5, r: '9' })
+      expect(phone.active.entries[0].sets.map(({ w, r }) => [w, r])).toEqual(rows[0].map(() => [60.5, '9']))
       await workout.onComplete()
       const frames = c.sent.filter(message=>message.t==='set'&&message.phoneLed===true)
       expect(frames).toHaveLength(1)
@@ -891,7 +940,7 @@ describe('watch business message boundary', () => {
     try {
       const rpc = transport(c, sessions, shared)
       rpc.startServer({}); c.onOpen()
-      c.onMessage({ data: { t: 'STATE_QUERY', protocolVersion: 4, requestId: 'phone-route' } })
+      queryWatchV4(c, c.sent, 'phone-route')
       shared.phoneSessionPresence = { active: true, sid: watchState.sid, generation: watchState.sid, lastSeenAt: Date.now() }
       const workout = training(sessions, rpc); workout.onInit()
       await workout.onMenuAddSet()
@@ -916,7 +965,7 @@ describe('watch business message boundary', () => {
       const rpc = transport(c, { loadState: sessions.loadState })
       const workout = training(sessions, rpc); workout.onInit()
       acknowledgePeer(c)
-      workout.selectField(field); workout.selectField(field)
+      workout.selectField(field); workout.openSelectedKeypad()
       const changed = sessions.loadState(); sessions.setRowValue(changed, 0, 1, 'w', '90')
       for (const key of value) workout.numberKey(key)
       workout.saveNumberKeypad()
@@ -929,10 +978,56 @@ describe('watch business message boundary', () => {
       expect(c.sent.some(m => m.t === type && m.liveValue)).toBe(false)
     })
 
+  it('drains a real V4 cascade beyond the live in-flight limit without losing eligible sets', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const shared = { phoneSessionPresence: null }, sessions = session(shared), c = connection()
+    const callbacks = [], errors = vi.fn()
+    c.send = ({ data, success }) => { c.sent.push(data); if (data.phoneLed) callbacks.push(success); else success() }
+    sessions.startSession({ name: plan.workout, sid: plan.sid, exercises: [{ id: 'bench', entryInstanceId: 'e-bench', name: 'Bench', sets: 14, reps: '10', weight: '60' }] })
+    const watchState = sessions.loadState()
+    watchState.sessionOrigin = 'phone'; watchState.protocolVersion = 4
+    watchState.phoneSession = { sid: watchState.sid, generation: watchState.sid }
+    const rows = watchState.workout.rows[0]
+    rows.forEach((row, index) => { row.setId = 'bench-' + (index + 1) })
+    rows[1].warmup = true
+    rows[3].w = '80'
+    rows[4].done = true
+    sessions.save(watchState)
+    const phone = { unit: 'kg', active: { start: Date.now(), watchSid: watchState.sid, watchPhoneSession: true,
+      watchSessionGeneration: watchState.sid, cur: 0, entries: [{ id: 'bench', entryInstanceId: 'e-bench',
+        sets: rows.map(row => ({ setId: row.setId, w: row.w, r: row.r, done: row.done, warmup: !!row.warmup })) }] } }
+    const receiver = createDurableWatchLifecycle({ getState: () => phone, update: mutate => mutate(phone), isForeground: () => true,
+      checkpoint: async () => {}, finish: () => {}, rest: () => {}, stop: () => {}, send: () => {}, sendSync: () => {} })
+    try {
+      const rpc = transport(c, sessions, shared)
+      rpc.startServer({ onError: errors }); c.onOpen()
+      const { linkEpoch } = queryWatchV4(c, c.sent, 'cascade-route')
+      shared.phoneSessionPresence = { active: true, sid: watchState.sid, generation: watchState.sid, lastSeenAt: Date.now() }
+      const workout = training(sessions, rpc); workout.onInit()
+      workout.editWeight(); workout.editWeight()
+      expect(workout.keypadOn).toBe(true)
+      workout.numberKey('7'); workout.numberKey('0'); workout.saveNumberKeypad()
+      await workout.flushNumberDraft()
+      expect(callbacks).toHaveLength(8)
+      expect(shared.rpc.liveQueue).toHaveLength(4)
+      while (callbacks.length) callbacks.shift()()
+      const expected = rows.map((row, i) => i === 1 || i === 4 ? row.w : '70')
+      expect(sessions.loadState().workout.rows[0].map(row => row.w)).toEqual(expected)
+      const weightFrames = c.sent.filter(m => m.t === 'weight' && m.phoneLed === true)
+      expect(weightFrames.map(m => m.setId)).toEqual(rows.filter((_, i) => i !== 1 && i !== 4).map(row => row.setId))
+      expect(weightFrames.every((m, i) => m.linkEpoch === linkEpoch && (!i || m.rev > weightFrames[i - 1].rev))).toBe(true)
+      weightFrames.forEach(frame => receiver(frame)); await receiver.idle()
+      expect(phone.active.entries[0].sets.map(s => String(s.w))).toEqual(expected)
+      expect(errors).not.toHaveBeenCalled()
+      expect(rpc.pendingCount()).toBe(0)
+    } finally { receiver.dispose(); vi.useRealTimers() }
+  })
+
+
   it('keeps the shown value when the inline keyboard is confirmed without typing', () => {
     const sessions = session(); sessions.startSession({ name: plan.workout, sid: plan.sid, exercises: plan.exercises })
     const workout = training(sessions, transport(connection())); workout.onInit()
-    workout.editWeight(); workout.editWeight(); workout.saveNumberKeypad()
+    workout.editWeight(); workout.openSelectedKeypad(); workout.saveNumberKeypad()
     expect(workout.weightNum).toBe('60')
     expect(sessions.loadState().pendingEdits || []).toHaveLength(0)
   })
@@ -941,7 +1036,7 @@ describe('watch business message boundary', () => {
     const sessions = session(), c = connection(), rpc = transport(c, sessions)
     sessions.startSession({ name: plan.workout, sid: plan.sid, exercises: plan.exercises })
     const workout = training(sessions, rpc); workout.onInit()
-    workout.editWeight(); workout.editWeight(); workout.numberKey8(); workout.numberKey0(); workout.saveNumberKeypad()
+    workout.editWeight(); workout.openSelectedKeypad(); workout.numberKey8(); workout.numberKey0(); workout.saveNumberKeypad()
     for (let i = 0; i < 3; i++) c.onMessage({ data: { ...plan, t: 'sync', rows: [[{ w: '60', r: '8', done: false }]] } })
     expect(workout.weightNum).toBe('80')
     expect(c.sent.filter(m => m.t === 'weight' && m.liveValue)).toHaveLength(0)

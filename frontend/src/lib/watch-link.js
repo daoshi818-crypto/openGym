@@ -151,10 +151,14 @@ function receiveV4Snapshot(ev) {
   onWatchLifecycle({ ...value, wireHash: hash, sourceInstallationId, _inboxId })
   emitConnection()
   if (value.active === true && value.sid && typeof value.stateHash === 'string' && value.stateHash && trainingStore) {
-    const phoneSnapshot = watchSnapshotOf(trainingStore.getState(), trainingStore.getTimer?.())
-    if (phoneSnapshot?.sid === value.sid && v4StateHash(phoneSnapshot) !== value.stateHash) {
-      Promise.resolve().then(() => pushV4SyncState(value.sid))
-    }
+    const idle = typeof onWatchLifecycle?.idle === 'function' ? onWatchLifecycle.idle() : Promise.resolve()
+    Promise.resolve(idle).then(() => {
+      if (!v4Current(link) || link.snapshot !== value || !trainingStore) return
+      const phoneSnapshot = watchSnapshotOf(trainingStore.getState(), trainingStore.getTimer?.())
+      if (phoneSnapshot?.sid === value.sid && v4StateHash(phoneSnapshot) !== value.stateHash) {
+        pushV4SyncState(value.sid)
+      }
+    })
   }
   if (pendingPlan) void flushPendingPlan()
 }
@@ -341,24 +345,34 @@ export function holdWatchOutbound() {
   }
 }
 export function setWatchCommitStatus(status) { phoneWatchLog.record('phone_commit', status); commitStatus = status; for (const cb of commitListeners) { try { cb(status) } catch { /* isolated subscriber */ } } }
-let drainingInbox = false, inboxDrainTimer = null
+let drainingInbox = false, inboxDrainTimer = null, inboxDrainPromise = null
 const claimedInboxIds = new Set()
+function clearInboxDrainTimer() {
+  if (inboxDrainTimer == null) return
+  clearTimeout(inboxDrainTimer)
+  inboxDrainTimer = null
+}
 function scheduleInboxDrain(delay = 100) {
   if (inboxDrainTimer != null) return
-  inboxDrainTimer = setTimeout(() => { inboxDrainTimer = null; drainWatchInbox() }, delay)
+  inboxDrainTimer = setTimeout(() => { inboxDrainTimer = null; void drainWatchInbox() }, delay)
   inboxDrainTimer.unref?.()
 }
-export async function drainWatchInbox() {
-  if (drainingInbox || !trainingStore) return
+export function drainWatchInbox() {
+  if (!trainingStore) return Promise.resolve()
+  if (inboxDrainPromise) return inboxDrainPromise
+  clearInboxDrainTimer()
   drainingInbox = true
-  try {
-    const p = await watchPlugin()
-    if (!p?.WatchRpc.drainInbox) return
-    const selectedId = devices.read().selectedId
-    const batch = await p.WatchRpc.drainInbox(selectedId ? { deviceId: selectedId } : {})
-    for (const ev of batch?.events || []) onNativeWatchEvent(ev, true)
-  } catch (e) { listenerError = 'watch inbox: ' + (e?.message || String(e)) }
-  finally { drainingInbox = false }
+  inboxDrainPromise = (async () => {
+    try {
+      const p = await watchPlugin()
+      if (!p?.WatchRpc.drainInbox) return
+      const selectedId = devices.read().selectedId
+      const batch = await p.WatchRpc.drainInbox(selectedId ? { deviceId: selectedId } : {})
+      for (const ev of batch?.events || []) onNativeWatchEvent(ev, true)
+    } catch (e) { listenerError = 'watch inbox: ' + (e?.message || String(e)) }
+    finally { drainingInbox = false; inboxDrainPromise = null }
+  })()
+  return inboxDrainPromise
 }
 export async function completeWatchInbox(id) {
   const p = await watchPlugin()
@@ -549,7 +563,10 @@ function onNativeWatchEvent(ev, fromInbox = false) {
     if (ev.t === 'STATE_SNAPSHOT') { receiveV4Snapshot(ev); return }
     if (ev.t === 'SESSION_ACCEPTED') { receiveV4Acceptance(ev); return }
     if (syncProtocol === 4 && ev.phoneLed === true && ev.protocolVersion >= 4 && !fromInbox && (!v4Current(v4Link) || !v4MatchesSession(ev.sid))) {
-      completeLinkInbox(ev)
+      const activePhoneSid = phoneLedActiveSessionId()
+      if (!activePhoneSid || (ev.sid && activePhoneSid !== ev.sid)) {
+        completeLinkInbox(ev)
+      }
       return
     }
     if (syncProtocol === 4 && ['plan_ack', 'sync_ack', 'sync_request'].includes(ev.t)) return
@@ -568,7 +585,7 @@ function onNativeWatchEvent(ev, fromInbox = false) {
       const key = JSON.stringify([source || '', ev.linkEpoch || ev.helloId || '', ev.protocolVersion, ev.capabilities])
       const fresh = !peerNegotiated || negotiationKey !== key
       const modern = ev.protocolVersion >= 4 && ev.capabilities?.stateSnapshot === true
-      if (modern && !fresh && syncProtocol === 4) { completeLinkInbox(ev); return }
+      if (modern && !fresh && syncProtocol === 4) { void drainWatchInbox(); completeLinkInbox(ev); return }
       resetV4()
       negotiationKey = key
       peerNegotiated = true
@@ -587,20 +604,23 @@ function onNativeWatchEvent(ev, fromInbox = false) {
       if (fresh) {
         syncBase = null; sentSnapshots.clear(); coveredCommandPlan = null
         clearTimeout(syncRetryTimer); pendingSync = null
-        // Early native inbox delivery is held until the route has negotiated.
-        // Replay it now even if the watch has no new live event to trigger work.
-        scheduleInboxDrain()
+        clearInboxDrainTimer()
       }
       if (modern) {
         persistentHasWork = false
         const link = v4Link = { id: 'state-' + Date.now().toString(36) + '-' + (++planSequence), tries: 0 }
         if (pendingPlan?.delivery !== 'queued' || pendingPlan.automatic || pendingPlan.legacyShortcut) pendingPlan = null
+        // Drain inbox events queued while in background before querying snapshot so v4 rev/stateHash stay ahead of or equal to snapshot.
+        const drainFirst = fresh ? drainWatchInbox() : Promise.resolve()
         // Advertise the selected-device envelope before querying. The snapshot hash excludes it.
-        void sendWatchEvent(helloAck, () => v4Current(link)).then(() => queryV4(link))
+        void drainFirst
+          .then(() => sendWatchEvent(helloAck, () => v4Current(link)))
+          .then(() => queryV4(link))
         completeLinkInbox(ev)
         emitConnection()
         return
       }
+      if (fresh) scheduleInboxDrain()
       emitConnection()
     }
     if (ev.t === 'plan_ack') {

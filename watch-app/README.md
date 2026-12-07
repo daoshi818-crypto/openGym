@@ -111,13 +111,14 @@ entry, skip button and two-line exercise names on square and round targets.
 
 The active transport is vivo DeviceRpc via vivo Health and BlueOS interconnect, implemented
 in `src/lib/rpc.js`. The old BLE/Worker design is historical and is not the active protocol.
-Events carry persistent IDs; the outbox retries until business acknowledgement. Snapshots
-confirm applied edits, and closed-session tombstones reject stale plans. Data and navigation
-are independent. Rest uses an absolute deadline, current-round target, ID and version.
+For a phone-led workout, the phone owns the training record. Locking the screen or switching
+apps can leave the RPC connection active. After a disconnect, establish a new application
+handshake before making further shared edits. Offline watch edits remain local. The older
+watch-led protocol has its own durable outbox.
 
-The phone responds while its process and RPC service remain available. If the OS kills it,
-the watch continues with cached data and uploads after the phone is available again. Sensor
-sampling and background delivery depend on the watch firmware and require device testing.
+On the square watch, tap weight or reps to select it for the crown, tap again to deselect,
+or double-tap the same value to open its keypad. Editing a working set also updates that
+field on subsequent unfinished working sets in the same exercise.
 
 ## Build
 
@@ -129,14 +130,7 @@ $env:BLUEOS_PACK = 'path/to/blueos-debugger/node_modules/blueos-pack/bin/index.j
 ./scripts/build-release.ps1
 ```
 
-The script builds both `watch-square` and `watch-round` targets, verifies each VRU payload,
-and writes both RPKs/checksums into `releases/`. The square layout uses the 390x450 baseline;
-larger devices still require physical-device verification. The round target adds a circular safe-area
-layout for vivo WATCH 4/5. Watch-only releases can ship independently of the phone APK.
-Development keys and Studio output are ignored. Current validation uses blueos-pack
-`1.0.12-beta.13`.
-
-Install the matching RPK through BlueOS Studio's watch debugging/install flow. Validate 390x450,
-432x514 and round 466x466 layout, gesture/crown behavior, sensor permissions, sleep/resume,
-offline uploads and phone conflicts on physical vivo watches. HTML layout previews are approximate,
-not a device runtime test.
+The release script builds the current `watch-square` target, checks the compiled layout,
+and writes its RPK and checksum into `releases/`. The release matrix identifies the legacy
+round package separately. Install the square RPK through BlueOS Studio. Use a paired phone
+and watch to verify gestures, crown input, and background RPC with the phone locked.

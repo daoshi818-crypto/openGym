@@ -1193,6 +1193,39 @@ describe('WATCH GT v4 selected route', () => {
       expect(watch.loadState().workout.rows[1][0]).toMatchObject({ setId: 's2-1', w: 100, r: '5', done: false })
       expect(watch.loadState().exIdx).toBe(0)
       expect(watch.pendingCount()).toBe(0)
+
+      // 4. Phone background inbox race: watch completes a set while phone was backgrounded;
+      // reconnect drains WatchInbox BEFORE STATE_QUERY/STATE_SNAPSHOT so snapshot rev never discards inbox events
+      // and phone does not overwrite watch with stale state.
+      const beforeDisconnectSync = sent().filter(m => m.t === 'SYNC_STATE').length
+      const firstSet = watch.loadState().workout.rows[0][0]
+      const watchInstallId = frames.find(f => f.sourceInstallationId)?.sourceInstallationId
+      const setPayload = {
+        t: 'set', sid: 'a', ex: 0, set: 1, at: Date.now(), rev: (watch.loadState().rev || 1) + 1,
+        protocolVersion: 4, phoneLed: true, phoneSessionGeneration: S.active.watchSessionGeneration,
+        entryInstanceId: 'e1', setId: firstSet.setId, rest: { mode: 'none', leftSec: 0, targetSec: 0, totalSec: 0 },
+        eventId: 'bg-set-1', sourceInstallationId: watchInstallId, _inboxId: 'inbox-bg-set-1',
+      }
+      // Simulated background arrival while disconnected does not delete inbox entry.
+      sdk.onClose()
+      native.events.watchState({ state: 'ready', connected: false })
+      native.completeInbox.mockClear()
+      native.events.watchEvent({ ...setPayload, _kind: 'business' })
+      expect(native.completeInbox).not.toHaveBeenCalled()
+
+      // Watch also holds the completed set locally and reports matching snapshot on reconnect.
+      const doneLocally = watch.loadState()
+      doneLocally.workout.rows[0][0].done = true
+      doneLocally.rev = setPayload.rev
+      watch.save(doneLocally)
+
+      native.drainInbox.mockResolvedValueOnce({ events: [{ ...setPayload, _kind: 'business' }] })
+      native.events.watchState({ state: 'connected', connected: true })
+      sdk.onOpen()
+      await vi.advanceTimersByTimeAsync(300)
+      await receive.idle()
+      expect(S.active.entries[0].sets[0].done).toBe(true)
+      expect(sent().filter(m => m.t === 'SYNC_STATE')).toHaveLength(beforeDisconnectSync)
     } finally {
       watch.stopServer()
       off()

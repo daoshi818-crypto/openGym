@@ -13,7 +13,7 @@ const pageDefCode = scriptSource.replace(/^import[\s\S]*?from ['"][^'"]+['"]\r?$
 
 function bootWatchPage(disk = new Map(), liveEvents = []) {
   const shared = {
-    rpc: { connected: true, v4Ready: true, liveRevisionSid: 's1', liveRevision: 5, connectionGeneration: 1 },
+    rpc: { connected: true, v4Ready: true, linkEpoch: 'test-link', ackEpoch: 'test-link', liveRevisionSid: 's1', liveRevision: 5, connectionGeneration: 1 },
     phoneSessionPresence: { active: true, sid: 's1', generation: 1, lastSeenAt: Date.now() },
     sendLiveEvent: ev => liveEvents.push(ev),
   }

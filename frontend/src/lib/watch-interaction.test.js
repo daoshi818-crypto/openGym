@@ -115,13 +115,17 @@ describe('actual watch workout page wiring', () => {
       expect(ctx.setRowValue).not.toHaveBeenCalled()
       expect(ctx.replayPendingEvents).not.toHaveBeenCalled()
       expect(ctx.save).not.toHaveBeenCalled()
-      page.editWeight(); expect(page.keypadOn).toBe(true)
+      page.editWeight(); expect(page.selectedField).toBeNull()
+      vi.advanceTimersByTime(301)
+      page.editWeight(); expect(page.selectedField).toBe('w')
+      page.openSelectedKeypad(); expect(page.keypadOn).toBe(true)
       expect(page.keypadValue).toBe('1')
       page.closeNumberKeypad()
+      expect(page.selectedField).toBeNull()
       expect(ctx.router.push).not.toHaveBeenCalled()
     } finally { vi.useRealTimers() }
   })
-  it('renders every rep 1:1 with paced crown detents and stages one final V4 edit after idle', async () => {
+  it('renders every rep 1:1 and stages one final V4 value per affected set after idle', async () => {
     vi.useFakeTimers()
     try {
       const { page, ctx, s } = workout()
@@ -139,7 +143,7 @@ describe('actual watch workout page wiring', () => {
       })
       for (let i = 0; i < 9; i++) {
         page.onRotation({ delta: 4, state: i === 0 ? 1 : 2 })
-        if (i < 8) await vi.advanceTimersByTimeAsync(120)
+        if (i < 8) await vi.advanceTimersByTimeAsync(160)
       }
       expect(rendered.mock.calls.flat()).toEqual(['2', '3', '4', '5', '6', '7', '8', '9', '10'])
       expect(page.numberDraftOf().r).toBe('10')
@@ -149,10 +153,11 @@ describe('actual watch workout page wiring', () => {
       expect(commit).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1)
       expect(commit).toHaveBeenCalledOnce()
-      expect(ctx.stageSessionEvent).toHaveBeenCalledExactlyOnceWith(s, expect.objectContaining({
-        t: 'reps', reps: '10', sid: 's', entryInstanceId: 'e', setId: 'r0',
+      expect(ctx.stageSessionEvent).toHaveBeenCalledTimes(4)
+      for (let i = 0; i < 4; i++) expect(ctx.stageSessionEvent).toHaveBeenNthCalledWith(i + 1, s, expect.objectContaining({
+        t: 'reps', reps: '10', sid: 's', entryInstanceId: 'e', set: i + 1, setId: 'r' + i,
       }))
-      expect(s.workout.rows[0][0].r).toBe('10')
+      expect(s.workout.rows[0].map(row => row.r)).toEqual(['10', '10', '10', '10'])
     } finally { vi.useRealTimers() }
   })
   it('keeps reps crown haptics and display strictly 1:1 under choppy state:1/3 bursts and stalled paints', () => {
@@ -169,11 +174,11 @@ describe('actual watch workout page wiring', () => {
         get: () => shown,
         set: value => { shown = value; rendered.push(value) },
       })
-      // Simulate choppy firmware state:1 -> state:3 bursts every 25ms across 250ms (t=0..250).
-      for (let i = 0; i <= 10; i++) {
+      // Simulate choppy firmware state:1 -> state:3 bursts every 25ms across 350ms (t=0..350).
+      for (let i = 0; i <= 14; i++) {
         page.onRotation({ delta: 1, state: 1 })
         page.onRotation({ delta: 0, state: 3 })
-        if (i < 10) vi.advanceTimersByTime(25)
+        if (i < 14) vi.advanceTimersByTime(25)
       }
       // Every vibration must correspond 1:1 with a rendered increment (zero drift/overshoot).
       expect(rendered).toEqual(['9', '10', '11'])
@@ -201,7 +206,7 @@ describe('actual watch workout page wiring', () => {
       })
       for (let step = 0; step < 30; step++) {
         page.onRotation({ delta: step < 24 ? 1 : -1, state: step === 0 ? 1 : 2 })
-        if (step < 29) await vi.advanceTimersByTimeAsync(120)
+        if (step < 29) await vi.advanceTimersByTimeAsync(160)
       }
       expect(page.numberDraftOf().w).toBe('9')
       expect(page.weightNum).toBe('9')
@@ -224,7 +229,7 @@ describe('actual watch workout page wiring', () => {
       page.editReps()
       for (const delta of [1, 1, -1, -1, 1]) {
         page.onRotation({ delta, state: 2 })
-        await vi.advanceTimersByTimeAsync(120)
+        await vi.advanceTimersByTimeAsync(160)
       }
       expect(page.repsNum).toBe('99998')
       await vi.advanceTimersByTimeAsync(250)
@@ -342,9 +347,75 @@ describe('actual watch workout page wiring', () => {
 
 function keypad(s = makeState(), params = {}) {
   const h = workout(s)
-  h.page.selectField(params.field || 'w'); h.page.selectField(params.field || 'w')
+  h.page.selectField(params.field || 'w'); h.page.openSelectedKeypad()
   return h
 }
+describe('number-card tap routing', () => {
+  it('selects immediately, lets the first crown detent through, and cancels on an isolated tap', async () => {
+    vi.useFakeTimers()
+    try {
+      const { page } = workout()
+      page.editWeight()
+      expect(page.selectedField).toBe('w')
+      page.onRotation({ delta: 1, state: 1 })
+      expect(page.weightNum).toBe('0.5')
+      page.editWeight() // A crown edit ended the tap pair even inside the double-tap window.
+      expect(page.selectedField).toBeNull()
+      expect(page.keypadOn).toBe(false)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(page.selectedField).toBeNull()
+      expect(page.keypadOn).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+  it('opens the same-card keypad on the second tap, but not after the window or across cards', () => {
+    vi.useFakeTimers()
+    try {
+      const { page } = workout()
+      const tap = field => {
+        page.touchStart({ touches: [{ clientX: 120, clientY: 210 }] })
+        page.touchEnd({ changedTouches: [{ clientX: 120, clientY: 210 }] })
+        page.selectField(field)
+      }
+      tap('w'); vi.advanceTimersByTime(301); tap('w')
+      expect(page.selectedField).toBeNull()
+      expect(page.keypadOn).toBe(false)
+      tap('r'); tap('w'); tap('r')
+      expect(page.selectedField).toBe('r')
+      expect(page.keypadOn).toBe(false)
+      vi.advanceTimersByTime(300); tap('r')
+      expect(page.keypadOn).toBe(true)
+      expect(page.keypadField).toBe('r')
+      expect(page.keypadValue).toBe('8')
+      tap('w') // A delayed native click behind the modal is ignored.
+      expect(page.keypadField).toBe('r')
+    } finally { vi.useRealTimers() }
+  })
+  it('never pairs a tap across a page transition, a canceled gesture, or a remote set change', () => {
+    vi.useFakeTimers()
+    try {
+      const { page, s } = workout()
+      page.editWeight()
+      page.touchStart({ touches: [{ clientX: 260, clientY: 200 }] })
+      page.touchEnd({ changedTouches: [{ clientX: 100, clientY: 200 }] })
+      expect(page.pageIndex).toBe(2)
+      expect(page.selectedField).toBeNull()
+      page.editWeight(); expect(page.keypadOn).toBe(false)
+      page.showCurrent()
+      page.touchStart({ touches: [{ clientX: 180, clientY: 200 }] })
+      page.touchEnd({ changedTouches: [{ clientX: 180, clientY: 200 }] })
+      page.editWeight(); expect(page.selectedField).toBe('w')
+      page.touchCancel(); page.editWeight()
+      expect(page.keypadOn).toBe(false)
+      expect(page.selectedField).toBeNull()
+      s.setIdx = 1
+      page.editWeight(); expect(page.selectedField).toBe('w')
+      expect(page.keypadOn).toBe(false)
+      page.editWeight(); expect(page.keypadOn).toBe(true)
+      expect(page.keypadDraftOf().target.setId).toBe('r1')
+    } finally { vi.useRealTimers() }
+  })
+})
+
 describe('inline official keyboard', () => {
   it('backspaces repetitions, permits weight decimals, and never persists keystrokes', () => {
     const s = makeState(); s.workout.rows[0][0].r = '125'
@@ -360,7 +431,7 @@ describe('inline official keyboard', () => {
   })
   it('cancel discards the keyboard buffer but preserves an earlier crown draft', () => {
     const { page, s } = workout()
-    page.editWeight(); page.onRotation({ delta: 1 }); page.editWeight()
+    page.editWeight(); page.onRotation({ delta: 1 }); page.openSelectedKeypad()
     page.numberKey9(); page.closeNumberKeypad()
     page.updateNumbers(); expect(page.weightNum).toBe('0.5')
     expect(s.workout.rows[0][0].w).toBe('')

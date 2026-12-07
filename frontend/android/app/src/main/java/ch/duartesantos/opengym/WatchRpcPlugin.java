@@ -69,6 +69,39 @@ public class WatchRpcPlugin extends Plugin {
     private volatile int lastLaunchCode = -1;
     private final List<String> logs = new ArrayList<>();
     private WatchInbox inbox;
+    private WatchNativeState nativeState;
+    private final Object routeLock = new Object();
+    private synchronized WatchNativeState business() {
+        if (nativeState == null) {
+            AtomicFile file = new AtomicFile(new File(getContext().getFilesDir(), "opengym-state.json"));
+            nativeState = new WatchNativeState(new WatchNativeState.Store() {
+                public JSONObject read() throws Exception {
+                    try { return new JSONObject(new String(file.readFully(), StandardCharsets.UTF_8)); }
+                    catch (java.io.FileNotFoundException missing) { return null; }
+                }
+                public void write(JSONObject state) throws IOException { atomicWrite(file, state.toString().getBytes(StandardCharsets.UTF_8)); }
+            }, new WatchNativeState.ScriptReducer(() -> getContext().getAssets().open("public/watch-native-reducer.js")));
+        }
+        return nativeState;
+    }
+    private void invalidateRoute() { synchronized (routeLock) { business().invalidate(); } }
+
+    @PluginMethod
+    public void configureLiveWatch(PluginCall call) {
+        synchronized (routeLock) { business().select(call.getString("deviceId", ""), call.getString("owner", "")); }
+        boolean enable = Boolean.TRUE.equals(call.getBoolean("active", false));
+        try { WatchWorkoutService.enable(getContext(), enable); call.resolve(); }
+        catch (RuntimeException error) { call.reject("Could not change watch sync service", error); }
+    }
+
+    @PluginMethod
+    public void armLiveWatch(PluginCall call) {
+        synchronized (routeLock) {
+            if (isConnectedInternal()) business().arm(call.getString("deviceId", ""), call.getString("linkEpoch", ""));
+        }
+        call.resolve();
+    }
+
     private final WatchEventChunks eventChunks = new WatchEventChunks();
     private String inboxError = "";
     // App process owned, not React mounted. Handler posts also avoid recursive SDK callbacks.
@@ -85,8 +118,17 @@ public class WatchRpcPlugin extends Plugin {
         sendRpc(request, callback, priority, false, "");
     }
     private void sendRpc(Request request, Callback callback, int priority, boolean workout, String token) {
+        String target = "", epoch = "";
+        if (Constant.Action.ACTION_DEVICE_BUSINESS_DATA.equals(request.getAction())) {
+            try {
+                JSONObject payload = new JSONObject(request.getData());
+                target = payload.optString("targetInstallationId"); epoch = payload.optString("linkEpoch");
+            } catch (Exception ignored) { }
+        }
+        final String expectedPeer = target, expectedEpoch = epoch;
         sendHandler.post(() -> sendGate.offer(request, priority, callback::onResponse,
-                () -> !workout || (isConnectedInternal() && getBridge().getApp().isActive() && !cancelledWorkoutStarts.contains(token))));
+                () -> (expectedEpoch.isEmpty() || (isConnectedInternal() && business().matches(expectedPeer, expectedEpoch))) &&
+                    (!workout || (isConnectedInternal() && getBridge().getApp().isActive() && !cancelledWorkoutStarts.contains(token)))));
     }
     @PluginMethod
     public void cancelWorkoutStart(PluginCall call) {
@@ -141,9 +183,10 @@ public class WatchRpcPlugin extends Plugin {
         try {
             String json = call.getString("json");
             if (json == null) throw new IOException("state required");
-            new JSONObject(json);
-            synchronized (this) { atomicWrite(new AtomicFile(new File(getContext().getFilesDir(), "opengym-state.json")), json.getBytes(StandardCharsets.UTF_8)); }
-            call.resolve();
+            JSONObject current = business().checkpoint(new JSONObject(json), call.getString("owner", ""));
+            JSObject result = new JSObject();
+            if (current != null) result.put("json", current.toString());
+            call.resolve(result);
         } catch (Exception e) { call.reject("state checkpoint failed", e); }
     }
 
@@ -151,7 +194,8 @@ public class WatchRpcPlugin extends Plugin {
     public void loadState(PluginCall call) {
         try {
             JSObject ret = new JSObject();
-            synchronized (this) { ret.put("json", new String(new AtomicFile(new File(getContext().getFilesDir(), "opengym-state.json")).readFully(), StandardCharsets.UTF_8)); }
+            JSONObject state = business().read();
+            ret.put("json", state == null ? "null" : state.toString());
             call.resolve(ret);
         } catch (Exception e) { call.reject("state read failed", e); }
     }
@@ -210,6 +254,10 @@ public class WatchRpcPlugin extends Plugin {
             // Other watches' durable events remain on disk and cannot occupy this watch's whole batch.
             for (Map.Entry<String, String> item : inbox().batch(WatchInbox.MAX_COUNT).entrySet()) {
                 JSONObject ev = new JSONObject(item.getValue());
+                if (ev.optInt("protocolVersion", 0) >= 4 && (ev.optBoolean("phoneLed", false) || "hello".equals(ev.optString("t")))) {
+                    inbox().complete(item.getKey()); // upgrade: discard old live inbox, even for an unselected watch
+                    continue;
+                }
                 String owner = ev.optString("sourceInstallationId", ev.optString("installationId", ""));
                 if (!selected.isEmpty() && !selected.equals(owner)) continue;
                 ev.put("_inboxId", item.getKey()); events.put(ev);
@@ -298,39 +346,30 @@ public class WatchRpcPlugin extends Plugin {
             lastRxType = data.optString("t", "unknown");
             log("RX business " + messageSummary(json));
             String type = data.optString("t", "");
-            // A v4 phone-led edit has meaning only while the current phone and watch session is live.
-            // Late/undelivered edits are represented by the watch's compact state on reconnect.
-            boolean v4Live = data.optInt("protocolVersion", 0) >= 4 && data.optBoolean("phoneLed", false);
-            if (v4Live && java.util.Arrays.asList("session_close", "pause", "rest", "effort", "weight", "reps", "set", "unset", "add_set", "remove_set", "focus", "SET_COMPLETED", "SET_UNDONE").contains(type)) {
-                // Buffer live v4 events while the WebView may be paused (e.g. phone locked).
-                // State-only fields coalesce per slot using a unique event key so rapid edits
-                // never bloat the inbox and completing an older event never deletes a newer one.
-                try {
-                    String sid = data.optString("sid", "");
-                    String eventId = data.optString("eventId", "");
-                    String uniqueSeed = eventId.isEmpty() ? json : eventId;
-                    byte[] eventHash = MessageDigest.getInstance("SHA-256").digest((sid + "\n" + uniqueSeed).getBytes(StandardCharsets.UTF_8));
-                    StringBuilder eventKey = new StringBuilder(); for (byte b : eventHash) eventKey.append(String.format(Locale.US, "%02x", b & 255));
-                    boolean stateSlot = java.util.Arrays.asList("weight", "reps", "effort", "focus", "rest", "pause").contains(type);
-                    String inboxKey;
-                    if (stateSlot) {
-                        String slotSeed = "v4slot\n" + sid + "\n" + type + "\n" + data.optString("entryInstanceId", "") + "\n" + data.optString("setId", "");
-                        byte[] slotHash = MessageDigest.getInstance("SHA-256").digest(slotSeed.getBytes(StandardCharsets.UTF_8));
-                        StringBuilder slotPrefix = new StringBuilder("v4s:");
-                        for (int i = 0; i < 12; i++) slotPrefix.append(String.format(Locale.US, "%02x", slotHash[i] & 255));
-                        slotPrefix.append(':');
-                        inboxKey = slotPrefix.toString() + eventKey.substring(0, 24);
-                        inbox().putOrReplaceSlot(slotPrefix.toString(), inboxKey, json);
-                    } else {
-                        inboxKey = "v4e:" + eventKey.toString();
-                        inbox().put(inboxKey, json);
-                    }
-                    data.put("_inboxId", inboxKey);
-                    inboxError = "";
-                } catch (Exception e) {
-                    inboxError = "inbox persistence failed"; log(inboxError);
+            String source = data.optString("sourceInstallationId", data.optString("installationId"));
+            String epoch = data.optString("linkEpoch", "");
+            if ("hello".equals(type) && data.optInt("protocolVersion", 0) >= 4) {
+                synchronized (routeLock) {
+                    if (isConnectedInternal()) data.put("_nativeEpoch", business().hello(source, epoch));
                 }
-            } else if (!v4Live && java.util.Arrays.asList("hello", "watch_start", "session_close", "session_close_ack", "pause", "rest", "effort", "weight", "reps", "set", "unset", "add_set", "remove_set", "focus", "end", "summary").contains(type)) {
+            }
+            boolean v4Live = data.optInt("protocolVersion", 0) >= 4 && data.optBoolean("phoneLed", false);
+            if (v4Live) {
+                // No V4 replay journal. Either reduce and atomically save on this route, or drop.
+                JSONObject commit;
+                synchronized (routeLock) {
+                    if (!isConnectedInternal()) { business().invalidate(); return; }
+                    commit = business().commit(data, System.currentTimeMillis());
+                }
+                if (commit != null) {
+                    JSObject changed = new JSObject();
+                    changed.put("t", "native_watch_commit");
+                    notifyListeners("watchEvent", changed);
+                    if ("session_close".equals(type)) WatchWorkoutService.enable(getContext(), false);
+                }
+                return;
+            } else if (java.util.Arrays.asList("watch_start", "session_close", "session_close_ack", "pause", "rest", "effort", "weight", "reps", "set", "unset", "add_set", "remove_set", "focus", "end", "summary").contains(type)
+                    || ("hello".equals(type) && data.optInt("protocolVersion", 0) < 4)) {
                 try {
                     String identity = data.optString("eventId", "");
                     if (identity.isEmpty()) identity = json;
@@ -417,7 +456,8 @@ public class WatchRpcPlugin extends Plugin {
     private void handleDeviceDynamic(String data) {
         // SDK 自身的动态通知只表示 Android 服务绑定，不表示手表在线。
         if ((TARGET_PACKAGE + ":false").equals(data)) {
-            watchConnected = false;
+            synchronized (routeLock) { watchConnected = false; invalidateRoute(); }
+            sendHandler.post(sendGate::invalidate);
             if (initialized) notifyState("ready", null);
         } else if ((TARGET_PACKAGE + ":true").equals(data)) {
             if (initialized) requestDeviceInfo(response -> { });
@@ -435,7 +475,7 @@ public class WatchRpcPlugin extends Plugin {
                 boolean connected = device.getBoolean("connected");
                 boolean changed = watchConnected != connected;
                 if (watchConnected != connected) sendHandler.post(sendGate::invalidate);
-                watchConnected = connected;
+                synchronized (routeLock) { watchConnected = connected; if (!connected) invalidateRoute(); }
                 if (initialized && changed) notifyState(connected ? "connected" : "ready", null);
             }
             JSObject event = JSObject.fromJSONObject(device);
@@ -458,7 +498,7 @@ public class WatchRpcPlugin extends Plugin {
             if (response != null && response.getCode() == 0) {
                 updateDeviceInfo(response.getData());
             } else if (watchConnected) {
-                watchConnected = false;
+                synchronized (routeLock) { watchConnected = false; invalidateRoute(); }
                 if (sessionActive) notifyState("ready", null);
             }
             callback.onResponse(response);
@@ -750,8 +790,8 @@ public class WatchRpcPlugin extends Plugin {
     public void disconnect(PluginCall call) {
         sendHandler.post(sendGate::invalidate);
         // SDK 没有公开的 unbind；停止业务收发并把状态交回前端即可。
-        sessionActive = false;
-        watchConnected = false;
+        synchronized (routeLock) { sessionActive = false; watchConnected = false; invalidateRoute(); }
+        WatchWorkoutService.enable(getContext(), false);
         notifyState("off", null);
         call.resolve();
     }

@@ -34,6 +34,23 @@ export function applyNumberDraft(state, draft) {
   if (draft.dirtyR) found.row.r = draft.r
 }
 
+// Apply only the edited fields to every later unfinished work set of this entry.
+export function cascadeNumberDraft(state, draft) {
+  const updated = []
+  if (!draft?.dirtyW && !draft?.dirtyR) return updated
+  const found = rowTarget(state, draft.target)
+  if (!found || found.row.done) return updated
+  const rows = state.workout.rows[found.exIdx]
+  for (let setIdx = found.setIdx + 1; setIdx < rows.length; setIdx++) {
+    const row = rows[setIdx]
+    if (!row || row.done || row.warmup) continue
+    if (draft.dirtyW) row.w = draft.w
+    if (draft.dirtyR) row.r = draft.r
+    updated.push({ exIdx: found.exIdx, setIdx, setId: row.setId })
+  }
+  return updated
+}
+
 export function keypadPress(buffer, key, field, replace) {
   if (key === 'back') return buffer.slice(0, -1)
   const start = replace ? '' : buffer

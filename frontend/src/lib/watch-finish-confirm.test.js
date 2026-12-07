@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest'
 import { runInNewContext } from 'node:vm'
-import { watchPersistence, loadWatchModule, watchSource, stripImports, watchInteractionDeps } from './watch-test-harness.js'
+import { watchPersistence, loadWatchModule, watchSource, stripImports, watchInteractionDeps, queryWatchV4 } from './watch-test-harness.js'
 import * as effort from '../../../watch-app/src/lib/effort-scale.js'
 import * as protocol from '../../../watch-app/src/lib/protocol.js'
 import { lastTimeView } from '../../../watch-app/src/lib/watch-last-time.js'
@@ -43,6 +43,14 @@ function setup({ rest = false, protocolVersion = 3, connection } = {}) {
   for (const [k,fn] of Object.entries(definition)) if (typeof fn === 'function') methods[k] = fn.bind(p)
   p.onInit({}); p.pageIndex = 0
   return { ...h, c, p, router, data, raw }
+}
+function openMirror(connection, sent, c, id) {
+  const peer = queryWatchV4(connection, sent, id)
+  const s = c.loadState()
+  peer.receive({ t: 'SYNC_STATE', sid: s.sid, requestId: id + '-sync', workout: s.workout.name,
+    startedAt: s.startedAt, exIdx: s.exIdx, setIdx: s.setIdx, effortScale: s.effortScale,
+    exercises: s.workout.exercises.map((ex, index) => ({ entryInstanceId: ex.entryInstanceId,
+      sets: s.workout.rows[index].map((row, i) => ({ setId: row.setId || 'set-' + i, weight: row.w, reps: row.r })) })) })
 }
 afterEach(() => vi.useRealTimers())
 async function openEndConfirmation(p) {
@@ -112,7 +120,7 @@ it('persists the final crown value before freezing the close intent', async () =
   p.pageIndex = 1
   p.editReps()
   p.onRotation({ delta: 1 })
-  vi.advanceTimersByTime(120)
+  vi.advanceTimersByTime(160)
   p.onRotation({ delta: 1 })
   p.openFinish()
   await openEndConfirmation(p)
@@ -123,20 +131,19 @@ it('persists the final crown value before freezing the close intent', async () =
   expect(router.replace).toHaveBeenCalledExactlyOnceWith({ uri: '/Summary' })
 })
 
-it('saves the final crown value and closes while its transport callback is pending', async () => {
-  const sent = []
-  let finishSendingValue
+it('saves all cascaded crown values and closes while their transport callbacks are pending', async () => {
+  const sent = [], finishSendingValues = []
   const connection = {
     send({ data, success }) {
       sent.push(data)
-      if (data.t === 'reps') finishSendingValue = vi.fn(success)
+      if (data.t === 'reps') finishSendingValues.push(vi.fn(success))
       else success()
     },
     getReadyState({ success }) { success({ status: 1 }) },
   }
   const { p, c, router, storage } = setup({ protocolVersion: 4, connection })
   connection.onOpen()
-  connection.onMessage({ data: { t: 'STATE_QUERY', protocolVersion: 4, requestId: 'before-close' } })
+  openMirror(connection, sent, c, 'before-close')
   await vi.advanceTimersByTimeAsync(20)
   expect(sent.find(message => message.requestId === 'before-close')).toMatchObject({ active: true })
 
@@ -148,16 +155,17 @@ it('saves the final crown value and closes while its transport callback is pendi
   await openEndConfirmation(p)
   await p.confirmEnd()
 
-  expect(sent.filter(message => message.t === 'reps')).toEqual([expect.objectContaining({ reps: '11' })])
-  expect(finishSendingValue).toBeDefined()
-  expect(finishSendingValue).not.toHaveBeenCalled()
+  const expected = [['set-0', '11'], ['set-1', '11'], ['set-2', '11']]
+  expect(sent.filter(message => message.t === 'reps').map(message => [message.setId, message.reps])).toEqual(expected)
+  expect(finishSendingValues).toHaveLength(expected.length)
+  for (const confirm of finishSendingValues) expect(confirm).not.toHaveBeenCalled()
   const frozen = writes.mock.calls.find(([item]) => item.key === 'session_state' && item.value.closeIntent)
-  expect(frozen?.[0].value.workout.rows[0][0].r).toBe('11')
+  expect(frozen?.[0].value.workout.rows[0].map(row => [row.setId, row.r])).toEqual(expected)
   expect(c.loadState().active).toBe(false)
   expect(c.readStored('phone_terminal_v4')).toMatchObject({ sid: 'finish', disposition: 'saved' })
   expect(c.readStored('summary_last').sid).toBe('finish')
   expect(router.replace).toHaveBeenCalledExactlyOnceWith({ uri: '/Summary' })
-  finishSendingValue()
+  for (const confirm of finishSendingValues) confirm()
 })
 
 it('confirmed finish waits behind an already committing group', async () => {
@@ -188,7 +196,7 @@ it('submits the V4 close with a set callback outstanding and saves locally if th
   }
   const { p, c, router } = setup({ protocolVersion: 4, connection })
   connection.onOpen()
-  connection.onMessage({ data: { t: 'STATE_QUERY', protocolVersion: 4, requestId: 'before-close' } })
+  openMirror(connection, sent, c, 'before-close')
   await vi.advanceTimersByTimeAsync(20)
   await p.onComplete()
   expect(finishSendingSet).toBeDefined()
@@ -207,7 +215,7 @@ it('submits the V4 close with a set callback outstanding and saves locally if th
 
   connection.onClose()
   connection.onOpen()
-  connection.onMessage({ data: { t: 'STATE_QUERY', protocolVersion: 4, requestId: 'after-close' } })
+  queryWatchV4(connection, sent, 'after-close')
   await vi.advanceTimersByTimeAsync(100)
   expect(sent.find(message => message.requestId === 'after-close')).toMatchObject({
     t: 'STATE_SNAPSHOT', sid: 'finish', active: false, terminal: c.readStored('phone_terminal_v4'),
@@ -231,7 +239,7 @@ it('saves effort locally and closes the draft when a V4 send fails', async () =>
   c.save(state)
   p.stateOf(state)
   connection.onOpen()
-  connection.onMessage({ data: { t: 'STATE_QUERY', protocolVersion: 4, requestId: 'before-effort' } })
+  openMirror(connection, sent, c, 'before-effort')
   await vi.advanceTimersByTimeAsync(20)
 
   p.openEffort(false)

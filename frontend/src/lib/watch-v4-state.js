@@ -95,60 +95,24 @@ function applyTerminal({ getState, update, finish }, sid, value) {
   return true
 }
 
-function reconcileSnapshot(deps, ev, now) {
-  const { getState, update } = deps
-  const active = getState().active
-  if (!sameSession(active, ev.sid) || !revision(ev.rev)) return {}
-  if (ev.active === false) {
-    // A terminal snapshot carries the revision of the now-blank watch state. Its
-    // SID and disposition are independent of that reset revision.
-    return { stop: ev.terminal?.sid === ev.sid && applyTerminal(deps, ev.sid, ev.terminal) }
-  }
-  if (ev.active !== true || ev.rev < (active.watchV4Rev ?? -1) ||
-      ev.rev <= (active.watchV4SnapshotRev ?? -1) || watchTerminalOf(getState(), ev.sid)) return {}
-  let rest
-  update(S => {
-    const A = S.active
-    A.watchV4Rev = ev.rev
-    A.watchV4SnapshotRev = ev.rev
-    A.watchV4FieldRevs = {}
-    // The arrays contain just the focused row. exIdx/setIdx are zero-based
-    // absolute positions in the watch's plan, and cannot index those arrays.
-    const ex = A.entries?.[ev.exIdx], row = ex?.sets.filter(r => !isWarmupRow(r))[ev.setIdx]
-    const watchEntry = ev.exercises?.[0], watchRow = ev.rows?.[0]?.[0]
-    const byIdentity = watchRow?.setId && targetOf(A, {
-      ex: ev.exIdx, entryInstanceId: watchEntry?.entryInstanceId, setId: watchRow.setId,
-    })
-    const target = byIdentity || (!watchRow?.setId && row && (!watchEntry?.entryInstanceId || ex.entryInstanceId === watchEntry.entryInstanceId)
-      ? { ex: ev.exIdx, set: ev.setIdx + 1 } : null)
-    if (target) {
-      A.cur = target.ex
-      A.watchFocus = { ex: target.ex, set: target.set, at: Math.max(A.watchFocus?.at || 0, A.watchFocusAt || 0) + 1 }
-    }
-    if (revision(ev.pausedAt)) A.pausedAt = ev.pausedAt
-    if (revision(ev.pausedMs)) A.pausedMs = ev.pausedMs
-    if (revision(ev.restUntil)) rest = restState(S, { endsAt: ev.restUntil, totalSec: ev.restTargetSec,
-      ...(ev.pausedAt && revision(ev.restLeftSec) ? { paused: true, leftSec: ev.restLeftSec } : {}) }, ev.sid, now)
-  })
-  return { rest }
-}
-
 export function applyWatchV4Lifecycle(deps, ev, now = Date.now()) {
   const { getState, update } = deps
-  if (ev.t === 'STATE_SNAPSHOT') return reconcileSnapshot(deps, ev, now)
+  // A state query proves the remote session, never its edits (including terminal/rest).
+  if (ev.t === 'STATE_SNAPSHOT') return {}
   const A = getState().active
   if (ev.phoneLed !== true || !sameSession(A, ev.sid) ||
       watchTerminalOf(getState(), ev.sid) || !revision(ev.rev) || !validId(ev.eventId) ||
-      ev.rev <= (A.watchV4SnapshotRev ?? -1) ||
       (ev.phoneSessionGeneration != null && ev.phoneSessionGeneration !== (A.watchSessionGeneration || ev.sid))) return {}
+  const clockEpoch = ev.linkEpoch || ''
+  const sameEpoch = (A.watchV4ClockEpoch || '') === clockEpoch
   const type = ev.t === 'SET_COMPLETED' ? 'set' : ev.t === 'SET_UNDONE' ? 'unset' : ev.t
-  if (type === 'session_close') return { stop: ev.rev >= (A.watchV4Rev ?? -1) && applyTerminal(deps, ev.sid, ev) }
+  if (type === 'session_close') return { stop: (!sameEpoch || ev.rev >= (A.watchV4Rev ?? -1)) && applyTerminal(deps, ev.sid, ev) }
   if ((A.watchEvents || []).includes(ev.eventId)) return {}
   let rest
   update(S => {
     const a = S.active
     // Keep the prior session-wide floor when reopening state saved by an older app.
-    const revisions = a.watchV4FieldRevs ?? { legacy: a.watchV4Rev ?? -1 }
+    const revisions = sameEpoch ? a.watchV4FieldRevs ?? { legacy: a.watchV4Rev ?? -1 } : {}
     const fresh = field => ev.rev >= (revisions.legacy ?? -1) && ev.rev > (revisions[field] ?? -1)
     let field = type
     if (type === 'add_set' || type === 'remove_set') {
@@ -163,6 +127,13 @@ export function applyWatchV4Lifecycle(deps, ev, now = Date.now()) {
       else if (ev.paused === false && a.pausedAt) {
         a.pausedMs = (a.pausedMs || 0) + Math.max(0, at - a.pausedAt)
         a.pausedAt = 0
+      }
+      if (S.watchRest && S.watchRest.sid === ev.sid) {
+        const prior = S.watchRest
+        if (ev.paused && !prior.paused) rest = restState(S, { ...prior, paused: true,
+          leftSec: Math.max(0, Math.ceil((prior.endsAt - at) / 1000)), endsAt: 0 }, ev.sid, now)
+        else if (!ev.paused && prior.paused) rest = restState(S, { ...prior, paused: false,
+          endsAt: at + prior.leftSec * 1000 }, ev.sid, now)
       }
       a.watchEvents = [...(a.watchEvents || []), ev.eventId].slice(-4000)
     } else if (type === 'rest') {
@@ -205,8 +176,9 @@ export function applyWatchV4Lifecycle(deps, ev, now = Date.now()) {
       }
     }
     if (field) revisions[field] = ev.rev
+    a.watchV4ClockEpoch = clockEpoch
     a.watchV4FieldRevs = revisions
-    a.watchV4Rev = Math.max(a.watchV4Rev ?? -1, ev.rev)
+    a.watchV4Rev = Math.max(sameEpoch ? a.watchV4Rev ?? -1 : -1, ev.rev)
   })
   return { rest }
 }

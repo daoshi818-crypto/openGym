@@ -24,7 +24,7 @@ import { installViewportGuard } from './lib/viewport-guard.js'
 import { installChipDrag } from './lib/hchips.js'
 import { syncPushSubscription } from './lib/push.js'
 import { MOBILE, onAppActive, onAppForegroundChange } from './lib/mobile.js'
-import { bindWatchLifecycle, pushEndedToWatch, pushSyncToWatch, pushV4SyncState, pushAckToWatch, watchAvailable, connectWatch, onWatchConnection, watchSessionPresenceReady, pushPhoneSessionPresence, preparePhoneWatchPresence } from './lib/watch-link.js'
+import { bindWatchLifecycle, pushEndedToWatch, pushSyncToWatch, pushV4SyncState, pushAckToWatch, watchAvailable, connectWatch, onWatchConnection, watchConnection, discoverWatchDevices, probeWatchConnection, watchSessionPresenceReady, pushPhoneSessionPresence, preparePhoneWatchPresence } from './lib/watch-link.js'
 import { bindCurrentWorkoutWatchHandoff } from './lib/watch-current-workout.js'
 import { createPhoneWatchPresence } from './lib/watch-phone-presence.js'
 import { sendToWatch, pushRestToWatch } from './lib/watch-link.js'
@@ -176,7 +176,19 @@ function Shell() {
     const unbind = bindWatchLifecycle(receive, { getState: () => useStore.getState().S,
       update: fn => useStore.getState().update(fn), getTimer: () => useUI.getState().timer,
       checkpoint: () => useStore.getState().checkpointWatchState(), currentWorkoutOnly: true })
-    const offActive = onAppActive(() => { receive.retry(); drainWatchInbox() })
+    const offActive = onAppActive(() => {
+      receive.retry()
+      const conn = watchConnection()
+      if (!conn.sdkConnected) {
+        void connectWatch().then(() => drainWatchInbox())
+        return
+      }
+      void drainWatchInbox().then(() => {
+        if (!watchConnection().appConnected) {
+          void probeWatchConnection().then(ok => { if (!ok) void discoverWatchDevices() })
+        }
+      })
+    })
     watchAvailable().then(result => { if (result.available) connectWatch() })
     return () => { offActive?.(); unbind(); receive.dispose() }
   }, [ready, watchOn])

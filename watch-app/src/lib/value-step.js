@@ -15,12 +15,14 @@ export function rotationStep(ev) {
 // - Never accept a new detent while the previous rendered step is still waiting
 //   for BlueOS to commit its UI frame (filter.paintLocked), preventing vibration
 //   and internal value drift from outrunning the screen.
-// - First nudge (when idle >= 120ms or fresh filter) fires immediately.
-// - Even choppy firmware state:3 -> state:1 micro-bursts obey the >= 120ms
-//   pacing window (~8 steps/s), while reversals stay snappy at >= 65ms.
-export function crownDetentStep(filter, ev, now = Date.now()) {
+// - The first nudge on a fresh filter (including a newly selected field) fires immediately.
+// - Even choppy firmware state:3 -> state:1 micro-bursts obey the configured
+//   step window. The default is 120ms, with reversals allowed after 95ms.
+export function crownDetentStep(filter, ev, now = Date.now(), opts = {}) {
   ev = ev?.detail && typeof ev.detail === 'object' ? ev.detail : ev
   if (!filter || !ev) return 0
+  const stepMs = Number(opts.stepMs) > 0 ? Number(opts.stepMs) : 120
+  const reverseMs = Number(opts.reverseMs) > 0 ? Number(opts.reverseMs) : 95
   if (ev.state === 3) {
     filter.active = false
     filter.ticks = 0
@@ -30,7 +32,8 @@ export function crownDetentStep(filter, ev, now = Date.now()) {
   const dir = rotationStep(ev)
   if (!dir) return 0
   const dt = filter.lastStepAt != null ? now - filter.lastStepAt : Infinity
-  if (filter.lastStepAt == null || dt >= 160) {
+  const idleMs = Math.max(160, stepMs + 40)
+  if (filter.lastStepAt == null || dt >= idleMs) {
     filter.active = true
     filter.dir = dir
     filter.ticks = 0
@@ -40,7 +43,7 @@ export function crownDetentStep(filter, ev, now = Date.now()) {
   if (dir !== filter.dir) {
     filter.dir = dir
     filter.ticks = 0
-    if (dt >= 65) {
+    if (dt >= reverseMs) {
       filter.lastStepAt = now
       return dir
     }
@@ -49,7 +52,7 @@ export function crownDetentStep(filter, ev, now = Date.now()) {
   }
   filter.active = true
   filter.ticks = (filter.ticks || 0) + 1
-  if (dt >= 120) {
+  if (dt >= stepMs) {
     filter.ticks = 0
     filter.lastStepAt = now
     return dir
