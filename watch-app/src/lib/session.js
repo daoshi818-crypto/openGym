@@ -238,7 +238,8 @@ export function stageSessionEvent(state, event) {
     const v4Live = !!epoch && epoch === currentEpoch
     if (event.t !== 'session_close' && !v4Live) return { localOnly: true, sid: state.sid, t: event.t }
     const identity = event.eventId ? {} : allocateEventIdentity(state.sid)
-    const body = event.t === 'session_close' ? { t: event.t, sid: state.sid, disposition: event.disposition, closedAt: event.closedAt } : event
+    const body = event.t === 'session_close' ? { t: event.t, sid: state.sid, disposition: event.disposition, closedAt: event.closedAt,
+      ...(event.disposition === 'saved' ? { calories: event.summary?.calories } : {}) } : event
     const msg = { ...identity, ...eventIdentity(state, event.ex, event.set - 1), ...body, sid: state.sid,
       source: 'watch', phoneLed: true, protocolVersion: 4,
       rev: Math.max(state.rev || 0, runtime().rpc?.liveRevisionSid === state.sid ? runtime().rpc.liveRevision || 0 : 0) + 1,

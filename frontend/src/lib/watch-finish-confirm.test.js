@@ -195,6 +195,11 @@ it('submits the V4 close with a set callback outstanding and saves locally if th
     getReadyState({ success }) { success({ status: 1 }) },
   }
   const { p, c, router } = setup({ protocolVersion: 4, connection })
+  const state = c.loadState()
+  state.startedAt -= 60000
+  state.segmentStartedAt = state.startedAt
+  c.save(state)
+  p.stateOf(state)
   connection.onOpen()
   openMirror(connection, sent, c, 'before-close')
   await vi.advanceTimersByTimeAsync(20)
@@ -207,8 +212,10 @@ it('submits the V4 close with a set callback outstanding and saves locally if th
   await p.confirmEnd()
   expect(finishSendingSet).not.toHaveBeenCalled()
   expect(sent.filter(message => message.t === 'session_close')).toEqual([
-    expect.objectContaining({ phoneLed: true, protocolVersion: 4, sid: 'finish', disposition: 'saved' }),
+    expect.objectContaining({ phoneLed: true, protocolVersion: 4, sid: 'finish', disposition: 'saved',
+      calories: c.readStored('summary_last').calories }),
   ])
+  expect(c.readStored('summary_last').calories).toBeGreaterThan(0)
   expect(c.loadState().active).toBe(false)
   expect(c.readStored('summary_last')).toMatchObject({ sid: 'finish', sets: 1 })
   expect(router.replace).toHaveBeenCalledExactlyOnceWith({ uri: '/Summary' })
@@ -220,6 +227,8 @@ it('submits the V4 close with a set callback outstanding and saves locally if th
   expect(sent.find(message => message.requestId === 'after-close')).toMatchObject({
     t: 'STATE_SNAPSHOT', sid: 'finish', active: false, terminal: c.readStored('phone_terminal_v4'),
   })
+  expect(c.readStored('phone_terminal_v4')).not.toHaveProperty('calories')
+  expect(sent.some(message => message.t === 'summary')).toBe(false)
   finishSendingSet()
   expect(sent.filter(message => message.t === 'session_close')).toHaveLength(1)
 })

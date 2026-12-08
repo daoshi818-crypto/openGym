@@ -96,10 +96,17 @@ public class WatchNativeStateTest {
         assertTrue(reboot.beginProof(PEER, "link3", "query-third"));
         assertTrue(reboot.receiveProof(PEER, "link3", "query-third"));
         assertTrue(reboot.arm(PEER, "link3"));
-        JSONObject close = event("session_close", "close1", 2, "link3").put("disposition", "saved").put("closedAt", 3000);
+        JSONObject close = event("session_close", "close1", 2, "link3")
+                .put("disposition", "saved").put("closedAt", 3000).put("calories", 83);
+        assertNull(reboot.commit(event("session_close", "retired-close", 2, FIRST)
+                .put("disposition", "saved").put("closedAt", 2900).put("calories", 999), 2900, () -> true));
         assertEquals("committed", reboot.commit(close, 3000, () -> true).getString("status"));
         assertTrue(reboot.read().isNull("active"));
         assertEquals(1, reboot.read().getJSONArray("workouts").length());
+        JSONObject record = reboot.read().getJSONArray("workouts").getJSONObject(0);
+        assertEquals(83, record.getInt("calories"));
+        assertEquals("watch_estimate", record.getString("calorieSource"));
+        assertEquals(83, record.getJSONObject("watchSegments").getJSONObject("s1").getInt("calories"));
         reboot.setSession("");
         assertEquals("committed", reboot.commit(close, 3100, () -> true).getString("status"));
         assertEquals(3, disk.writes);

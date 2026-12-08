@@ -52,8 +52,34 @@ describe('watch refresh and long-name behavior', () => {
     expect(readHr).toHaveBeenCalledTimes(1)
     vi.advanceTimersByTime(3000)
     expect(readHr).toHaveBeenCalledTimes(2); expect(kcal).toHaveBeenCalledTimes(1)
-    expect(pending).toHaveBeenCalledTimes(5)
+    expect(pending).not.toHaveBeenCalled()
     expect(writes.syncLabel).toBe(1); expect(writes.syncWarning).toBe(1)
+  })
+  it('keeps three-screen flips off the synchronous HR and calorie path', () => {
+    const { p, readHr, kcal } = setup()
+    readHr.mockClear(); kcal.mockClear()
+    const pages = []
+    for (let i = 0; i < 9; i++) {
+      p.touchStart({ touches: [{ clientX: 180, clientY: 210 }] })
+      p.touchEnd({ changedTouches: [{ clientX: 90, clientY: 210 }] })
+      pages.push(p.pageIndex)
+    }
+    expect(new Set(pages).size).toBe(3)
+    expect(readHr).not.toHaveBeenCalled()
+    expect(kcal).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(5000)
+    expect(readHr).toHaveBeenCalledTimes(2)
+    expect(kcal).toHaveBeenCalledOnce()
+  })
+  it('retains the expanded overview list and row identities during refreshes', () => {
+    const { p } = setup()
+    p.toggleOverviewEx(p.overviewRows[0])
+    const sets = p.overviewRows[0].sets, first = sets[0]
+    p.state.workout.rows[0][0].w = 70
+    p.refresh()
+    expect(p.overviewRows[0].sets).toBe(sets)
+    expect(sets[0]).toBe(first)
+    expect(first.txt).toContain('70')
   })
   it('forces action feedback and cancels all periodic UI work when hidden or destroyed', () => {
     const { p, readHr, kcal } = setup()

@@ -35,12 +35,17 @@ it('preserves a concurrent phone edit while taking committed watch rows and even
 
 it('keeps the finish effects alongside independent local changes and does not duplicate the workout', () => {
   const first = commitWatchEvent(base, event, 2000, 'local', 'write1').state
-  const closed = { ...event, t: 'session_close', eventId: 'close1', rev: 2, disposition: 'saved', closedAt: 3000 }
+  const closed = { ...event, t: 'session_close', eventId: 'close1', rev: 2, disposition: 'saved', closedAt: 3000, calories: 83,
+    completedSets: [{ setId: 'r1', w: 200, r: '20' }] }
   const saved = commitWatchEvent(first, closed, 3000, 'local', 'write2').state
   const local = { ...base, active: null, workouts: [{ id: 'other', start: 200 }, { id: 'conflict', start: 1000, watchSid: 's1' }] }
   const taken = merge(local, saved)
   expect(taken.active).toBeNull()
   expect(taken.workouts.map(w => w.id)).toEqual(['other', 'w1'])
+  expect(taken.workouts[1]).toMatchObject({
+    calories: 83, calorieSource: 'watch_estimate', watchSegments: { s1: { calories: 83, at: 3000 } },
+    entries: [{ sets: [expect.objectContaining({ w: 42, r: '9' })] }],
+  })
   expect(taken.exWeights).toEqual(saved.exWeights)
   expect(taken.watchClosed).toEqual(saved.watchClosed)
   expect(commitWatchEvent(saved, closed, 4000, 'local', 'write3')).toEqual({ status: 'committed' })

@@ -3,6 +3,7 @@ import { resolveWatchTarget } from './watch-identity.js'
 import { watchFieldKey } from './watch-revision.js'
 import { watchSidOf } from './session-resume.js'
 import { isWarmupRow } from './workout-model.js'
+import { applyWatchCalorieSegment } from './workout-calories.js'
 
 const liveTypes = new Set(['set', 'unset', 'SET_COMPLETED', 'SET_UNDONE', 'session_close',
   'focus', 'weight', 'reps', 'effort', 'add_set', 'remove_set', 'pause', 'rest'])
@@ -83,9 +84,9 @@ function restState(S, value, sid, now) {
 function applyTerminal({ getState, update, finish }, sid, value) {
   if (watchTerminalOf(getState(), sid) || !sameSession(getState().active, sid) ||
       !disposition(value.disposition) || !revision(value.closedAt) || !value.closedAt) return false
-  // This marker expresses the user's choice. The workout itself is built by the
-  // normal phone finish action from the phone's rows, which the watch never uploads.
+  // The phone finishes from its own rows. The live close carries the watch's final segment calories.
   update(S => {
+    if (value.disposition === 'saved') applyWatchCalorieSegment(S.active, { sid, calories: value.calories, at: value.closedAt })
     rememberClose(S, { sid, disposition: value.disposition, closedAt: value.closedAt, eventId: value.eventId,
       phoneLedSession: true, sessionGeneration: S.active.watchSessionGeneration })
     S.watchRest = null

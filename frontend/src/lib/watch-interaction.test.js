@@ -88,6 +88,26 @@ describe('actual watch workout page wiring', () => {
     page.editReps(); page.onRotation({ delta: -2 })
     expect(page.repsNum).toBe('7')
   })
+  it('keeps an expanded overview on screen during diagonal scrolling and allows a deliberate swipe', () => {
+    const { page } = workout()
+    page.pageIndex = 0
+    page.overviewExpanded = 'e'
+    const touch = (clientX, clientY) => [{ clientX, clientY }]
+    page.touchStart({ touches: touch(200, 200) })
+    page.touchMove({ touches: touch(172, 175) })
+    page.touchEnd({ changedTouches: touch(108, 124) })
+    expect(page.pageIndex).toBe(0)
+    expect(page.interactionBlocked()).toBe(true)
+
+    page.touchStart({ touches: touch(200, 200) })
+    page.touchMove({ touches: touch(170, 195) })
+    page.touchEnd({ changedTouches: touch(118, 94) })
+    expect(page.pageIndex).toBe(0)
+
+    page.touchStart({ touches: touch(200, 200) })
+    page.touchEnd({ changedTouches: touch(100, 188) })
+    expect(page.pageIndex).toBe(1)
+  })
   it('cycles pages once per horizontal swipe', () => {
     const { page } = workout()
     page.pageIndex = 2

@@ -8,7 +8,7 @@ import { sendEvent } from '../lib/rpc.js'
 export default {
   // Native reactiveMap retains proxies until Page destruction. Business documents
   // must stay in staticData; only the small display projection belongs in data.
-  staticData: { sessionModel: { current: null } },
+  staticData: { sessionModel: { current: null, gesture: null, exerciseTap: null } },
   stateOf(value) {
     // Detached transaction drafts (and legacy page callers) own their state.
     if (this.sessionActionDraft || !this.sessionModel) {
@@ -18,7 +18,7 @@ export default {
     if (arguments.length) this.sessionModel.current = value
     return this.sessionModel.current
   },
-  data: { list: [], expanded: -1, endOn: false, hint: '', trainName: '', abandonArmed: false },
+  data: { list: [], listRows: [], expanded: -1, endOn: false, hint: '', trainName: '', abandonArmed: false },
 
   onInit(params) {
     if (this.$app && this.$app.$def) bindRuntime(this.$app.$def)
@@ -27,7 +27,7 @@ export default {
     this.stateOf(s)
     const detailEx = params && params.detailEx != null ? Number(params.detailEx) : -1
     this.expanded = Number.isInteger(detailEx) && detailEx >= 0 && detailEx < s.workout.exercises.length ? detailEx : -1
-    this.gesture = null
+    this.gestureOf(null)
     this.trailingTapBlockedUntil = 0
     this.navPending = false
     this.rebuild()
@@ -36,7 +36,9 @@ export default {
   onShow() {
     // 回到本页：上一次导航要么已完成（正常 back），要么没有生效；后者定向进入训练页，
     // 不把用户留在列表里反复点击。手势状态一律从干净状态开始。
-    this.gesture = null
+    this.gestureOf(null)
+    const owner = this.sessionModel || this
+    owner.exerciseTap = null
     this.trailingTapBlockedUntil = 0
     if (this.navPending) { this.navPending = false; router.replace({ uri: '/Workout' }); return }
     const s = loadState()
@@ -45,7 +47,7 @@ export default {
     this.rebuild()
   },
 
-  onHide() { this.navPending = false; this.gesture = null; this.abandonArmed = false },
+  onHide() { this.navPending = false; this.gestureOf(null); this.abandonArmed = false },
 
   rebuild() {
     const s = this.stateOf()
@@ -57,17 +59,33 @@ export default {
         // Native text can keep an uninterrupted Latin identifier on one line.
         // Add invisible line-break opportunities without changing the exercise name.
         readableName: String(ex.name || '').replace(/([A-Za-z0-9]{12})(?=[A-Za-z0-9])/g, '$1\u200b'),
+        key: 'exercise:' + (ex.entryInstanceId || i), kind: 'exercise',
         idx: i, sid: s.sid, entryInstanceId: ex.entryInstanceId,
         // 官方 Overview 的右侧“已完成/总数”与当前动作高亮：只影响展示，不改完成语义。
         doneCount: rows.filter(r => r.done).length,
         totalCount: rows.length,
         current: i === s.exIdx,
-        rows: rows.map((row, j) => ({
-          no: String(j + 1), txt: this.rowTxt(row, ex), done: row.done, sid: s.sid, entryInstanceId: ex.entryInstanceId, exIdx: i, setIdx: j, setId: row.setId,
-        })),
+        rows: i === this.expanded ? this.exerciseRows(s, i) : [],
       }
     })
+    this.updateListRows()
   },
+  updateListRows() {
+    const rows = [...this.list]
+    const item = rows[this.expanded]
+    if (item) rows.splice(this.expanded + 1, 0,
+      { key: item.key + ":name", kind: "name", readableName: item.readableName }, ...item.rows)
+    this.listRows = rows
+  },
+  exerciseRows(s, i) {
+    const ex = s.workout.exercises[i]
+    return (s.workout.rows[i] || []).map((row, j) => ({
+      key: 'set:' + (ex.entryInstanceId || i) + ':' + (row.setId || j), kind: 'set',
+      no: String(j + 1), txt: this.rowTxt(row, ex), done: row.done, sid: s.sid,
+      entryInstanceId: ex.entryInstanceId, exIdx: i, setIdx: j, setId: row.setId,
+    }))
+  },
+
   onReady() {
     this.focusPanel()
     if (this.expanded >= 0) {
@@ -76,56 +94,65 @@ export default {
   },
   focusPanel() { try { this.$element('page').requestFocus(true) } catch (e) {} },
 
-  // ---- 手势归属：一次触摸 = 一个手势 ----------------------------------------
-  // 父子两个组件都会收到 touch 事件，所以状态挂在页面上、只认一个手势：
-  //  - 新的一次真实 touchstart 永远开始新手势，并清掉上一次滑动留下的尾随保护；
-  //  - 滑动抬手后的那个 click 被消费一次（保护到 400ms 截止，也为没有 touch 的事件兜底）；
-  //  - 下一次独立轻触不再被旧时间窗吞掉 —— 这是“点组要连点几下”的直接原因。
+  // A fresh touch clears the guard against clicks and back events from a swipe.
+  gestureOf(value) {
+    const owner = this.sessionModel || this
+    if (arguments.length) owner.gesture = value
+    return owner.gesture
+  },
   touchStart(e) {
     const t = e.touches && e.touches[0]
-    const point = t ? { x: t.clientX, y: t.clientY } : null
-    this.gesture = { start: point, last: point, consumed: false }
+    if (!t) return
+    this.gestureOf({ x: t.clientX, y: t.clientY, lastX: t.clientX, lastY: t.clientY, vertical: false, consumed: false })
     this.trailingTapBlockedUntil = 0
-    this.touch = point
-    this.touchLast = point
-    this.swipeConsumed = false
   },
   touchMove(e) {
-    const t = e.touches && e.touches[0]
-    if (!t) return
-    if (!this.gesture) this.gesture = { start: { x: t.clientX, y: t.clientY }, last: null, consumed: false }
-    this.gesture.last = { x: t.clientX, y: t.clientY }
-    this.touchLast = this.gesture.last
-    this.handleSwipe(this.gesture.last)
+    const g = this.gestureOf(), t = e.touches && e.touches[0]
+    if (!g || g.consumed || g.vertical || !t) return
+    g.lastX = t.clientX; g.lastY = t.clientY
+    this.handleSwipe(g.lastX, g.lastY)
   },
   touchEnd(e) {
+    const g = this.gestureOf()
     const t = e.changedTouches && e.changedTouches[0] || e.touches && e.touches[0]
-    const end = t ? { x: t.clientX, y: t.clientY } : this.gesture && this.gesture.last
-    if (this.gesture && end) this.handleSwipe(end)
-    this.touchCancel()
+    if (g && !g.vertical) {
+      g.lastX = t ? t.clientX : g.lastX
+      g.lastY = t ? t.clientY : g.lastY
+      this.handleSwipe(g.lastX, g.lastY)
+    }
+    this.finishTouch()
   },
-  touchCancel() {
-    // 固件可在新面板挂载时 cancel：只要这个手势滑动过，就保护它的尾随 click。
-    if (this.gesture && this.gesture.consumed) this.trailingTapBlockedUntil = Date.now() + 400
-    this.gesture = null
-    this.swipeConsumed = false
-    this.touch = null
-    this.touchLast = null
+  touchCancel() { this.finishTouch(true) },
+  finishTouch(cancelled) {
+    const g = this.gestureOf()
+    if (g && (cancelled || g.consumed || g.vertical || Math.max(Math.abs(g.lastX - g.x), Math.abs(g.lastY - g.y)) >= 24)) {
+      this.trailingTapBlockedUntil = Date.now() + 400
+      const owner = this.sessionModel || this
+      owner.exerciseTap = null
+    }
+    this.gestureOf(null)
   },
-  handleSwipe(end) {
-    const g = this.gesture
-    if (!g || !g.start || !end || g.consumed) return false
-    const dx = end.x - g.start.x, dy = end.y - g.start.y
+  handleSwipe(x, y) {
+    const g = this.gestureOf()
+    if (!g || g.consumed) return false
+    const dx = x - g.x, dy = y - g.y
+    if (Math.abs(dy) >= 24 && (this.expanded >= 0 ? Math.abs(dx) < Math.abs(dy) * 1.5 : Math.abs(dy) > Math.abs(dx) + 8)) {
+      g.vertical = true
+      return false
+    }
     if (Math.abs(dx) < 45 || Math.abs(dx) <= Math.abs(dy) + 8) return false
+    if (!this.endOn && this.expanded >= 0 && (Math.abs(dx) < 75 || Math.abs(dx) < Math.abs(dy) * 1.5)) return false
     g.consumed = true
-    this.swipeConsumed = true
     this.trailingTapBlockedUntil = Date.now() + 400
     if (dx > 0 && !this.endOn) { this.endOn = true; this.focusPanel() }
     else if (dx < 0 && this.endOn) { this.endOn = false; this.focusPanel() }
     return true
   },
   // 只拦“这个手势的尾随 click”；新的 touchstart 已经把截止时间清零。
-  interactionBlocked() { return !!(this.gesture && this.gesture.consumed) || Date.now() < (this.trailingTapBlockedUntil || 0) },
+  interactionBlocked() {
+    const g = this.gestureOf()
+    return !!(g?.consumed || g?.vertical) || Date.now() < (this.trailingTapBlockedUntil || 0)
+  },
   backToExercises() {
     if (this.interactionBlocked()) return
     this.endOn = false; this.abandonArmed = false; this.hint = ''; this.focusPanel()
@@ -147,23 +174,33 @@ export default {
   toggleEx(index) {
     if (this.endOn || this.interactionBlocked()) return
     const idx = Number(index)
-    this.expanded = this.expanded === idx ? -1 : idx
+    if (!this.list[idx]) return
+    const expanded = this.expanded === idx ? -1 : idx
+    if (expanded >= 0 && !this.list[expanded].rows.length && this.list[expanded].totalCount) {
+      this.list[expanded].rows = this.exerciseRows(this.stateOf(), expanded)
+    }
+    this.expanded = expanded
+    this.updateListRows()
   },
 
-  pickExercise(item) {
-    if (this.endOn || this.interactionBlocked() || this.navPending) return
-    const s = loadState()
-    if (!item || item.sid !== s.sid || !s.workout) { this.hint = '训练已变化'; return }
-    const ex = item.entryInstanceId ? s.workout.exercises.findIndex(e => e.entryInstanceId === item.entryInstanceId) : item.idx
-    if (!(ex >= 0) || !s.workout.exercises[ex]) { this.hint = '该动作已被删除'; return }
-    const rows = s.workout.rows[ex] || [], first = rows.findIndex(r => !r.done), set = first < 0 ? 0 : first
-    if (!rows[set]) { this.hint = '该动作已没有可选的组'; return }
-    return this.pickRow({ sid: s.sid, entryInstanceId: item.entryInstanceId, exIdx: ex, setId: rows[set].setId, setIdx: set })
+  tapExercise(item) {
+    if (this.endOn || this.interactionBlocked() || this.navPending || this.focusSaving || !item) return
+    const owner = this.sessionModel || this
+    const last = owner.exerciseTap, at = Date.now()
+    if (last?.key === item.key && at >= last.at && at - last.at <= 300) {
+      owner.exerciseTap = null
+      return this.pickRow(item.rows[0])
+    }
+    owner.exerciseTap = { key: item.key, at }
+    this.toggleEx(item.idx)
   },
 
   // 一次有效轻触 = 一次导航：先同步运行态与持久化（网络与回执不参与），再返回训练页。
   async pickRow(d) {
     if (this.endOn || this.interactionBlocked() || this.navPending || this.focusSaving) return
+    const owner = this.sessionModel || this
+    owner.exerciseTap = null
+    if (!d) return
     const sid = loadState().sid
     this.focusSaving = true
     try {
@@ -233,22 +270,17 @@ export default {
     <text class="title" if="{{ !hint }}">{{ trainName }}</text>
     <text class="hint-line" if="{{ hint }}">{{ hint }}</text>
     <div class="body">
-      <list class="scroll" id="exercises" touch-focusable="true" ontouchstart="touchStart" ontouchmove="touchMove" ontouchend="touchEnd" ontouchcancel="touchCancel">
-        <list-item class="exrow {{ item.current ? 'current' : '' }}" type="exercise" for="{{ item in list }}" tid="idx">
-          <div class="exhead">
-            <text class="exname {{ item.current ? 'current-name' : '' }}" onclick="pickExercise(item)">{{ item.name }}</text>
+      <list class="scroll" id="exercises" touch-focusable="true">
+        <list-item type="{{ item.kind }}" for="{{ item in listRows }}" tid="key">
+          <div class="exrow {{ item.current ? 'current' : '' }}" if="{{ item.kind === 'exercise' }}" onclick="tapExercise(item)">
+            <text class="exname">{{ item.readableName }}</text>
             <text class="cnt {{ item.doneCount === item.totalCount && item.totalCount > 0 ? 'cnt-done' : '' }}">{{ item.doneCount }}/{{ item.totalCount }}</text>
-            <div class="expand-hit {{ expanded === item.idx ? 'expand-open' : '' }}" onclick="toggleEx(item.idx)">
-              <image class="expand-icon" src="{{ expanded === item.idx ? '/common/icons/chevron-up.svg' : '/common/icons/chevron-down.svg' }}" />
-            </div>
           </div>
-          <div class="rows" if="{{ expanded === item.idx }}">
-            <text class="full-name">{{ item.readableName }}</text>
-            <div class="rrow" for="{{ r in item.rows }}" onclick="pickRow(r)">
-              <text class="rno {{ r.done ? 'done-no' : '' }}">{{ r.done ? '完' : r.no }}</text>
-              <text class="rtxt {{ r.done ? 'done' : '' }}">{{ r.txt }}</text>
-              <text class="chev">›</text>
-            </div>
+          <text class="full-name" if="{{ item.kind === 'name' }}">{{ item.readableName }}</text>
+          <div class="rrow" if="{{ item.kind === 'set' }}" onclick="pickRow(item)">
+            <text class="rno {{ item.done ? 'done-no' : '' }}">{{ item.done ? '完' : item.no }}</text>
+            <text class="rtxt {{ item.done ? 'done' : '' }}">{{ item.txt }}</text>
+            <text class="chev">›</text>
           </div>
         </list-item>
       </list>
@@ -281,19 +313,13 @@ export default {
 .hint-line { width: 314px; height: 44px; margin-top: 0px; font-size: 18px; color: #FF9F0A; lines: 2; line-height: 22px; }
 .body { width: 336px; height: 222px; margin-bottom: 6px; }
 .scroll { width: 336px; height: 222px; }
-.exrow { width: 336px; padding: 12px; margin-bottom: 6px; border-radius: 19px; background-color: #1C1C1E; border-width: 1px; border-color: #2A2A2D; flex-direction: column; }
-.current { background-color: #23281A; border-width: 2px; border-color: #A3E635; }
-.exhead { width: 308px; min-height: 76px; flex-direction: row; align-items: center; justify-content: space-between; }
-.exname { width: 196px; min-height: 64px; font-size: 20px; color: #FFFFFF; lines: 2; line-height: 28px; }
-.current-name { color: #FFFFFF; }
+.exrow { width: 336px; height: 100px; padding: 12px; margin-bottom: 6px; border-radius: 19px; background-color: #1C1C1E; border-width: 2px; border-color: #2A2A2D; flex-direction: row; align-items: center; justify-content: space-between; }
+.current { background-color: #23281A; border-color: #A3E635; }
+.exname { flex: 1; min-width: 0px; min-height: 64px; font-size: 20px; color: #FFFFFF; lines: 2; line-height: 28px; }
 .cnt { width: 50px; font-size: 19px; color: #8D8D93; text-align: right; }
 .cnt-done { color: #A3E635; }
-.expand-hit { width: 48px; height: 48px; border-radius: 24px; background-color: #242428; border-width: 1px; border-color: #36363B; justify-content: center; align-items: center; }
-.expand-open { background-color: #1F2E0B; border-color: #4B6D16; }
-.expand-icon { width: 24px; height: 24px; }
-.rows { width: 308px; flex-direction: column; margin-top: 6px; padding-top: 6px; border-top-width: 1px; border-top-color: #2C2C2E; }
-.full-name { width: 308px; min-height: 64px; font-size: 22px; line-height: 28px; color: #FFFFFF; lines: 0; }
-.rrow { width: 308px; min-height: 60px; padding-left: 6px; padding-right: 4px; border-radius: 12px; flex-direction: row; align-items: center; }
+.full-name { width: 336px; min-height: 64px; padding: 6px 12px; font-size: 22px; line-height: 28px; color: #FFFFFF; lines: 0; }
+.rrow { width: 336px; height: 60px; padding-left: 12px; padding-right: 12px; border-radius: 12px; flex-direction: row; align-items: center; }
 .rno { width: 38px; font-size: 22px; color: #8D8D93; text-align: center; }
 .rtxt { width: 238px; font-size: 23px; color: #FFFFFF; lines: 2; line-height: 28px; }
 .done { color: #8D8D93; }
@@ -320,7 +346,7 @@ export default {
 
  .title, .hint-line { width: 220px; margin-top: 30px; }
  .body, .scroll, .exrow, .foot, .exit-row, .hint, .endbtn { width: 300px; }
- .exhead, .rows, .rrow, .full-name { width: 276px; }
+ .rrow, .full-name { width: 300px; }
  .exname { width: 170px; }
  .cnt { width: 46px; }
  .rtxt { width: 204px; }

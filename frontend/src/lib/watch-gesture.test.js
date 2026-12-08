@@ -45,6 +45,33 @@ const swipe = (page, dx, dy = 0) => {
 }
 
 describe('choosing a set in the watch action list (W07)', () => {
+  it('projects only expanded sets as native list rows and locks a vertical drag to scrolling', () => {
+    const { page } = listPage()
+    expect(page.list.map(item => item.rows.length)).toEqual([0, 0])
+    page.toggleEx(0)
+    expect(page.list.map(item => item.rows.length)).toEqual([3, 0])
+    const firstRows = page.list[0].rows
+    page.toggleEx(1)
+    expect(page.list.map(item => item.rows.length)).toEqual([3, 2])
+    page.toggleEx(0)
+    expect(page.list[0].rows).toBe(firstRows)
+    expect(page.listRows.map(item => item.kind)).toEqual(['exercise', 'name', 'set', 'set', 'set', 'exercise'])
+    expect(page.listRows.filter(item => item.kind === 'set').map(item => item.setId)).toEqual(['a1', 'a2', 'a3'])
+    const swipeCheck = vi.spyOn(page, 'handleSwipe')
+    page.touchStart({ touches: [{ clientX: 100, clientY: 100 }] })
+    const gesture = page.gestureOf(), rows = page.listRows
+    for (let frame = 1; frame <= 60; frame++) {
+      page.touchMove({ touches: [{ clientX: 100, clientY: 100 + frame * 3 }] })
+    }
+    expect(page.gestureOf()).toBe(gesture)
+    expect(swipeCheck).toHaveBeenCalledTimes(8)
+    page.touchMove({ touches: [{ clientX: 300, clientY: 130 }] })
+    page.touchEnd({ changedTouches: [{ clientX: 300, clientY: 130 }] })
+    expect(swipeCheck).toHaveBeenCalledTimes(8)
+    expect(page.listRows).toBe(rows)
+    expect(page.endOn).toBe(false)
+  })
+
   it('enters the tapped set on the first tap, thirty times in a row', async () => {
     const { page, router, sendEvent, state } = listPage()
     page.toggleEx(0)
@@ -83,6 +110,18 @@ describe('choosing a set in the watch action list (W07)', () => {
     expect(router.back).toHaveBeenCalledOnce()
   })
 
+  it('keeps expanded sets visible during a diagonal drag', () => {
+    const { page } = listPage()
+    page.toggleEx(0)
+    page.touchStart({ touches: [{ clientX: 100, clientY: 200 }] })
+    page.touchMove({ touches: [{ clientX: 160, clientY: 151 }] })
+    page.touchEnd({ changedTouches: [{ clientX: 202, clientY: 130 }] })
+    expect(page.expanded).toBe(0)
+    expect(page.endOn).toBe(false)
+    swipe(page, 120, 12)
+    expect(page.endOn).toBe(true)
+  })
+
   it('protects the end-panel buttons from the swipe that opened them', async () => {
     const { page, router } = listPage()
     swipe(page, 130)
@@ -103,9 +142,14 @@ describe('choosing a set in the watch action list (W07)', () => {
     page.touchMove({ touches: [{ clientX: 108, clientY: 260 }] })
     page.touchEnd({ changedTouches: [{ clientX: 110, clientY: 320 }] })
     expect(page.endOn).toBe(false)
-    expect(page.interactionBlocked()).toBe(false)   // a scroll does not block the next tap
+    expect(page.interactionBlocked()).toBe(true)
+    await page.pickRow(page.list[0].rows[1])
+    page.tapExercise(page.list[0])
+    expect(page.expanded).toBe(0)
     expect(router.back).not.toHaveBeenCalled()
     expect(sendEvent).not.toHaveBeenCalled()
+    await tap(page, page.list[0].rows[1])
+    expect(router.back).toHaveBeenCalledOnce()
   })
 
   it('treats a cancelled scroll as finished, without disarming the next tap', async () => {
@@ -138,5 +182,25 @@ describe('choosing a set in the watch action list (W07)', () => {
     await page.pickRow({ exIdx: 5, setIdx: 0 })
     expect(page.hint).toBe('该动作已被删除')
     expect(router.back).toHaveBeenCalledOnce()
+  })
+
+  it('toggles on single taps and jumps to even a completed first set on a double tap', async () => {
+    vi.useFakeTimers()
+    try {
+      const { page, router, state, sendEvent } = listPage()
+      state.setIdx = 2
+      await page.tapExercise(page.list[0])
+      expect(page.expanded).toBe(0)
+      expect(router.back).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(301)
+      await page.tapExercise(page.list[0])
+      expect(page.expanded).toBe(-1)
+      expect(router.back).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(120)
+      await page.tapExercise(page.list[0])
+      expect(state.setIdx).toBe(0)
+      expect(router.back).toHaveBeenCalledOnce()
+      expect(sendEvent).toHaveBeenCalledWith(expect.objectContaining({ t: 'focus', setId: 'a1' }))
+    } finally { vi.useRealTimers() }
   })
 })

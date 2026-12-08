@@ -64,3 +64,21 @@ export const kcalText = kcal => kcal == null ? null : Math.round(kcal).toLocaleS
 // an existing one. Equal versions are idempotent and must not add calories twice.
 export const isSegmentAtLeast = newer
 
+export function applyWatchCalorieSegment(workout, ev) {
+  const calories = finiteKcal(ev.calories)
+  if (calories == null) return false
+  const segments = workout.watchSegments || {}
+  const previous = Object.hasOwn(segments, ev.sid) ? segments[ev.sid] : null
+  if (previous && !isSegmentAtLeast(ev, previous)) return true
+  const seq = finiteKcal(ev.seq)
+  const at = finiteKcal(ev.at)
+  workout.watchSegments = { ...segments, [ev.sid]: {
+    calories: Math.min(100000, calories), avgHr: Number(ev.avgHr) || 0,
+    maxHr: Number(ev.maxHr) || 0, ...(at != null ? { at } : {}),
+    ...(seq != null ? { seq } : {}), source: 'watch_estimate',
+  } }
+  workout.calories = workoutCaloriesOf(workout).kcal
+  workout.calorieSource = 'watch_estimate'
+  return true
+}
+

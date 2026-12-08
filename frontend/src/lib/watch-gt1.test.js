@@ -54,8 +54,7 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     expect(fields.flatMap(n => n.action ? [n.action] : [])).toEqual(['editWeight', 'editReps'])
     const pills = nodes(all.find(n => n.class === 'edit-bar'))
     expect(pills.flatMap(n => n.action ? [n.action] : [])).toEqual(['openSelectedKeypad', 'clearFieldSelection'])
-    expect(fields.filter(n => n.class === 'field-cue').map(n => n.attr.$value))
-      .toEqual([expect.stringContaining('双击键盘'), expect.stringContaining('双击键盘')])
+    expect(fields.some(n => n.class === 'field-cue')).toBe(false)
     expect(root.events.touchcancel).toBe('touchCancel')
   })
   it('replaces the circular primary with arrow / capsule / arrow', () => {
@@ -161,12 +160,17 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     p.confirmEnd()
     expect(p.saveEnd).toHaveBeenCalledOnce()
   })
-  it('resolves Overview jumps inside an atomic transaction using entry identity', async () => {
+  it('opens the first group on a double tap of an Overview card', async () => {
     const {p,ctx}=training('none'); ctx.replayPendingEvents=()=>{}
-    const s=ctx.loadState(); s.workout.exercises.push({entryInstanceId:'row',name:'划船',sets:1,reps:'10'})
-    s.workout.rows.push([{setId:'row-1',w:'30',r:'10',done:false}]);ctx.save(s);p.state=ctx.loadState();p.refresh()
-    await p.jumpOverview(p.overviewRows[1])
-    expect(ctx.loadState().exIdx).toBe(1);expect(p.pageIndex).toBe(1)
+    const s=ctx.loadState(); s.workout.exercises.push({entryInstanceId:'row',name:'划船',sets:2,reps:'10'})
+    s.workout.rows.push([{setId:'row-1',w:'30',r:'10',done:true}, {setId:'row-2',w:'30',r:'10',done:false}]);ctx.save(s);p.state=ctx.loadState();p.refresh()
+    p.pageIndex=0
+    p.tapOverviewExercise(p.overviewRows[1])
+    expect(p.pageIndex).toBe(0)
+    expect(p.overviewRows[1].expanded).toBe(true)
+    await p.tapOverviewExercise(p.overviewRows[1])
+    expect(ctx.loadState()).toMatchObject({ exIdx: 1, setIdx: 0 })
+    expect(p.pageIndex).toBe(1)
     expect(ctx.loadState().pendingEdits.at(-1)).toMatchObject({t:'focus',entryInstanceId:'row',setId:'row-1'})
   })
   it('bundles source-derived vectors without image scripts, fonts or external links', () => {

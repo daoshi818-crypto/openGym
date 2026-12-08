@@ -241,7 +241,7 @@ const V4_EVENT_PAYLOAD = Object.assign(Object.create(null), {
   effort: [...V4_EVENT_TARGET, 'scale', 'value', 'clear', 'effortVersion', 'baseEffortVersion'],
   rest: ['restId', 'startedAt', 'endsAt', 'totalSec', 'leftSec', 'paused', 'seq'],
   pause: ['paused', 'seq'],
-  session_close: ['disposition', 'closedAt'],
+  session_close: ['disposition', 'closedAt', 'calories'],
 })
 
 function sendLiveEvent(event) {

@@ -4,7 +4,7 @@ import { isWarmupRow } from './workout-model.js'
 import { applyWatchEvent, applyWatchEffort, startFromWatch, rememberClose } from './watch-events.js'
 import { resolveWatchTarget } from './watch-identity.js'
 import { pruneWatchClosed } from './watch-retention.js'
-import { finiteKcal, isSegmentAtLeast, workoutCaloriesOf } from './workout-calories.js'
+import { applyWatchCalorieSegment } from './workout-calories.js'
 import { resolveWatchSave } from './watch-recovery.js'
 
 export function endedWatchSession(S, sid) {
@@ -17,25 +17,10 @@ export function endedWatchSession(S, sid) {
 export function applyWatchSummary(S, ev) {
   if (ev?.sid && (ev.phoneLed === true || S.watchClosed?.[ev.sid]?.phoneLedSession === true ||
       (watchSidOf(S.active) === ev.sid && S.active?.watchPhoneSession === true))) return true
-  const calories = finiteKcal(ev?.calories)
-  if (!ev?.sid || calories == null) return false
+  if (!ev?.sid) return false
   const active = S.active && watchSidOf(S.active) === ev.sid ? S.active : null
   const target = active || S.workouts?.find(w => w.watchSid === ev.sid || String(w.start) === ev.sid || w.watchSids?.includes(ev.sid) || w.watchSegments?.[ev.sid])
-  if (!target) return false
-  const segments = target.watchSegments || {}
-  const previous = segments[ev.sid]
-  if (previous && !isSegmentAtLeast(ev, previous)) return true
-  const incomingSeq = finiteKcal(ev.seq)
-  const incomingAt = finiteKcal(ev.at)
-  target.watchSegments = { ...segments, [ev.sid]: {
-    calories: Math.min(100000, calories), avgHr: Number(ev.avgHr) || 0,
-    maxHr: Number(ev.maxHr) || 0, ...(incomingAt != null ? { at: incomingAt } : {}),
-    ...(incomingSeq != null ? { seq: incomingSeq } : {}),
-    source: 'watch_estimate',
-  } }
-  target.calories = workoutCaloriesOf(target).kcal
-  target.calorieSource = 'watch_estimate'
-  return true
+  return !!target && applyWatchCalorieSegment(target, ev)
 }
 
 export function createWatchLifecycle({ getState, update, getTimer, sendEnded, sendSync, sendAck, finish, send = () => {}, rest = () => {}, pause = () => {}, stop = () => {} }) {

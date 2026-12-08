@@ -564,6 +564,11 @@ const pageDefinition = {
     this.effortSwipe = 0
   },
 
+  scrollingOverviewSets() {
+    return this.pageIndex === 0 && !!this.overviewExpanded &&
+      !this.effortOn && !this.setMenuOn && !this.closeMode && !this.lastOpen && !this.finishOn
+  },
+
   touchMove(e) {
     if (!this.touch) return
     const t = e.touches && e.touches[0]
@@ -571,7 +576,11 @@ const pageDefinition = {
       this.touchLast.x = t.clientX; this.touchLast.y = t.clientY
       if (!this.touchAxis) {
         const dx = Math.abs(t.clientX - this.touch.x), dy = Math.abs(t.clientY - this.touch.y)
-        if (Math.max(dx, dy) >= 24) this.touchAxis = dx > dy ? 'x' : 'y'
+        if (Math.max(dx, dy) >= 24) {
+          if (!this.scrollingOverviewSets()) this.touchAxis = dx > dy ? 'x' : 'y'
+          else if (dx >= dy * 1.5) this.touchAxis = 'x'
+          else if (dy >= 24) this.touchAxis = 'y'
+        }
       }
     }
   },
@@ -588,6 +597,8 @@ const pageDefinition = {
     this.resetTouchTracking()
     if (axisAtRelease || (end && Math.max(Math.abs(end.x - start.x), Math.abs(end.y - start.y)) >= 24)) {
       this.fieldTapOf(null)
+      const owner = this.sessionModel || this
+      owner.exerciseTap = null
       this.trailingTapBlockedUntil = Date.now() + 400
     }
     if (!end) return
@@ -609,16 +620,23 @@ const pageDefinition = {
     if (this.finishOn) { if (dy > 60) this.closeFinish(); return }
     const axis = axisAtRelease || (Math.abs(dx) > Math.abs(dy) ? 'x' : 'y')
     if (axis === 'x') {
+      // A list drag can start sideways and still finish mostly vertical.
+      if (this.scrollingOverviewSets() && (Math.abs(dx) < 75 || Math.abs(dx) < Math.abs(dy) * 1.5)) return
       this.clearFieldSelection()
       this.pageIndex = (this.pageIndex + (dx < 0 ? 1 : 2)) % 3
-      if (this.pageIndex === 2 && typeof readSessionHr === 'function') this.tickMetrics(true)
       this.focusCrown()
     } else if (this.pageIndex === 2) this.stepMetrics(dy < 0 ? 1 : -1)
     // Vertical gestures belong to the visible native list; horizontal swipes navigate pages.
   },
 
   resetTouchTracking() { this.touch = null; this.touchLast = null; this.touchAxis = null },
-  touchCancel() { this.fieldTapOf(null); this.resetTouchTracking() },
+  touchCancel() {
+    this.fieldTapOf(null)
+    const owner = this.sessionModel || this
+    owner.exerciseTap = null
+    if (this.pageIndex === 0 && this.touch) this.trailingTapBlockedUntil = Date.now() + 400
+    this.resetTouchTracking()
+  },
 
   closeMenu() { this.menuOn = false },
   continueTraining() { this.leaveChoice = false },
@@ -2116,16 +2134,19 @@ const pageDefinition = {
     this.tickClock(true)
   },
   // These map existing business state to the official views; they do not mutate it.
-  displayRows(name, rows) {
-    const current = this[name]
+  displayRows(name, rows, target = this) {
+    const current = target[name]
     if (!Array.isArray(current) || current.length !== rows.length || rows.some((row, i) => row.key !== current[i].key)) {
-      this[name] = rows
+      target[name] = rows
       return
     }
     // Reuse proxy identities. Replacing five zone objects every two seconds
     // otherwise grows the native Page's strong reactiveMap for an entire workout.
     rows.forEach((row, i) => {
-      for (const key of Object.keys(row)) if (current[i][key] !== row[key]) current[i][key] = row[key]
+      for (const key of Object.keys(row)) {
+        if (key === 'sets') this.displayRows(key, row[key], current[i])
+        else if (current[i][key] !== row[key]) current[i][key] = row[key]
+      }
     })
   },
   updateOfficialViews(s = this.stateOf(), next) {
@@ -2136,10 +2157,11 @@ const pageDefinition = {
     }
     let done = 0, total = 0
     const unit = s.weightUnit || 'kg'
-    this.displayRows('overviewRows', s.workout.exercises.map((ex, i) => {
+    const exercises = s.workout.exercises
+    this.displayRows('overviewRows', exercises.map((ex, i) => {
       const rows = s.workout.rows[i] || [], n = rows.filter(r => r.done).length
       done += n; total += rows.length
-      const partner = this.supersetPartner(s, i)
+      const grouped = ex.sg && (exercises[i - 1]?.sg === ex.sg || exercises[i + 1]?.sg === ex.sg)
       const key = ex.entryInstanceId || String(i)
       const expanded = this.overviewExpanded === key
       const timed = this.isTimed(ex)
@@ -2160,7 +2182,7 @@ const pageDefinition = {
           current: i === s.exIdx && j === s.setIdx,
         }
       }) : EMPTY_SETS
-      return { key, index: i, name: ex.name, count: n + '/' + rows.length + (partner ? ' · 超级组' : ''),
+      return { key, index: i, name: ex.name, count: n + '/' + rows.length + (grouped ? ' · 超级组' : ''),
         current: i === s.exIdx, finished: rows.length > 0 && n === rows.length, expanded, sets }
     }))
     this.doneTotal = done + '/' + total
@@ -2196,37 +2218,34 @@ const pageDefinition = {
     this.overviewExpanded = this.overviewExpanded === item.key ? '' : item.key
     this.updateOfficialViews()
   },
+  tapOverviewExercise(item) {
+    if (this.interactionBlocked() || this.localCommitPending || !item) return
+    const owner = this.sessionModel || this
+    const last = owner.exerciseTap, at = Date.now()
+    if (last?.key === item.key && at >= last.at && at - last.at <= 300) {
+      owner.exerciseTap = null
+      return this.jumpOverviewSet({ exKey: item.key, exIdx: item.index, setIdx: 0 })
+    }
+    owner.exerciseTap = { key: item.key, at }
+    this.toggleOverviewEx(item)
+  },
   async jumpOverviewSet(setRow) {
     if (this.interactionBlocked() || this.localCommitPending || !setRow) return
+    const owner = this.sessionModel || this
+    owner.exerciseTap = null
     this.markActivity()
     const exKey = setRow.exKey, setId = setRow.setId, fallbackIdx = setRow.exIdx, fallbackSet = setRow.setIdx
     return commitPageAction(this, function() {
       const s = this.stateOf()
       let index = s.workout.exercises.findIndex(ex => (ex.entryInstanceId || '') === exKey)
-      if (index < 0 && Number.isInteger(fallbackIdx) && s.workout.exercises[fallbackIdx]) index = fallbackIdx
+      if (index < 0 && String(fallbackIdx) === exKey && !s.workout.exercises[fallbackIdx]?.entryInstanceId) index = fallbackIdx
       if (index < 0) throw new Error('该动作已被删除')
       const rows = s.workout.rows[index] || []
-      let set = setId ? rows.findIndex(r => r.setId === setId) : -1
-      if (set < 0 && Number.isInteger(fallbackSet) && rows[fallbackSet]) set = fallbackSet
-      if (set < 0 || !rows[set]) throw new Error('该组已被删除')
+      const set = setId ? rows.findIndex(r => r.setId === setId) : fallbackSet
+      if (!Number.isInteger(set) || !rows[set]) throw new Error('该组已被删除')
       s.exIdx = index; s.setIdx = set; s.focusAt = Date.now()
       this.autoFocusEx = index; this.autoFocusSet = set; this.autoFocusIgnoreUntil = 0
       stageSessionEvent(s, { t: 'focus', sid: s.sid, entryInstanceId: s.workout.exercises[index].entryInstanceId, setId: rows[set].setId, ex: index, set: set + 1, at: s.focusAt, source: 'watch' })
-      this.clearFieldSelection(); this.pageIndex = 1; this.refresh()
-    }, { commitSessionAction, loadState, replayPendingEvents, pageDefinition })
-  },
-  async jumpOverview(item) {
-    if (this.interactionBlocked() || this.localCommitPending) return
-    // Overview jumps may cross exercises and may happen during rest. Resolve the
-    // durable entry identity inside the transaction, never use the old row index.
-    const id = item.key
-    return commitPageAction(this, function() {
-      const s = this.stateOf(), index = s.workout.exercises.findIndex(ex => (ex.entryInstanceId || '') === id)
-      if (index < 0) throw new Error('该动作已被删除')
-      const rows = s.workout.rows[index] || [], set = Math.max(0, rows.findIndex(r => !r.done))
-      if (!rows[set]) return
-      s.exIdx = index; s.setIdx = set; s.focusAt = Date.now()
-      stageSessionEvent(s, { t: 'focus', sid: s.sid, entryInstanceId: id, setId: rows[set].setId, ex: index, set: set + 1, at: s.focusAt, source: 'watch' })
       this.clearFieldSelection(); this.pageIndex = 1; this.refresh()
     }, { commitSessionAction, loadState, replayPendingEvents, pageDefinition })
   },
@@ -2375,7 +2394,7 @@ const pageDefinition = {
     if (!force && this.syncSecond === second) return
     this.syncSecond = second
     const failed = persistenceStatus().failed || storageStatus().failed
-    const physicalQueue = pendingCount(), sync = synchronizationStatus(), n = sync.pending
+    const sync = synchronizationStatus(), n = sync.pending
     const syncWarning = !!(failed || sync.phonePending > 0 || n > 0)
     const syncLabel = failed ? '存储失败，请保留应用' : sync.phonePending > 0 ? '待确认 ' + sync.phonePending + ' 条' : n > 0 ? '待上传 ' + n + ' 条' : ''
     if (this.syncWarning !== syncWarning) this.syncWarning = syncWarning
@@ -2558,14 +2577,34 @@ export default pageDefinition
   <div class="pager" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !setMenuOn }}">
     <div class="screen overview-screen" show="{{ pageIndex === 0 }}">
       <list class="overview-scroll"><list-item type="overview-title" class="overview-head"><div class="overview-head-row"><div class="overview-head-copy"><text class="overview-eyebrow" style="color: {{ accentColor }};">{{ allFinished ? '全部完成' : '训练进行中 · ' + overviewPercentLabel }}</text><text class="overview-name">{{ finishName }}</text></div><div class="overview-prog-pill"><text class="overview-prog-text" style="color: {{ accentColor }};">{{ doneTotal }}</text></div></div><div class="overview-prog-track"><div class="overview-prog-fill" style="width: {{ overviewProgress }}; background-color: {{ accentColor }};"></div></div></list-item>
-        <list-item type="exercise" class="overview-row {{ item.current ? 'overview-current' : item.finished ? 'overview-done' : '' }}" style="border-color: {{ item.current ? accentColor : item.finished ? '#1E1E22' : '#26262A' }};" for="{{ item in overviewRows }}" tid="key"><div class="overview-top"><div class="overview-rail" if="{{ item.current }}" style="background-color: {{ accentColor }};"></div><div class="overview-main" onclick="jumpOverview(item)"><div class="exercise-mark {{ item.current ? 'mark-current' : item.finished ? 'mark-done' : '' }}"><image class="mark-icon" src="/common/icons/wear-play-accent.svg" if="{{ item.current }}" /><image class="mark-icon" src="/common/icons/wear-check.svg" if="{{ !item.current && item.finished }}" /><text class="mark-index" if="{{ !item.current && !item.finished }}">{{ item.index + 1 }}</text></div><div class="overview-copy"><text class="overview-ex {{ item.finished ? 'muted' : '' }}">{{ item.name }}</text><text class="overview-count" style="color: {{ item.current ? accentColor : '#8D8D93' }};">{{ item.count }}</text></div></div><div class="overview-toggle {{ item.expanded ? 'overview-toggle-open' : '' }}" style="border-color: {{ item.expanded ? accentColor : '#2C2C30' }};" onclick="toggleOverviewEx(item)"><image class="overview-chevron" src="{{ item.expanded ? '/common/icons/chevron-up.svg' : '/common/icons/chevron-down.svg' }}" /></div></div><div class="overview-sets" if="{{ item.expanded }}"><div class="overview-set-row {{ setRow.current ? 'overview-set-current' : '' }}" style="border-color: {{ setRow.current ? accentColor : '#242428' }};" for="{{ setRow in item.sets }}" tid="key" onclick="jumpOverviewSet(setRow)"><text class="overview-set-no {{ setRow.done ? 'overview-set-done' : '' }}" style="color: {{ setRow.done ? '#8D8D93' : accentColor }};">{{ setRow.no }}</text><text class="overview-set-txt {{ setRow.done ? 'muted' : '' }}">{{ setRow.txt }}</text><image class="overview-set-check" src="/common/icons/wear-check.svg" if="{{ setRow.done }}" /></div></div></list-item>
+        <list-item type="exercise" class="overview-row {{ item.current ? 'overview-current' : item.finished ? 'overview-done' : '' }}" style="border-color: {{ item.current ? accentColor : item.finished ? '#1E1E22' : '#26262A' }};" for="{{ item in overviewRows }}" tid="key">
+          <div class="overview-top" onclick="tapOverviewExercise(item)">
+            <div class="overview-rail" if="{{ item.current }}" style="background-color: {{ accentColor }};"></div>
+            <div class="exercise-mark {{ item.current ? 'mark-current' : item.finished ? 'mark-done' : '' }}">
+              <image class="mark-icon" src="/common/icons/wear-play-accent.svg" if="{{ item.current }}" />
+              <image class="mark-icon" src="/common/icons/wear-check.svg" if="{{ !item.current && item.finished }}" />
+              <text class="mark-index" if="{{ !item.current && !item.finished }}">{{ item.index + 1 }}</text>
+            </div>
+            <div class="overview-copy">
+              <text class="overview-ex {{ item.finished ? 'muted' : '' }}">{{ item.name }}</text>
+              <text class="overview-count" style="color: {{ item.current ? accentColor : '#8D8D93' }};">{{ item.count }}</text>
+            </div>
+          </div>
+          <div class="overview-sets" if="{{ item.expanded }}">
+            <div class="overview-set-row {{ setRow.current ? 'overview-set-current' : '' }}" style="border-color: {{ setRow.current ? accentColor : '#242428' }};" for="{{ setRow in item.sets }}" tid="key" onclick="jumpOverviewSet(setRow)">
+              <text class="overview-set-no {{ setRow.done ? 'overview-set-done' : '' }}" style="color: {{ setRow.done ? '#8D8D93' : accentColor }};">{{ setRow.no }}</text>
+              <text class="overview-set-txt {{ setRow.done ? 'muted' : '' }}">{{ setRow.txt }}</text>
+              <image class="overview-set-check" src="/common/icons/wear-check.svg" if="{{ setRow.done }}" />
+            </div>
+          </div>
+        </list-item>
         <list-item type="overview-actions" class="overview-actions"><text class="quiet sync-line" if="{{ closeError || syncLabel }}">{{ closeError || syncLabel }}</text><input class="finish-button" style="border-color: {{ accentColor }}; color: {{ accentColor }};" type="button" value="结束训练" onclick="askEnd" /><input class="row-button danger" type="button" value="放弃训练" onclick="askAbandon" /></list-item>
       </list>
     </div>
     <div class="screen live-screen" show="{{ pageIndex === 1 }}">
       <div class="training-content" if="{{ !isRest }}">
         <div class="set-lines"><div class="ex-head"><text class="ex-name" onclick="openExercises">{{ exName }}</text><div class="set-menu-btn" onclick="openSetMenu"><image class="set-menu-icon" src="/common/icons/wear-settings.svg" /></div></div><div class="place-row"><text class="place place-notice" if="{{ inputNotice }}">{{ inputNotice }}</text><div class="set-meta-left" if="{{ !inputNotice }}"><div class="set-pill {{ rowDone ? 'set-pill-done' : '' }}" style="border-color: {{ rowDone ? accentColor : '#2A2A2E' }};" onclick="openSetMenu"><text class="place" style="color: {{ rowDone ? accentColor : '#D1D1D6' }};">{{ setBadgeLabel + (rowDone ? ' · 完成' : '') }}</text></div><div class="meta-dots" if="{{ setDots.length > 1 }}"><div class="meta-dot {{ dot.current ? 'meta-dot-cur' : '' }}" style="background-color: {{ dot.current ? accentColor : dot.done ? '#4F6E1C' : '#3A3A3E' }};" for="{{ dot in setDots }}" tid="key" onclick="pickSetDot(dot)"></div></div></div><text class="rem-text" if="{{ !inputNotice }}">{{ remainingLabel }}</text></div>
-        <div class="inputs" if="{{ !holdActive }}"><div class="field {{ selectedField === 'w' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'w' ? accentColor : '#2C2C30' }};" onclick="editWeight"><div class="field-top"><text class="field-label" style="color: {{ selectedField === 'w' ? accentColor : '#8E8E93' }};">重量 · {{ weightSuffix }}</text><div class="field-mode-pill" if="{{ selectedField === 'w' }}"><text class="field-mode-text" style="color: {{ accentColor }};">旋钮中</text></div></div><div class="field-number"><text class="fval {{ weightNum.length > 4 ? 'long-value' : '' }}" style="color: {{ selectedField === 'w' ? accentColor : '#F5F5F7' }};">{{ weightNum }}</text></div><text class="field-cue" style="color: {{ selectedField === 'w' ? accentColor : '#636366' }};">{{ selectedField === 'w' ? '单击取消 · 双击键盘' : '单击表冠 · 双击键盘' }}</text></div><div class="field {{ selectedField === 'r' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'r' ? accentColor : '#2C2C30' }};" onclick="editReps"><div class="field-top"><text class="field-label" style="color: {{ selectedField === 'r' ? accentColor : '#8E8E93' }};">{{ repsSuffix === '秒' ? '保持 · s' : '次数' }}</text><div class="field-mode-pill" if="{{ selectedField === 'r' }}"><text class="field-mode-text" style="color: {{ accentColor }};">旋钮中</text></div></div><div class="field-number"><text class="fval {{ repsNum.length > 4 ? 'long-value' : '' }}" style="color: {{ selectedField === 'r' ? accentColor : '#F5F5F7' }};">{{ repsNum }}</text></div><text class="field-cue" style="color: {{ selectedField === 'r' ? accentColor : '#636366' }};">{{ selectedField === 'r' ? '单击取消 · 双击键盘' : '单击表冠 · 双击键盘' }}</text></div></div>
+        <div class="inputs" if="{{ !holdActive }}"><div class="field {{ selectedField === 'w' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'w' ? accentColor : '#2C2C30' }};" onclick="editWeight"><div class="field-top"><text class="field-label" style="color: {{ selectedField === 'w' ? accentColor : '#8E8E93' }};">重量 · {{ weightSuffix }}</text><div class="field-mode-pill" if="{{ selectedField === 'w' }}"><text class="field-mode-text" style="color: {{ accentColor }};">旋钮中</text></div></div><div class="field-number"><text class="fval {{ weightNum.length > 4 ? 'long-value' : '' }}" style="color: {{ selectedField === 'w' ? accentColor : '#F5F5F7' }};">{{ weightNum }}</text></div></div><div class="field {{ selectedField === 'r' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'r' ? accentColor : '#2C2C30' }};" onclick="editReps"><div class="field-top"><text class="field-label" style="color: {{ selectedField === 'r' ? accentColor : '#8E8E93' }};">{{ repsSuffix === '秒' ? '保持 · s' : '次数' }}</text><div class="field-mode-pill" if="{{ selectedField === 'r' }}"><text class="field-mode-text" style="color: {{ accentColor }};">旋钮中</text></div></div><div class="field-number"><text class="fval {{ repsNum.length > 4 ? 'long-value' : '' }}" style="color: {{ selectedField === 'r' ? accentColor : '#F5F5F7' }};">{{ repsNum }}</text></div></div></div>
         <div class="hold-box" if="{{ holdActive }}"><text class="hold-time {{ holdWarn ? 'rest-warning' : '' }}" style="color: {{ holdWarn ? '#FF9F0A' : '#FFFFFF' }};">{{ holdLabel }}</text><div class="hold-track"><div class="hold-fill" style="width: {{ holdPercent }}; background-color: {{ holdWarn ? '#FF9F0A' : accentColor }};"></div></div></div>
         <div class="edit-bar" if="{{ selectedField && !holdActive }}"><div class="edit-pill edit-pill-key" onclick="openSelectedKeypad"><text class="edit-pill-text"># 键盘</text></div><div class="edit-pill edit-pill-cancel" onclick="clearFieldSelection"><text class="edit-pill-text edit-pill-muted">取消</text></div></div>
         <text class="last-text" if="{{ !selectedField && !holdActive && lastOn }}">{{ lastLine }}</text><text class="quiet done-effort" if="{{ !selectedField && effortEntryOn && rowDone }}" onclick="openEffort">{{ effortEntryText }}</text></div>
@@ -2653,12 +2692,11 @@ export default pageDefinition
 .overview-prog-track { width: 312px; height: 7px; border-radius: 4px; background-color: #232429; margin-top: 10px; }
 .overview-prog-fill { height: 7px; border-radius: 4px; background-color: #A3E635; }
 .quiet { color: #8D8D93; font-size: 19px; line-height: 26px; text-align: center; lines: 2; }
-.overview-row { width: 340px; min-height: 64px; padding: 10px 12px; background-color: #1C1C1E; border-radius: 20px; margin-bottom: 8px; flex-direction: column; border-width: 1px; border-color: #26262A; }
+.overview-row { width: 340px; min-height: 64px; background-color: #1C1C1E; border-radius: 20px; margin-bottom: 8px; flex-direction: column; border-width: 1px; border-color: #26262A; }
 .overview-current { background-color: #18240B; border-width: 2px; border-color: #A3E635; }
 .overview-done { background-color: #111114; border-color: #1E1E22; }
-.overview-top { width: 314px; min-height: 44px; flex-direction: row; align-items: center; }
+.overview-top { width: 100%; min-height: 62px; padding: 10px 12px; flex-direction: row; align-items: center; }
 .overview-rail { width: 5px; height: 34px; border-radius: 3px; background-color: #A3E635; margin-right: 8px; }
-.overview-main { flex: 1; min-width: 0px; flex-direction: row; align-items: center; }
 .exercise-mark { width: 32px; height: 32px; border-radius: 16px; background-color: #2C2C2E; align-items: center; justify-content: center; margin-right: 10px; }
 .mark-current { background-color: #24340E; }
 .mark-done { background-color: #1D2612; }
@@ -2667,10 +2705,7 @@ export default pageDefinition
 .overview-copy { flex: 1; min-width: 0px; flex-direction: column; }
 .overview-ex { font-size: 20px; font-weight: bold; color: #FFFFFF; lines: 2; text-overflow: ellipsis; }
 .overview-count { font-size: 15px; color: #8D8D93; }
-.overview-toggle { width: 36px; height: 36px; border-radius: 18px; background-color: #2C2C2E; border-width: 1px; border-color: #2C2C30; align-items: center; justify-content: center; margin-left: 8px; }
-.overview-toggle-open { background-color: #1E290D; }
-.overview-chevron { width: 18px; height: 18px; }
-.overview-sets { width: 314px; flex-direction: column; margin-top: 8px; padding-top: 8px; border-top-width: 1px; border-top-color: #2C2C30; }
+.overview-sets { width: 314px; flex-direction: column; align-self: center; padding-top: 8px; padding-bottom: 10px; border-top-width: 1px; border-top-color: #2C2C30; }
 .overview-set-row { width: 314px; height: 42px; padding: 0px 10px; border-radius: 12px; background-color: #141416; border-width: 1px; border-color: #242428; flex-direction: row; align-items: center; margin-bottom: 5px; }
 .overview-set-current { background-color: #1D260C; }
 .overview-set-no { width: 40px; font-size: 15px; font-weight: bold; color: #A3E635; lines: 1; }
@@ -2711,7 +2746,6 @@ export default pageDefinition
 .field-number { width: 145px; height: 64px; flex-direction: row; align-items: center; justify-content: center; }
 .fval { height: 64px; line-height: 62px; font-size: 54px; color: #F5F5F7; font-weight: bold; max-width: 145px; lines: 1; }
 .long-value { font-size: 28px; }
-.field-cue { width: 100%; height: 18px; line-height: 18px; font-size: 12px; text-align: center; lines: 1; }
 .edit-bar { width: 340px; height: 34px; margin-top: 6px; flex-direction: row; align-items: center; justify-content: space-between; }
 .edit-pill { height: 34px; padding: 0px 10px; border-radius: 17px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C30; align-items: center; justify-content: center; }
 .edit-pill-key { background-color: #232429; border-color: #3A3A40; }
