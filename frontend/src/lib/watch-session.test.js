@@ -75,6 +75,18 @@ describe('watch lifecycle outside the training route', () => {
     expect(st.workouts[0].calories).toBe(12)
   })
 
+  it('applies saved close-ack calories only for the exact sid and event id', () => {
+    const st = { workouts: [{ ...history(), watchSid: 'watch-close-1' }], active: null,
+      watchClosed: { 'watch-close-1': { sid: 'watch-close-1', eventId: 'close-event-1', disposition: 'saved' } } }
+    const app = lifecycle(st)
+    app.receive({ t: 'session_close_ack', sid: 'watch-close-1', eventId: 'stale', calories: 90, closedAt: 20 })
+    expect(st.workouts[0].calories).toBeUndefined()
+    app.receive({ t: 'session_close_ack', sid: 'watch-close-1', eventId: 'close-event-1', calories: 90, closedAt: 20, avgHr: 110, maxHr: 145, minutes: 12 })
+    app.receive({ t: 'session_close_ack', sid: 'watch-close-1', eventId: 'close-event-1', calories: 90, closedAt: 20, avgHr: 110, maxHr: 145, minutes: 12 })
+    expect(st.workouts[0].calories).toBe(90)
+    expect(st.workouts[0].watchSegments['watch-close-1']).toMatchObject({ calories: 90, avgHr: 110, maxHr: 145 })
+  })
+
   it('rejects malformed energy and does not overwrite newer summaries with old retries', () => {
     const st = { workouts: [history()] }
     expect(applyWatchSummary(st, { sid: '1000', calories: -1 })).toBe(false)

@@ -54,7 +54,16 @@ export function createWatchLifecycle({ getState, update, getTimer, sendEnded, se
       return true
     }
     if (ev.t === 'session_close_ack') {
-      update(s => { const close = s.watchClosed?.[ev.sid]; if (close && (!ev.eventId || close.eventId === ev.eventId)) { close.acknowledgedAt = Date.now(); if (!Object.values(s.watchPendingSaves || {}).some(e => e.sid === ev.sid)) delete close.entries } })
+      update(s => {
+        const close = s.watchClosed?.[ev.sid]
+        if (!close || (ev.eventId && close.eventId !== ev.eventId)) return
+        if (ev.eventId && close.eventId === ev.eventId && close.disposition === 'saved' && extractWatchCalories(ev) != null) {
+          const target = s.workouts?.find(w => w.watchSid === ev.sid || String(w.start) === ev.sid || w.watchSids?.includes(ev.sid) || w.watchSegments?.[ev.sid])
+          if (target) applyWatchCalorieSegment(target, { ...ev, at: ev.closedAt || ev.at })
+        }
+        close.acknowledgedAt = Date.now()
+        if (!Object.values(s.watchPendingSaves || {}).some(e => e.sid === ev.sid)) delete close.entries
+      })
       return true
     }
     if (ev.t === 'session_close') {

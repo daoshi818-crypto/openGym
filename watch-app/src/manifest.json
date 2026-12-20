@@ -22,7 +22,10 @@
     { "name": "blueos.bluexlink.connectionManager" },
     { "name": "system.resident" },
     { "name": "service.exchange" },
-    { "name": "system.event" }
+    { "name": "system.event" },
+    { "name": "system.package" },
+    { "name": "system.app" },
+    { "name": "system.am" }
   ],
   "permissions": [
     { "name": "watch.permission.READ_HEALTH_DATA" }
@@ -34,6 +37,33 @@
       "Workout": { "component": "index", "followHand": "disable" },
       "ExerciseList": { "component": "index", "followHand": "disable" },
       "Summary": { "component": "index" }
+    },
+    "widgets": {
+      "widgets/TrainingCard": {
+        "type": "js",
+        "name": "openGym 训练",
+        "description": "快捷查看当前训练进度、休息倒计时与最近训练摘要",
+        "component": "index",
+        "features": [
+          { "name": "blueos.storage.storage" }
+        ],
+        "minCardPlatformVersion": 2000,
+        "versionCode": 1,
+        "versionName": "1.0",
+        "targetManufacturers": ["vivo"],
+        "sizes": ["2x2", "2x1"],
+        "deviceTypeList": ["watch"],
+        "previewImages": [
+          {
+            "size": "2x2",
+            "images": ["/widgets/TrainingCard/assets/preview-2x2.png"]
+          },
+          {
+            "size": "2x1",
+            "images": ["/widgets/TrainingCard/assets/preview-2x1.png"]
+          }
+        ]
+      }
     }
   }
 }

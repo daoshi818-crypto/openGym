@@ -1025,14 +1025,27 @@ export function startServer(h) {
       serial(async () => {
         if (!current() || !['saved', 'discarded'].includes(msg.disposition)) return
         const state = loadState('rpc')
+        let closedSession = null
         if (state.active && state.sid === msg.sid && state.sessionOrigin === 'phone' && state.protocolVersion === 4) {
           const result = await commitLocalClose(msg.sid, msg.disposition, Number(msg.closedAt) || Date.now(), { remote: true, isCurrent: current })
           if (!result.ok || !current()) return
+          closedSession = result.session
           runtime().phoneSessionPresence = null
           drainV4Live(r)
           r.handlers.onEnded?.(msg)
         }
-        if (current()) sendControl({ t: 'session_close_ack', sid: msg.sid, eventId: msg.eventId, protocolVersion: 4, linkEpoch: epoch })
+        if (current()) {
+          const summary = msg.disposition === 'saved'
+            ? (closedSession?.sid === msg.sid ? closedSession : readStored('summary_last'))
+            : null
+          const metrics = summary?.sid === msg.sid ? {
+            closedAt: summary.endedAt || Number(msg.closedAt) || Date.now(), calories: summary.calories,
+            kcal: summary.calories, watchCalories: summary.calories, avgHr: summary.avgHr,
+            maxHr: summary.maxHr, minutes: summary.minutes, sampleCount: summary.sampleCount,
+            sampledDurationMs: summary.sampledDurationMs,
+          } : {}
+          sendControl({ t: 'session_close_ack', sid: msg.sid, eventId: msg.eventId, protocolVersion: 4, linkEpoch: epoch, ...metrics })
+        }
       })
       return
     }

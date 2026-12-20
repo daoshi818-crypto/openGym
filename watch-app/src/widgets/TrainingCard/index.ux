@@ -1,0 +1,254 @@
+<script>
+import storage from '@blueos.storage.storage'
+import router from '@blueos.app.appmanager.router'
+import { projectCard } from './card-model.js'
+
+const keys = {
+  session: 'session_state',
+  summary: 'summary_last',
+  conflict: 'phone_session_conflict_v1',
+  notice: 'last_notice',
+}
+
+function read(key) {
+  try { return storage.getSync({ key }) } catch (e) { return null }
+}
+
+export default {
+  data: { card: projectCard() },
+
+  onInit() { this.refresh() },
+  onShow() {
+    this.cardVisible = true
+    this.refresh()
+  },
+  onHide() {
+    this.cardVisible = false
+    this.stopTimer()
+  },
+  onDestroy() { this.onHide() },
+
+  refresh() {
+    const card = projectCard({
+      session: read(keys.session),
+      summary: read(keys.summary),
+      conflict: read(keys.conflict),
+      notice: read(keys.notice),
+    })
+    this.card = card
+    const interval = this.cardVisible ? (card.mode === 'rest' ? 1000 : card.mode === 'active' ? 15000 : 0) : 0
+    if (interval && interval === this.cardInterval) return
+    this.stopTimer()
+    if (interval) {
+      const page = this
+      this.cardInterval = interval
+      this.cardTimer = setInterval(function () { if (page.cardVisible) page.refresh() }, interval)
+    }
+  },
+  stopTimer() {
+    if (this.cardTimer != null) clearInterval(this.cardTimer)
+    this.cardTimer = null
+    this.cardInterval = 0
+  },
+  openApp() {
+    const uri = this.card.route
+    try { router.push({ uri: 'hap://app/com.zcode.gymtimer' + uri }) }
+    catch (e) { router.push({ uri }) }
+  },
+}
+</script>
+
+<template>
+  <div class="card-shell">
+    <div class="surface" style="border-color: {{ card.mode === 'conflict' || card.restWarn ? '#5A3B08' : '#26282E' }};">
+      <div class="header">
+        <image if="{{ card.mode === 'idle' }}" class="logo" src="/widgets/TrainingCard/assets/logo.svg" />
+        <div if="{{ card.mode !== 'idle' &amp;&amp; card.mode !== 'complete' }}" class="signal-halo"
+          style="background-color: {{ card.restWarn || card.mode === 'conflict' || card.mode === 'paused' ? '#2A1D06' : '#22271D' }};">
+          <div class="signal-dot" style="background-color: {{ card.tone }};"></div>
+        </div>
+        <div if="{{ card.mode === 'complete' }}" class="check-mark" style="background-color: {{ card.accent }};">
+          <image class="check-icon" src="/widgets/TrainingCard/assets/check.svg" />
+        </div>
+        <text class="status-label" style="color: {{ card.mode === 'idle' ? '#8E8E93' : card.tone }};">{{ card.status }}</text>
+        <image if="{{ card.mode === 'conflict' }}" class="alert" src="/widgets/TrainingCard/assets/alert.svg" />
+        <div if="{{ card.badge }}" class="{{ card.hasHeart ? 'badge heart-badge' : 'badge' }}">
+          <image if="{{ card.hasHeart }}" class="heart" src="/widgets/TrainingCard/assets/heart.svg" />
+          <text class="badge-label" style="color: {{ card.badgeColor }};">{{ card.badge }}</text>
+        </div>
+      </div>
+
+      <div class="content">
+        <div class="body">
+          <div if="{{ card.mode === 'rest' }}" class="section rest-section">
+            <text class="countdown" style="color: {{ card.restWarn ? card.tone : '#F5F5F7' }};">{{ card.countdown }}</text>
+            <div class="track rest-track" style="background-color: {{ card.restWarn ? '#2A1D06' : '#272A30' }};">
+              <div class="fill" style="width: {{ card.progressWidth }}; background-color: {{ card.tone }};"></div>
+            </div>
+            <div if="{{ card.nextTitle }}" class="next">
+              <div class="next-stripe" style="background-color: {{ card.tone }};"></div>
+              <text class="next-label">下组</text>
+              <text class="next-name">{{ card.nextTitle }}</text>
+              <text if="{{ card.nextPrescription }}" class="next-value">{{ card.nextPrescription }}</text>
+            </div>
+          </div>
+
+          <div if="{{ card.mode === 'active' }}" class="section">
+            <text class="title exercise">{{ card.title }}</text>
+            <div class="prescription-row">
+              <text class="set-chip">{{ card.group }}</text>
+              <text if="{{ card.prescription }}" class="prescription">{{ card.prescription }}</text>
+            </div>
+            <div class="progress">
+              <div class="track progress-track">
+                <div class="fill" style="width: {{ card.progressWidth }}; background-color: {{ card.tone }};"></div>
+              </div>
+              <text class="progress-label">{{ card.progress }}</text>
+            </div>
+          </div>
+
+          <div if="{{ card.mode === 'paused' || card.mode === 'complete' }}" class="section">
+            <text class="title">{{ card.title }}</text>
+            <text if="{{ card.detail }}" class="focused">{{ card.detail }}</text>
+            <text if="{{ card.metricTime }}" class="elapsed">{{ card.metricTime }}</text>
+            <div if="{{ card.progress }}" class="track finish-track">
+              <div class="fill" style="width: {{ card.progressWidth }}; background-color: {{ card.tone }};"></div>
+            </div>
+          </div>
+
+          <div if="{{ card.mode === 'summary' }}" class="section">
+            <text class="title">{{ card.title }}</text>
+            <div class="metrics">
+              <div class="metric duration-metric">
+                <text class="metric-label">时长</text>
+                <text class="metric-value duration">{{ card.metricTime }}</text>
+              </div>
+              <div class="metric">
+                <text class="metric-label">{{ card.metricLabel }}</text>
+                <text class="metric-value">{{ card.metricValue }}</text>
+              </div>
+            </div>
+          </div>
+
+          <div if="{{ card.mode === 'idle' || card.mode === 'conflict' }}" class="section">
+            <text class="title hero">{{ card.title }}</text>
+            <text class="description">{{ card.detail }}</text>
+          </div>
+        </div>
+
+        <div class="action action-{{ card.actionStyle }}" onclick="openApp"
+          style="background-color: {{ card.actionStyle === 'solid' ? card.accent : card.actionStyle === 'warning' ? '#2A1D06' : card.actionStyle === 'outline' ? '#1B2115' : card.actionStyle === 'neutral' ? '#202228' : '#111316' }}; border-color: {{ card.actionStyle === 'solid' || card.actionStyle === 'outline' ? card.accent : card.actionStyle === 'warning' ? '#5A3B08' : card.actionStyle === 'neutral' ? '#3D414A' : '#111316' }};">
+          <text class="action-label" style="color: {{ card.actionStyle === 'solid' ? card.accentInk : card.actionStyle === 'warning' ? card.tone : card.actionStyle === 'outline' ? card.accent : '#F5F5F7' }};">{{ card.action }}</text>
+          <image if="{{ card.actionStyle === 'solid' }}" class="arrow" src="/widgets/TrainingCard/assets/arrow.svg" />
+          <image if="{{ card.actionStyle !== 'solid' }}" class="arrow" src="/widgets/TrainingCard/assets/arrow-muted.svg" />
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style>
+.card-shell {
+  width: 100%; height: 100%; padding: 14px; background-color: #000000; flex-direction: column;
+}
+.surface {
+  width: 100%; height: 100%; padding: 16px; flex-direction: column; overflow: hidden;
+  border-radius: 26px; border-width: 1px; border-color: #26282E; background-color: #111316;
+}
+.header { width: 100%; height: 30px; align-items: center; flex-shrink: 0; }
+.logo { width: 27px; height: 20px; object-fit: contain; margin-right: 8px; }
+.signal-halo { width: 18px; height: 18px; border-radius: 9px; align-items: center; justify-content: center; margin-right: 7px; }
+.signal-dot { width: 8px; height: 8px; border-radius: 4px; }
+.check-mark { width: 20px; height: 20px; border-radius: 10px; align-items: center; justify-content: center; margin-right: 7px; }
+.check-icon { width: 12px; height: 12px; }
+.alert { width: 20px; height: 20px; }
+.status-label { flex: 1; font-size: 15px; font-weight: bold; lines: 1; text-overflow: ellipsis; }
+.badge { max-width: 122px; padding: 3px 8px; border-radius: 12px; align-items: center; }
+.heart-badge { background-color: #1E1113; border-width: 1px; border-color: #3A1B1E; }
+.heart { width: 13px; height: 13px; margin-right: 5px; }
+.badge-label { font-size: 14px; font-weight: bold; lines: 1; text-overflow: ellipsis; }
+.content { flex: 1; width: 100%; flex-direction: column; }
+.body { flex: 1; width: 100%; flex-direction: column; justify-content: center; }
+.section { width: 100%; flex-direction: column; }
+.title { width: 100%; color: #F5F5F7; font-size: 25px; font-weight: bold; lines: 2; text-overflow: ellipsis; }
+.exercise { font-size: 22px; }
+.hero { font-size: 32px; }
+.description { width: 100%; margin-top: 10px; color: #8E8E93; font-size: 16px; lines: 2; text-overflow: ellipsis; }
+.focused { width: 100%; margin-top: 5px; color: #8E8E93; font-size: 16px; lines: 1; text-overflow: ellipsis; }
+.elapsed { width: 100%; margin-top: 9px; color: #FFD60A; font-size: 18px; font-weight: bold; lines: 1; text-overflow: ellipsis; }
+.countdown { width: 100%; font-size: 52px; font-weight: bold; lines: 1; text-overflow: ellipsis; }
+.track { width: 100%; height: 6px; border-radius: 3px; background-color: #272A30; overflow: hidden; }
+.fill { height: 100%; border-radius: 3px; }
+.rest-track { height: 7px; border-radius: 4px; margin-top: 8px; }
+.finish-track { margin-top: 12px; }
+.next {
+  width: 100%; height: 39px; padding: 0 9px; margin-top: 12px;
+  align-items: center; border-radius: 11px; background-color: #191B20;
+}
+.next-stripe { width: 3px; height: 15px; border-radius: 2px; margin-right: 7px; }
+.next-label { color: #8E8E93; font-size: 13px; margin-right: 8px; lines: 1; text-overflow: ellipsis; }
+.next-name { flex: 1; color: #F5F5F7; font-size: 14px; font-weight: bold; lines: 1; text-overflow: ellipsis; }
+.next-value { max-width: 52%; margin-left: 6px; color: #F5F5F7; font-size: 13px; lines: 1; text-overflow: ellipsis; }
+.prescription-row { width: 100%; margin-top: 12px; align-items: center; }
+.set-chip {
+  max-width: 48%; padding: 4px 8px; border-radius: 8px; background-color: #222429;
+  color: #A8A8AE; font-size: 14px; lines: 1; text-overflow: ellipsis;
+}
+.prescription { flex: 1; margin-left: 9px; color: #F5F5F7; font-size: 19px; font-weight: bold; lines: 1; text-overflow: ellipsis; }
+.progress { width: 100%; margin-top: 12px; align-items: center; }
+.progress-track { flex: 1; }
+.progress-label { max-width: 42%; margin-left: 9px; color: #8E8E93; font-size: 13px; lines: 1; text-overflow: ellipsis; }
+.metrics { width: 100%; margin-top: 10px; }
+.metric {
+  flex: 1; flex-direction: column; padding: 9px; border-radius: 11px;
+  background-color: #191B20; border-width: 1px; border-color: #26282E;
+}
+.duration-metric { margin-right: 8px; }
+.metric-label { width: 100%; color: #8E8E93; font-size: 12px; lines: 1; text-overflow: ellipsis; }
+.metric-value { width: 100%; margin-top: 3px; color: #F5F5F7; font-size: 18px; font-weight: bold; lines: 1; text-overflow: ellipsis; }
+.duration { color: #FFD60A; }
+.action {
+  width: 100%; height: 52px; padding: 0 16px; border-radius: 26px; border-width: 1px;
+  align-items: center; justify-content: center; flex-shrink: 0;
+}
+.action-label { font-size: 17px; font-weight: bold; lines: 1; text-overflow: ellipsis; }
+.arrow { width: 15px; height: 15px; margin-left: 6px; }
+.action-link { justify-content: space-between; padding: 0 3px; }
+
+@media (max-height: 210) {
+  .card-shell { padding: 10px 14px; }
+  .surface { padding: 10px 12px; }
+  .header { height: 24px; }
+  .status-label { font-size: 14px; }
+  .badge-label { font-size: 13px; }
+  .content { flex-direction: row; align-items: center; }
+  .body { width: 0; height: 100%; }
+  .title { font-size: 19px; lines: 1; }
+  .hero { font-size: 23px; }
+  .description { display: none; }
+  .focused { font-size: 14px; margin-top: 2px; }
+  .elapsed { font-size: 14px; margin-top: 3px; }
+  .countdown { font-size: 35px; }
+  .rest-track { height: 5px; margin-top: 2px; }
+  .finish-track { margin-top: 5px; }
+  .next { height: 22px; padding: 0 4px; margin-top: 5px; border-radius: 6px; }
+  .next-stripe { height: 11px; margin-right: 4px; }
+  .next-label { font-size: 11px; margin-right: 4px; }
+  .next-name { font-size: 12px; }
+  .next-value { margin-left: 4px; font-size: 11px; }
+  .prescription-row { margin-top: 5px; }
+  .set-chip { padding: 3px 5px; font-size: 11px; }
+  .prescription { margin-left: 5px; font-size: 15px; }
+  .progress { margin-top: 3px; }
+  .progress-label { font-size: 11px; margin-left: 5px; }
+  .metrics { margin-top: 5px; }
+  .metric { padding: 4px 5px; border-radius: 7px; }
+  .duration-metric { margin-right: 5px; }
+  .metric-label { font-size: 10px; }
+  .metric-value { margin-top: 1px; font-size: 13px; }
+  .action { width: 94px; height: 46px; margin-left: 9px; padding: 0 7px; border-radius: 23px; }
+  .action-label { font-size: 13px; }
+  .arrow { width: 12px; height: 12px; margin-left: 3px; }
+  .action-link { width: 103px; padding: 0 2px; }
+}
+</style>

@@ -3,7 +3,7 @@ const fs = require('node:fs'), path = require('node:path'), cp = require('node:c
 const crypto = require('node:crypto'), assert = require('node:assert/strict')
 const { unzip, verify } = require('./verify-blueos-signature.cjs')
 const legacyWatchCertificate = 'aa3efdb2dda048973fa214e8c61fd3a4702551ea445db6c4b3a5b1e16634210f'
-const currentWatchCertificate = '2a9f1c5574254575fd6d772a41059260b35060e51339afad7b88148c64902561'
+const currentWatchCertificate = 'ce60d6662be91247e53fc199946e23dbc11fff61d8edbff69bde9416b5cbe5ac'
 const root = path.resolve(__dirname, '../..')
 const matrix = JSON.parse(fs.readFileSync(path.join(root, 'watch-app/releases/targets.json'), 'utf8'))
 const current = JSON.parse(fs.readFileSync(path.join(root, 'watch-app/src/manifest.json'), 'utf8'))

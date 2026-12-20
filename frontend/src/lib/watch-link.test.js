@@ -16,8 +16,10 @@ const native = vi.hoisted(() => ({
   sendPlan: vi.fn(), sendEvent: vi.fn(), openWatchApp: vi.fn(),
   drainInbox: vi.fn(), completeInbox: vi.fn(),
   loadSyncTransfer: vi.fn(), saveSyncTransfer: vi.fn(),
+  waitLang: Promise.resolve(),
 }))
 vi.mock('./mobile.js', () => ({ MOBILE: true, isAndroid: async () => true }))
+vi.mock('./i18n.js', () => ({ waitForLangReady: () => native.waitLang }))
 vi.mock('@capacitor/core', () => ({ registerPlugin: () => native }))
 
 let link
@@ -36,6 +38,7 @@ beforeEach(async () => {
   native.getVersion.mockResolvedValue({ initialized: true })
   native.drainInbox.mockReset().mockResolvedValue({ events: [], pending: 0 })
   native.completeInbox.mockReset().mockResolvedValue({})
+  native.waitLang = Promise.resolve()
   link = await import('./watch-link.js')
 })
 
@@ -64,6 +67,16 @@ describe('watch app and plan delivery', () => {
     expect(sent.exercises[0].lastTime).toEqual(lastTime)
     expect(sent.effortScale).toBe('rir')
     expect(sent.capabilities).toEqual({ setEffort: 1 })
+  })
+  it('holds background plan replay until the active language pack is ready', async () => {
+    let ready
+    native.waitLang = new Promise(resolve => { ready = resolve })
+    const publication = link.pushPlanToWatch(workout('Localized'), 'locale-sid')
+    await Promise.resolve(); await Promise.resolve()
+    expect(native.sendPlan).not.toHaveBeenCalled()
+    ready()
+    await publication
+    expect(native.sendPlan).toHaveBeenCalledOnce()
   })
   it('confirms the training shortcut only after a same-session business receipt', async () => {
     native.isSupported.mockResolvedValue({ available: true })

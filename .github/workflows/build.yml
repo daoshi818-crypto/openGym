@@ -85,6 +85,8 @@ jobs:
             openGym.apk.sha256
             watch-app/releases/opengym-watch-${{ env.WATCH_VERSION }}.rpk
             watch-app/releases/opengym-watch-${{ env.WATCH_VERSION }}.rpk.sha256
+            watch-app/releases/opengym-watch-${{ env.WATCH_VERSION }}-sysapp.rpk
+            watch-app/releases/opengym-watch-${{ env.WATCH_VERSION }}-sysapp.rpk.sha256
             watch-app/releases/opengym-watch-round-${{ env.WATCH_ROUND_VERSION }}.rpk
             watch-app/releases/opengym-watch-round-${{ env.WATCH_ROUND_VERSION }}.rpk.sha256
             watch-app/releases/targets.json

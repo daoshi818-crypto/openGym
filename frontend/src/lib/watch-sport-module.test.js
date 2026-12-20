@@ -71,10 +71,10 @@ describe('BlueOS strength sport module', () => {
     const badge = await import('../../../watch-app/src/lib/watchface-badge.js')
     badge.showWatchfaceBadge(); badge.showWatchfaceBadge()
     expect(publish).toHaveBeenCalledOnce()
-    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ eventName: 'common.event.TEMPSTATUS_OPEN', options: { params: expect.objectContaining({ appName: 'com.vivo.sport', type: 'APP' }) } }))
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ eventName: 'common.event.TEMPSTATUS_OPEN', options: expect.objectContaining({ permissions: ['com.vivo.launcher'], params: expect.objectContaining({ appName: 'com.vivo.sport', type: 'APP' }) }) }))
     badge.hideWatchfaceBadge(); badge.hideWatchfaceBadge()
     expect(publish).toHaveBeenCalledTimes(2)
-    expect(publish).toHaveBeenLastCalledWith({ eventName: 'common.event.TEMPSTATUS_CLOSE', options: { params: { appName: 'com.vivo.sport' } } })
+    expect(publish).toHaveBeenLastCalledWith({ eventName: 'common.event.TEMPSTATUS_CLOSE', options: { permissions: ['com.vivo.launcher'], params: { appName: 'com.vivo.sport' } } })
   })
   it('keeps positive native calories when a report later says zero', async () => {
     const receive = vi.fn()

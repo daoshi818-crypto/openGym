@@ -51,33 +51,44 @@ const subs = new Set()
 const notify = () => { subs.forEach(f => f()) }
 let lastShowEn = undefined
 let lastEnOnly = undefined
+let languageLoad = Promise.resolve()
+let languageRequest = 0
+let requestedLang = null
 
-export async function setLang(l, showEn, enOnly) {
+export function waitForLangReady() { return languageLoad }
+
+export function setLang(l, showEn, enOnly) {
   if (!LANGS[l]) l = 'en'
   const show = showEn !== false
   const only = enOnly === true
   // Both display switches participate in the early-exit, so toggling the parens or the
   // English-only switch re-applies state even when l did not change.
-  if (l === getLang() && getVersion() > 0 && show === lastShowEn && only === lastEnOnly) return
+  if (l === getLang() && l === requestedLang && getVersion() > 0 && show === lastShowEn && only === lastEnOnly) return languageLoad
   // A derived locale (de-CH) ships no packs of its own: it loads its base language's and
   // transforms the strings on the way through. `l` stays the selected language throughout, so
   // dateLocale() still reports de-CH and formats numbers Swiss-style.
   lastShowEn = show
   lastEnOnly = only
+  requestedLang = l
+  const request = ++languageRequest
   const base = baseLang(l)
-  let dict = {}, instr = null, exerciseNames = null
-  try { dict = base === 'en' ? {} : (await localePacks['../locales/' + base + '.js']()).default } catch (e) { dict = {} }
-  try { instr = base === 'en' || !INSTR_LANGS.includes(base) ? null : (await instrPacks['../instr/' + base + '.js']()).default } catch (e) { instr = null }
-  try {
-    exerciseNames = base === 'en' || !EXERCISE_NAME_LANGS.includes(base)
-      ? null
-      : (await exerciseNamePacks['../exercise-names/' + base + '.js']()).default
-  } catch (e) { exerciseNames = null }
-  _setLangState(l, derivePack(l, dict), derivePack(l, instr), derivePack(l, exerciseNames), show, only)
-  if (detailsLoaded) loadDetails()
-  document.documentElement.lang = l
-  document.documentElement.dir = RTL_LANGS.has(l) ? 'rtl' : 'ltr'
-  notify()
+  languageLoad = (async () => {
+    let dict = {}, instr = null, exerciseNames = null
+    try { dict = base === 'en' ? {} : (await localePacks['../locales/' + base + '.js']()).default } catch (e) { dict = {} }
+    try { instr = base === 'en' || !INSTR_LANGS.includes(base) ? null : (await instrPacks['../instr/' + base + '.js']()).default } catch (e) { instr = null }
+    try {
+      exerciseNames = base === 'en' || !EXERCISE_NAME_LANGS.includes(base)
+        ? null
+        : (await exerciseNamePacks['../exercise-names/' + base + '.js']()).default
+    } catch (e) { exerciseNames = null }
+    if (request !== languageRequest) return
+    _setLangState(l, derivePack(l, dict), derivePack(l, instr), derivePack(l, exerciseNames), show, only)
+    if (detailsLoaded) loadDetails()
+    document.documentElement.lang = l
+    document.documentElement.dir = RTL_LANGS.has(l) ? 'rtl' : 'ltr'
+    notify()
+  })()
+  return languageLoad
 }
 
 // Re-renders the subscribing component (and its children) whenever the language changes.

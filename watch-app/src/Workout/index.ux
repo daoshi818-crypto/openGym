@@ -35,6 +35,12 @@ const NUMBER_IDLE_MS = 350
 const NUMBER_DOUBLE_TAP_MS = 300
 const IDLE_PROMPT_MS = 20 * 60 * 1000
 const EMPTY_SETS = []
+const MUSIC_WIDGET_URI = 'hap://app/com.vivo.atommusic/pages/atomMusic'
+
+function loadSystemEvent() {
+  try { if (typeof $app_require$ === 'function') return $app_require$('@app-module/system.event') } catch {}
+  try { return typeof requireModule === 'function' ? requireModule('system.event') : null } catch { return null }
+}
 
 function numberTargetIsCurrent(state, target) {
   const found = rowTarget(state, target)
@@ -182,6 +188,7 @@ const pageDefinition = {
     kcalLabel: '0',
     volumeLabel: '0',
     pageIndex: 1, metricIndex: 0, metricKind: 'numbers', metricPages: [{key:'numbers'}, {key:'effort'}, {key:'muscles'}], hasPulse: false, overviewRows: [], effortChips: [], metricEfforts: [],
+    musicWidgetSrc: '',
     doneTotal: '0/0', nextOfficial: '', hrNumber: '--', hrAverage: '--', hrMaximum: '--', hrMinimum: '--',
     zoneRows: [], hasAge: false, muscleRows: [], muscleMore: 0, muscleEmpty: '还没有组',
     restPercent: '100%', restWarn: false,
@@ -251,10 +258,15 @@ const pageDefinition = {
     this.restCrownTimer = null
     this.restCrownDirty = false
     this.visible = true
+    this.screenOff = false
+    this.screenEvtIds = []
+    this.overviewDirty = true
+    this.metricsDirty = true
     this.effortTarget = null
     this.effortBaseVersion = 0
     this.effortScaleAtOpen = 'none'
 
+    this.subscribeScreenEvents()
     this.bindRpc()
 
     runtime().startSportModule?.(s)
@@ -277,10 +289,10 @@ const pageDefinition = {
   },
 
   onShow() {
-    runtime().hideWatchfaceBadge?.()
     this.logInteraction('page_show')
     this.resetInteraction()
     this.visible = true
+    this.screenOff = false
     this.needsRefresh = false
     // Keypad/动作列表独立读取并保存会话，返回训练页时重新读取，确保重量立即回显。
     const latest = loadState()
@@ -390,13 +402,51 @@ const pageDefinition = {
     if (this.finishOn) { this.closeFinish(); return true }
     if (this.closeMode) this.cancelClose()
     else if (this.menuOn) this.menuOn = false
-    else if (this.pageIndex !== 1) this.pageIndex = 1
-    else this.pageIndex = 0
+    else if (this.pageIndex !== 1) this.setPageIndex(1)
+    else this.setPageIndex(0)
     return true
   },
-  showCurrent() { this.pageIndex = 1; this.focusCrown() },
+  setPageIndex(idx) {
+    if (this.pageIndex !== idx) this.pageIndex = idx
+    if (idx === 0 && this.overviewDirty) this.updateOverviewView(this.stateOf())
+    if (idx === 2 && this.metricsDirty) this.updateMetricsView(this.stateOf())
+    if (idx === 3 && !this.musicWidgetSrc) this.musicWidgetSrc = MUSIC_WIDGET_URI
+  },
+  subscribeScreenEvents() {
+    const evt = loadSystemEvent()
+    if (!evt || typeof evt.subscribe !== 'function') return
+    this.unsubscribeScreenEvents()
+    const ids = []
+    try {
+      ids.push(evt.subscribe({
+        eventName: 'usual.event.SCREEN_OFF',
+        callback: () => {
+          this.screenOff = true
+          if (this.timer) { clearInterval(this.timer); this.timer = null; this.clockPeriod = 0 }
+        },
+      }))
+      ids.push(evt.subscribe({
+        eventName: 'usual.event.SCREEN_PRE_ON_C',
+        callback: () => {
+          this.screenOff = false
+          if (this.visible === false || this.closeSaving) return
+          this.reconcileRestClock()
+          this.syncClockTimer()
+          this.tickClock(true)
+        },
+      }))
+    } catch {}
+    this.screenEvtIds = ids.filter(Boolean)
+  },
+  unsubscribeScreenEvents() {
+    const evt = loadSystemEvent()
+    if (!evt || typeof evt.unsubscribe !== 'function' || !Array.isArray(this.screenEvtIds)) return
+    for (const id of this.screenEvtIds) { try { evt.unsubscribe({ id }) } catch {} }
+    this.screenEvtIds = []
+  },
+  showCurrent() { this.setPageIndex(1); this.focusCrown() },
   openMenu() { this.clearFieldSelection(); this.menuOn = true; this.leaveChoice = false },
-  openActions() { this.clearFieldSelection(); this.pageIndex = 0; this.menuOn = false },
+  openActions() { this.clearFieldSelection(); this.setPageIndex(0); this.menuOn = false },
   resetInteraction() {
     this.logInteraction('interaction_reset')
     this.clearFieldSelection()
@@ -521,6 +571,7 @@ const pageDefinition = {
   },
 
   onDestroy() {
+    this.unsubscribeScreenEvents()
     const numbers = this.flushNumberDraft()
     const rpcOwner = this.sessionModel || this
     if (typeof rpcOwner.rpcDetach === 'function') rpcOwner.rpcDetach()
@@ -631,7 +682,7 @@ const pageDefinition = {
       // A list drag can start sideways and still finish mostly vertical.
       if (this.scrollingOverviewSets() && (Math.abs(dx) < 75 || Math.abs(dx) < Math.abs(dy) * 1.5)) return
       this.clearFieldSelection()
-      this.pageIndex = (this.pageIndex + (dx < 0 ? 1 : 2)) % 3
+      this.setPageIndex((this.pageIndex + (dx < 0 ? 1 : 3)) % 4)
       this.focusCrown()
     } else if (this.pageIndex === 2) this.stepMetrics(dy < 0 ? 1 : -1)
     // Vertical gestures belong to the visible native list; horizontal swipes navigate pages.
@@ -1996,10 +2047,14 @@ const pageDefinition = {
     }
   },
 
+  setProp(key, value) {
+    if (this[key] !== value) this[key] = value
+  },
+
   refreshView(diagnostic = null) {
     const current = this.stateOf(), s = this.withDotPreview(current)
     if (s !== current) this.stateOf(s)
-    this.weightUnit = s?.weightUnit || 'kg'
+    this.setProp('weightUnit', s?.weightUnit || 'kg')
     if (!s || !s.workout) return
     if (this.freezeCloseView()) return
     this.reconcileRestClock()
@@ -2009,7 +2064,7 @@ const pageDefinition = {
     }
     this.updateAutoFocusLock(s)
     this.setRestScreenLock(this.visible !== false && !!s.restUntil)
-    this.rowDone = this.isDoneRowCur()
+    this.setProp('rowDone', this.isDoneRowCur())
     const ex = s.workout.exercises[s.exIdx]
     const row = s.workout.rows[s.exIdx] && s.workout.rows[s.exIdx][s.setIdx]
     if (this.fieldTarget && !numberTargetIsCurrent(s, this.fieldTarget)) this.clearFieldSelection()
@@ -2017,31 +2072,31 @@ const pageDefinition = {
     if (tap && !numberTargetIsCurrent(s, tap.target)) this.fieldTapOf(null)
     const cursorKey = s.sid + ':' + (ex && ex.entryInstanceId || s.exIdx) + ':' + (row && row.setId || s.setIdx)
     this.refreshSetDots(cursorKey === this.dotCursorKey ? this.dotPage : undefined); this.dotCursorKey = cursorKey
-    this.exName = ex ? ex.name : ''
+    this.setProp('exName', ex ? ex.name : '')
     const accent = typeof s.accent === 'string' && /^#[0-9a-f]{6}$/i.test(s.accent) ? s.accent : '#A3E635'
     const accentInk = typeof s.accentInk === 'string' && /^#[0-9a-f]{6}$/i.test(s.accentInk) ? s.accentInk : '#0C0E12'
-    if (this.accentColor !== accent) this.accentColor = accent
-    if (this.accentInk !== accentInk) this.accentInk = accentInk
+    this.setProp('accentColor', accent)
+    this.setProp('accentInk', accentInk)
     const exerciseRows = s.workout.rows[s.exIdx] || []
-    this.remainingLabel = '余 ' + exerciseRows.filter(r => !r.done).length + ' 组'
+    this.setProp('remainingLabel', '余 ' + exerciseRows.filter(r => !r.done).length + ' 组')
     const tag = this.rowTag(row)
     const partner = this.supersetPartner(s, s.exIdx)
-    this.setBadgeLabel = ex ? (tag ? tag + ' · ' : '') + '第 ' + (s.setIdx + 1) + ' / ' + exerciseRows.length + ' 组' + (partner ? ' · ' + partner : '') : ''
-    this.groupLabel = ex ? (tag ? tag + ' · ' : '') + '第 ' + (s.setIdx + 1) + ' 组，共 ' + exerciseRows.length + ' 组' + (partner ? ' · 超级组: ' + partner : '') : ''
-    this.weightVal = row && row.w !== '' && row.w != null ? row.w + ' ' + (s.weightUnit || 'kg') : '—'
-    this.repsVal = row && row.r !== '' && row.r != null ? row.r + (this.isTimed(ex) ? ' 秒' : ' 次') : '—'
+    this.setProp('setBadgeLabel', ex ? (tag ? tag + ' · ' : '') + '第 ' + (s.setIdx + 1) + '/' + exerciseRows.length + ' 组' + (partner ? ' · ' + partner : '') : '')
+    this.setProp('groupLabel', ex ? (tag ? tag + ' · ' : '') + '第 ' + (s.setIdx + 1) + ' 组，共 ' + exerciseRows.length + ' 组' + (partner ? ' · 超级组: ' + partner : '') : '')
+    this.setProp('weightVal', row && row.w !== '' && row.w != null ? row.w + ' ' + (s.weightUnit || 'kg') : '—')
+    this.setProp('repsVal', row && row.r !== '' && row.r != null ? row.r + (this.isTimed(ex) ? ' 秒' : ' 次') : '—')
     // 数值与单位分开渲染：数字大、单位弱一级。
-    this.weightNum = row && row.w !== '' && row.w != null ? String(row.w) : '—'
-    this.weightSuffix = s.weightUnit || 'kg'
-    this.repsNum = row && row.r !== '' && row.r != null ? String(row.r) : '—'
-    this.repsSuffix = this.isTimed(ex) ? '秒' : '次'
-    this.holdTimed = !!(this.isTimed(ex) && row && !row.done && Number(row.r) > 0)
+    this.setProp('weightNum', row && row.w !== '' && row.w != null ? String(row.w) : '—')
+    this.setProp('weightSuffix', s.weightUnit || 'kg')
+    this.setProp('repsNum', row && row.r !== '' && row.r != null ? String(row.r) : '—')
+    this.setProp('repsSuffix', this.isTimed(ex) ? '秒' : '次')
+    this.setProp('holdTimed', !!(this.isTimed(ex) && row && !row.done && Number(row.r) > 0))
     if (this.holdActive && (!this.holdTarget || this.holdTarget.setId !== row?.setId || row?.done || s.pausedAt || s.restUntil)) this.resetHold()
     this.updateNumbers()
-    this.isRest = !!s.restUntil
+    this.setProp('isRest', !!s.restUntil)
     if (s.restUntil && s.restStartedAt) this.restStartAt = s.restStartedAt
-    this.paused = !!s.pausedAt
-    this.pauseLabel = this.paused ? '继续训练' : '暂停训练'
+    this.setProp('paused', !!s.pausedAt)
+    this.setProp('pauseLabel', this.paused ? '继续训练' : '暂停训练')
 
     // 完成后游标已前进；休息提示优先展示当前待做组，避免跳过一组。
     const next = row && !row.done ? { exIdx: s.exIdx, setIdx: s.setIdx } : nextUndone(s)
@@ -2052,12 +2107,15 @@ const pageDefinition = {
     const { totalSets, doneSets, completedVolume, completed } = summarizeWorkoutRows(s.workout)
     if (diagnostic) diagnostic.summaryDuration = Math.max(0, Date.now() - summaryStartedAt)
     this.checkCompletion(totalSets, doneSets)
-    this.setProgressLabel = '完成 ' + doneSets + ' / 剩余 ' + Math.max(0, totalSets - doneSets) + ' 组'
-    this.volumeLabel = this.formatVolume(completedVolume)
-    this.restProgLabel = '完成 ' + doneSets + '/' + totalSets + ' 组'
-    this.restExerciseName = completed
-      ? s.workout.exercises[completed.exIdx].name
-      : this.exName
+    this.setProp('doneTotal', doneSets + '/' + totalSets)
+    const rawPct = totalSets > 0 ? Math.round(doneSets * 100 / totalSets) : 0
+    this.setProp('overviewPercentLabel', rawPct + '%')
+    this.setProp('overviewProgress', (totalSets > 0 ? (doneSets > 0 ? Math.max(4, rawPct) : 0) : 0) + '%')
+    this.setProp('nextOfficial', next ? s.workout.exercises[next.exIdx].name + '，第 ' + (next.setIdx + 1) + ' 组' : '所有组已完成')
+    this.setProp('setProgressLabel', '完成 ' + doneSets + ' / 剩余 ' + Math.max(0, totalSets - doneSets) + ' 组')
+    this.setProp('volumeLabel', this.formatVolume(completedVolume))
+    this.setProp('restProgLabel', '完成 ' + doneSets + '/' + totalSets + ' 组')
+    this.setProp('restExerciseName', completed ? s.workout.exercises[completed.exIdx].name : this.exName)
     if (next) {
       const ne = s.workout.exercises[next.exIdx]
       const nr = s.workout.rows[next.exIdx][next.setIdx]
@@ -2137,7 +2195,10 @@ const pageDefinition = {
       + (lastDoneKind && lastDoneValue != null ? formatEffort(lastDoneValue) : '未填写')
 
     const officialViewsStartedAt = Date.now()
-    this.updateOfficialViews(s, next)
+    this.overviewDirty = true
+    this.metricsDirty = true
+    if (this.pageIndex === 0 || !this.overviewRows.length || this.overviewExpanded) this.updateOverviewView(s)
+    if (this.pageIndex === 2) this.updateMetricsView(s)
     if (this.setMenuOn) this.refreshSetMenu(s)
     if (diagnostic) diagnostic.officialViewDuration = Math.max(0, Date.now() - officialViewsStartedAt)
     this.syncClockTimer()
@@ -2159,12 +2220,9 @@ const pageDefinition = {
       }
     })
   },
-  updateOfficialViews(s = this.stateOf(), next) {
+  updateOverviewView(s = this.stateOf()) {
     if (!s?.workout) return
-    if (next === undefined) {
-      const row = s.workout.rows[s.exIdx]?.[s.setIdx]
-      next = row && !row.done ? { exIdx: s.exIdx, setIdx: s.setIdx } : nextUndone(s)
-    }
+    this.overviewDirty = false
     let done = 0, total = 0
     const unit = s.weightUnit || 'kg'
     const exercises = s.workout.exercises
@@ -2195,12 +2253,15 @@ const pageDefinition = {
       return { key, index: i, name: ex.name, count: n + '/' + rows.length + (grouped ? ' · 超级组' : ''),
         current: i === s.exIdx, finished: rows.length > 0 && n === rows.length, expanded, sets }
     }))
-    this.doneTotal = done + '/' + total
+    this.setProp('doneTotal', done + '/' + total)
     const rawPct = total > 0 ? Math.round(done * 100 / total) : 0
-    this.overviewPercentLabel = rawPct + '%'
-    const nextOverviewProgress = (total > 0 ? (done > 0 ? Math.max(4, rawPct) : 0) : 0) + '%'
-    if (this.overviewProgress !== nextOverviewProgress) this.overviewProgress = nextOverviewProgress
-    this.nextOfficial = next ? s.workout.exercises[next.exIdx].name + '，第 ' + (next.setIdx + 1) + ' 组' : '所有组已完成'
+    this.setProp('overviewPercentLabel', rawPct + '%')
+    this.setProp('overviewProgress', (total > 0 ? (done > 0 ? Math.max(4, rawPct) : 0) : 0) + '%')
+  },
+  updateMetricsView(s = this.stateOf()) {
+    if (!s?.workout) return
+    this.metricsDirty = false
+    const done = s.workout.rows.reduce((sum, rows) => sum + (rows || []).filter(r => r.done).length, 0)
     // Effort.chips / Og.effortColor: the exact four shortcuts from upstream.
     this.displayRows('effortChips', (this.effortScale === 'rpe' ? [10, 9, 8, 7] : [0, 1, 2, 3]).map((value, i) => ({
       key: String(value), value, label: this.effortScale === 'rpe' && value === 7 ? '≤7' : this.effortScale === 'rir' && value === 3 ? '3+' : String(value), cls: ['band-0','band-2','band-3','band-4'][i] })))
@@ -2209,8 +2270,18 @@ const pageDefinition = {
       return { key: ex.entryInstanceId || String(i), name: ex.name, value: values.length ? (values.reduce((a,b) => a+b, 0) / values.length).toFixed(1) : null }
     }).filter(r => r.value != null).slice(-4))
     const muscles = muscleView(s.workout)
-    this.displayRows('muscleRows', muscles.rows); this.muscleMore = muscles.more
-    this.muscleEmpty = done > 0 ? '该动作暂无肌群数据' : '还没有组'
+    this.displayRows('muscleRows', muscles.rows); this.setProp('muscleMore', muscles.more)
+    this.setProp('muscleEmpty', done > 0 ? '该动作暂无肌群数据' : '还没有组')
+  },
+  updateOfficialViews(s = this.stateOf(), next) {
+    if (!s?.workout) return
+    if (next === undefined) {
+      const row = s.workout.rows[s.exIdx]?.[s.setIdx]
+      next = row && !row.done ? { exIdx: s.exIdx, setIdx: s.setIdx } : nextUndone(s)
+    }
+    this.updateOverviewView(s)
+    this.setProp('nextOfficial', next ? s.workout.exercises[next.exIdx].name + '，第 ' + (next.setIdx + 1) + ' 组' : '所有组已完成')
+    this.updateMetricsView(s)
   },
   stepMetrics(d) {
     this.metricIndex = Math.max(0, Math.min(this.metricPages.length - 1, this.metricIndex + d))
@@ -2256,7 +2327,7 @@ const pageDefinition = {
       s.exIdx = index; s.setIdx = set; s.focusAt = Date.now()
       this.autoFocusEx = index; this.autoFocusSet = set; this.autoFocusIgnoreUntil = 0
       stageSessionEvent(s, { t: 'focus', sid: s.sid, entryInstanceId: s.workout.exercises[index].entryInstanceId, setId: rows[set].setId, ex: index, set: set + 1, at: s.focusAt, source: 'watch' })
-      this.clearFieldSelection(); this.pageIndex = 1; this.refresh()
+      this.clearFieldSelection(); this.setPageIndex(1); this.refresh()
     }, { commitSessionAction, loadState, replayPendingEvents, pageDefinition })
   },
   rateChip(item) {
@@ -2294,7 +2365,7 @@ const pageDefinition = {
   },
 
   syncClockTimer() {
-    if (this.visible === false) return
+    if (this.visible === false || this.screenOff) return
     // The UI displays whole seconds; 500ms keeps expiry responsive without rendering the
     // complete watch page four times a second during every rest interval.
     const period = (this.stateOf() && this.stateOf().restUntil) || this.holdActive ? 500 : 1000
@@ -2305,7 +2376,7 @@ const pageDefinition = {
   },
 
   tickClock(force) {
-    if (this.visible === false || this.closeSaving || this.stateOf()?.closeIntent) return
+    if (this.visible === false || this.screenOff || this.closeSaving || this.stateOf()?.closeIntent) return
     // 评分层先判目标是否还有效：会话被结束/组被撤销时 this.stateOf() 可能已经变成 blank。
     if (this.effortOn) {
       if (!this.effortTargetValid()) { this.effortOn = false; this.effortNotice = '目标组已变化，已停止编辑' }
@@ -2317,11 +2388,13 @@ const pageDefinition = {
     const clockLabel = String(currentTime.getHours()).padStart(2, '0') + ':' + String(currentTime.getMinutes()).padStart(2, '0')
     if (this.clockLabel !== clockLabel) this.clockLabel = clockLabel
     if (Date.now() - (s.segmentStartedAt || s.startedAt) >= 21600000) { loadState(); this.onRemoteEnded(); return }
-    const elapsed = Math.max(0, (s.pausedAt || Date.now()) - s.startedAt - (s.pausedMs || 0))
-    const mins = Math.floor(elapsed / 60000)
-    const secs = Math.floor((elapsed % 60000) / 1000)
-    const elapsedLabel = mins + ':' + String(secs).padStart(2, '0')
-    if (this.elapsedLabel !== elapsedLabel) this.elapsedLabel = elapsedLabel
+    if (force || this.pageIndex === 2) {
+      const elapsed = Math.max(0, (s.pausedAt || Date.now()) - s.startedAt - (s.pausedMs || 0))
+      const mins = Math.floor(elapsed / 60000)
+      const secs = Math.floor((elapsed % 60000) / 1000)
+      const elapsedLabel = mins + ':' + String(secs).padStart(2, '0')
+      if (this.elapsedLabel !== elapsedLabel) this.elapsedLabel = elapsedLabel
+    }
 
     if (this.holdActive && this.holdUntil) {
       const holdLeft = Math.ceil((this.holdUntil - Date.now()) / 1000)
@@ -2374,23 +2447,25 @@ const pageDefinition = {
       const hrLabel = hrNumber !== '--' ? '心率 ' + hrNumber : '心率 --'
       if (this.hrLabel !== hrLabel) this.hrLabel = hrLabel
       if (this.hrIsRecent !== hrIsRecent) this.hrIsRecent = hrIsRecent
-      this.updateMetricPages(!!s.hr?.count)
-      const hrAverage = s.hr?.count ? String(Math.round(s.hr.sum / s.hr.count)) : '--'
-      const hrMaximum = s.hr?.max ? String(s.hr.max) : '--'
-      const hrMinimum = s.hr?.min ? String(s.hr.min) : '--'
       if (this.hrNumber !== hrNumber) this.hrNumber = hrNumber
-      if (this.hrAverage !== hrAverage) this.hrAverage = hrAverage
-      if (this.hrMaximum !== hrMaximum) this.hrMaximum = hrMaximum
-      if (this.hrMinimum !== hrMinimum) this.hrMinimum = hrMinimum
-      const hrCount = s.hr?.count || 0
-      const birthYear = s.profile?.birthYear || 0
-      if (force || this.pageIndex === 2 || hrCount !== this.zoneHrCount || birthYear !== this.zoneBirthYear) {
-        this.zoneHrCount = hrCount
-        this.zoneBirthYear = birthYear
-        const zones = zoneView(s.hr, s.profile?.birthYear)
-        const hasAge = zones.max != null
-        if (this.hasAge !== hasAge) this.hasAge = hasAge
-        this.displayRows('zoneRows', zones.rows)
+      if (force || this.pageIndex === 2) {
+        this.updateMetricPages(!!s.hr?.count)
+        const hrAverage = s.hr?.count ? String(Math.round(s.hr.sum / s.hr.count)) : '--'
+        const hrMaximum = s.hr?.max ? String(s.hr.max) : '--'
+        const hrMinimum = s.hr?.min ? String(s.hr.min) : '--'
+        if (this.hrAverage !== hrAverage) this.hrAverage = hrAverage
+        if (this.hrMaximum !== hrMaximum) this.hrMaximum = hrMaximum
+        if (this.hrMinimum !== hrMinimum) this.hrMinimum = hrMinimum
+        const hrCount = s.hr?.count || 0
+        const birthYear = s.profile?.birthYear || 0
+        if (force || hrCount !== this.zoneHrCount || birthYear !== this.zoneBirthYear) {
+          this.zoneHrCount = hrCount
+          this.zoneBirthYear = birthYear
+          const zones = zoneView(s.hr, s.profile?.birthYear)
+          const hasAge = zones.max != null
+          if (this.hasAge !== hasAge) this.hasAge = hasAge
+          this.displayRows('zoneRows', zones.rows)
+        }
       }
     }
     if (force || this.caloriesUpdatedAt == null || at - this.caloriesUpdatedAt >= 5000) {
@@ -2599,8 +2674,8 @@ export default pageDefinition
             </div>
             <div class="overview-copy">
               <text class="overview-ex {{ item.finished ? 'muted' : '' }}">{{ item.name }}</text>
-              <text class="overview-count" style="color: {{ item.current ? accentColor : '#8D8D93' }};">{{ item.count }}</text>
             </div>
+            <text class="overview-count" style="color: {{ item.current ? accentColor : '#6E6E73' }};">{{ item.count }}</text>
           </div>
           <div class="overview-sets" if="{{ item.expanded }}">
             <div class="overview-set-row {{ setRow.current ? 'overview-set-current' : '' }}" style="border-color: {{ setRow.current ? accentColor : '#242428' }};" for="{{ setRow in item.sets }}" tid="key" onclick="jumpOverviewSet(setRow)">
@@ -2616,7 +2691,7 @@ export default pageDefinition
     <div class="screen live-screen" show="{{ pageIndex === 1 }}">
       <div class="training-content" if="{{ !isRest }}">
         <div class="set-lines"><div class="ex-head"><text class="ex-name" onclick="openExercises">{{ exName }}</text><div class="set-menu-btn" onclick="openSetMenu"><image class="set-menu-icon" src="/common/icons/wear-settings.svg" /></div></div><div class="place-row"><text class="place place-notice" if="{{ inputNotice }}">{{ inputNotice }}</text><div class="set-meta-left" if="{{ !inputNotice }}"><div class="set-pill {{ rowDone ? 'set-pill-done' : '' }}" style="border-color: {{ rowDone ? accentColor : '#2A2A2E' }};" onclick="openSetMenu"><text class="place" style="color: {{ rowDone ? accentColor : '#D1D1D6' }};">{{ setBadgeLabel + (rowDone ? ' · 完成' : '') }}</text></div><div class="meta-dots" if="{{ setDots.length > 1 }}"><div class="meta-dot {{ dot.current ? 'meta-dot-cur' : '' }}" style="background-color: {{ dot.current ? accentColor : dot.done ? '#4F6E1C' : '#3A3A3E' }};" for="{{ dot in setDots }}" tid="key" onclick="pickSetDot(dot)"></div></div></div><text class="rem-text" if="{{ !inputNotice }}">{{ remainingLabel }}</text></div>
-        <div class="inputs" if="{{ !holdActive }}"><div class="field {{ selectedField === 'w' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'w' ? accentColor : '#2C2C30' }};" onclick="editWeight"><div class="field-top"><text class="field-label" style="color: {{ selectedField === 'w' ? accentColor : '#8E8E93' }};">重量 · {{ weightSuffix }}</text><div class="field-mode-pill" if="{{ selectedField === 'w' }}"><text class="field-mode-text" style="color: {{ accentColor }};">旋钮中</text></div></div><div class="field-number"><text class="fval {{ weightNum.length > 4 ? 'long-value' : '' }}" style="color: {{ selectedField === 'w' ? accentColor : '#F5F5F7' }};">{{ weightNum }}</text></div></div><div class="field {{ selectedField === 'r' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'r' ? accentColor : '#2C2C30' }};" onclick="editReps"><div class="field-top"><text class="field-label" style="color: {{ selectedField === 'r' ? accentColor : '#8E8E93' }};">{{ repsSuffix === '秒' ? '保持 · s' : '次数' }}</text><div class="field-mode-pill" if="{{ selectedField === 'r' }}"><text class="field-mode-text" style="color: {{ accentColor }};">旋钮中</text></div></div><div class="field-number"><text class="fval {{ repsNum.length > 4 ? 'long-value' : '' }}" style="color: {{ selectedField === 'r' ? accentColor : '#F5F5F7' }};">{{ repsNum }}</text></div></div></div>
+        <div class="inputs" if="{{ !holdActive }}"><div class="field {{ selectedField === 'w' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'w' ? accentColor : '#25262A' }};" onclick="editWeight"><div class="field-top"><text class="field-label" style="color: {{ selectedField === 'w' ? accentColor : '#9FA2A6' }};">{{ weightSuffix }}</text><div class="field-mode-pill" if="{{ selectedField === 'w' }}"><text class="field-mode-text" style="color: {{ accentColor }};">旋钮</text></div><text class="field-sub-label" if="{{ selectedField !== 'w' }}">重量</text></div><div class="field-number"><text class="fval {{ weightNum.length > 4 ? 'long-value' : '' }}" style="color: {{ selectedField === 'w' ? accentColor : '#FFFFFF' }};">{{ weightNum }}</text></div></div><div class="field {{ selectedField === 'r' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'r' ? accentColor : '#25262A' }};" onclick="editReps"><div class="field-top"><text class="field-label" style="color: {{ selectedField === 'r' ? accentColor : '#9FA2A6' }};">{{ repsSuffix === '秒' ? 's' : '次' }}</text><div class="field-mode-pill" if="{{ selectedField === 'r' }}"><text class="field-mode-text" style="color: {{ accentColor }};">旋钮</text></div><text class="field-sub-label" if="{{ selectedField !== 'r' }}">{{ repsSuffix === '秒' ? '保持' : '次数' }}</text></div><div class="field-number"><text class="fval {{ repsNum.length > 4 ? 'long-value' : '' }}" style="color: {{ selectedField === 'r' ? accentColor : '#FFFFFF' }};">{{ repsNum }}</text></div></div></div>
         <div class="hold-box" if="{{ holdActive }}"><text class="hold-time {{ holdWarn ? 'rest-warning' : '' }}" style="color: {{ holdWarn ? '#FF9F0A' : '#FFFFFF' }};">{{ holdLabel }}</text><div class="hold-track"><div class="hold-fill" style="width: {{ holdPercent }}; background-color: {{ holdWarn ? '#FF9F0A' : accentColor }};"></div></div></div>
         <div class="edit-bar" if="{{ selectedField && !holdActive }}"><div class="edit-pill edit-pill-key" onclick="openSelectedKeypad"><text class="edit-pill-text"># 键盘</text></div><div class="edit-pill edit-pill-cancel" onclick="clearFieldSelection"><text class="edit-pill-text edit-pill-muted">取消</text></div></div>
         <text class="last-text" if="{{ !selectedField && !holdActive && lastOn }}">{{ lastLine }}</text><text class="quiet done-effort" if="{{ !selectedField && effortEntryOn && rowDone }}" onclick="openEffort">{{ effortEntryText }}</text></div>
@@ -2628,15 +2703,18 @@ export default pageDefinition
         <div class="effort-slot"><div class="rest-util-pill {{ effortEntryOn ? 'rest-util-half' : 'rest-util-full' }}" onclick="onUndoLastSet"><image class="util-icon" src="/common/icons/wear-undo-amber.svg" /><text class="util-undo-text">撤回上组</text></div><div class="rest-util-pill rest-util-half {{ effortNumber !== '—' ? 'rest-util-rated' : '' }}" if="{{ effortEntryOn }}" onclick="openEffort"><text class="util-effort-text" style="color: {{ effortNumber !== '—' ? accentColor : '#A1A1A6' }};">{{ effortNumber !== '—' ? effortEntryText : '登记强度 ›' }}</text></div></div>
       </div>
     </div>
-    <div class="screen metrics-screen" show="{{ pageIndex === 2 }}"><div class="metrics-main" if="{{ metricKind === 'numbers' }}"><text class="metric-time {{ elapsedLabel.length > 5 ? 'metric-time-long' : '' }}">{{ elapsedLabel }}</text><div class="metric-line"><text class="metric-number red">{{ hrNumber }}</text><image class="metric-heart" src="/common/icons/wear-heart-red.svg" /></div><div class="metric-line"><text class="metric-number {{ kcalLabel.length > 5 ? 'metric-number-long' : '' }}">{{ kcalLabel }}</text><text class="metric-unit">KCAL</text></div><div class="metric-line" if="{{ volumeLabel !== '0' }}"><text class="metric-number {{ volumeLabel.length > 7 ? 'metric-number-long' : '' }}">{{ volumeLabel }}</text><text class="metric-unit">{{ weightUnit }}</text></div><div class="metric-line"><text class="metric-number {{ doneTotal.length > 8 ? 'metric-number-long' : '' }}">{{ doneTotal }}</text><text class="metric-unit">组数</text></div></div>
+    <div class="screen metrics-screen" show="{{ pageIndex === 2 }}"><div class="metrics-main" if="{{ metricKind === 'numbers' }}"><text class="metric-cap">训练时长</text><text class="metric-time {{ elapsedLabel.length > 5 ? 'metric-time-long' : '' }}">{{ elapsedLabel }}</text><div class="metric-divider"></div><div class="metric-line"><text class="metric-number red">{{ hrNumber }}</text><image class="metric-heart" src="/common/icons/wear-heart-red.svg" /><text class="metric-unit">BPM</text></div><div class="metric-line"><text class="metric-number orange {{ kcalLabel.length > 5 ? 'metric-number-long' : '' }}">{{ kcalLabel }}</text><text class="metric-unit">千卡</text></div><div class="metric-divider"></div><div class="metric-split"><div class="metric-col" if="{{ volumeLabel !== '0' }}"><text class="metric-cap">总容量</text><div class="metric-sub-line"><text class="metric-sub-num {{ volumeLabel.length > 7 ? 'metric-sub-long' : '' }}">{{ volumeLabel }}</text><text class="metric-sub-unit">{{ weightUnit }}</text></div></div><div class="metric-col {{ volumeLabel !== '0' ? 'metric-col-right' : '' }}"><text class="metric-cap">已完成</text><div class="metric-sub-line"><text class="metric-sub-num" style="color: {{ accentColor }};">{{ doneTotal }}</text><text class="metric-sub-unit">组</text></div></div></div></div>
       <div class="metrics-main" if="{{ metricKind === 'pulse' }}"><div class="metric-line"><text class="metric-number red">{{ hrAverage }}</text><image class="metric-heart" src="/common/icons/wear-heart-red.svg" /><text class="metric-unit red">平均</text></div><div class="metric-line"><text class="metric-number">{{ hrMaximum }}</text><text class="metric-unit">最高</text><text class="pulse-min">{{ hrMinimum }}</text><text class="metric-unit">最低</text></div></div>
       <div class="metric-efforts" if="{{ metricKind === 'effort' }}"><text class="quiet" if="{{ !metricEfforts.length }}">尚未评定强度</text><div class="metric-effort-row" for="{{ item in metricEfforts }}" tid="key"><text class="effort-ex">{{ item.name }}</text><text class="effort-average">{{ item.value }}</text></div></div>
       <div class="zone-page" if="{{ metricKind === 'zones' }}"><div class="zone-track {{ item.cls }} {{ item.current ? 'zone-current' : '' }} {{ item.dim ? 'zone-dim' : '' }} {{ !hasAge ? 'zone-no-age' : '' }}" style="border-color: {{ item.border }};" for="{{ item in zoneRows }}" tid="key"><div class="zone-fill" style="width: {{ item.fill }}; background-color: {{ item.color }};"></div><div class="zone-copy" if="{{ hasAge }}"><text class="zone-name">{{ item.zone }}</text><text class="zone-band">{{ item.band }}</text><text class="zone-time">{{ item.time }}</text></div></div><div class="no-age" if="{{ !hasAge }}"><text class="no-age-title">未设置年龄</text><text class="quiet">在手机应用中添加出生年份</text></div></div>
       <div class="muscles-page" if="{{ metricKind === 'muscles' }}"><div class="muscle-track"></div><div class="muscle-segment" for="{{ item in muscleRows }}" tid="key" style="top: {{ item.top }}; height: {{ item.height }}; background-color: {{ item.color }};"></div><div class="muscle-list" if="{{ muscleRows.length }}"><div class="muscle-row" for="{{ item in muscleRows }}" tid="key"><div class="muscle-dot" style="background-color: {{ item.color }};"></div><text class="muscle-number">{{ item.value }}</text><text class="muscle-name">{{ item.name }}</text></div><text class="quiet more-muscles" if="{{ muscleMore > 0 }}">另有 {{ muscleMore }} 项</text></div><text class="quiet muscle-empty" if="{{ !muscleRows.length }}">{{ muscleEmpty }}</text></div>
       <div class="vertical-dots"><div class="pager-dot {{ metricKind === item.key ? 'pager-current' : '' }}" for="{{ item in metricPages }}" tid="key"></div></div>
     </div>
+    <div class="screen media-screen" show="{{ pageIndex === 3 }}">
+      <widget class="music-widget" if="{{ musicWidgetSrc }}" src="{{ musicWidgetSrc }}"></widget>
+    </div>
   </div>
-  <div class="page-dots" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !setMenuOn }}"><div class="pager-dot {{ pageIndex === 0 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 1 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 2 ? 'pager-current' : '' }}"></div></div>
+  <div class="page-dots" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !setMenuOn }}"><div class="pager-dot {{ pageIndex === 0 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 1 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 2 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 3 ? 'pager-current' : '' }}"></div></div>
   <div class="overlay" if="{{ setMenuOn && !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn }}">
     <list class="modal-scroll" id="setmenu" touch-focusable="true">
       <list-item type="setmenu-head" class="setmenu-head">
@@ -2680,12 +2758,12 @@ export default pageDefinition
 /* openGym v2.0 square Wear UI. Source dp/sp ×1.6, 390×450 design canvas. */
 .page { width: 100%; height: 100%; background-color: #000000; flex-direction: column; align-items: center; }
 .topbar { position: absolute; top: 10px; left: 58px; width: 274px; height: 28px; flex-direction: row; justify-content: space-between; align-items: center; }
-.top-hr { flex-direction: row; align-items: center; height: 28px; padding: 0px 10px; border-radius: 14px; background-color: #1C1214; border-width: 1px; border-color: #3A1B1E; }
-.top-heart { width: 15px; height: 15px; margin-right: 5px; }
-.top-hr-num { font-size: 19px; font-weight: bold; color: #FF453A; lines: 1; }
+.top-hr { flex-direction: row; align-items: center; height: 28px; padding: 0px 2px; }
+.top-heart { width: 16px; height: 16px; margin-right: 6px; }
+.top-hr-num { font-size: 21px; font-weight: bold; color: #FF504F; lines: 1; }
 .top-hr-muted { color: #8E8E93; }
 .top-hr-tag { font-size: 12px; color: #8E8E93; margin-left: 4px; lines: 1; }
-.clock { color: #F2F2F7; font-size: 20px; font-weight: bold; width: 76px; text-align: right; lines: 1; }
+.clock { color: #AEAEB2; font-size: 19px; font-weight: bold; width: 76px; text-align: right; lines: 1; }
 .sync-pill { max-width: 186px; height: 26px; padding-left: 10px; padding-right: 10px; border-radius: 13px; background-color: #2E1D02; border-width: 1px; border-color: #5C3A06; color: #FF9F0A; font-size: 17px; lines: 1; }
 /* Native flex minima differ from browsers: reserve an explicit content viewport. */
 .pager { position: absolute; left: 0px; top: 44px; width: 390px; height: 356px; }
@@ -2694,29 +2772,29 @@ export default pageDefinition
 .pager-dot { width: 6px; height: 6px; border-radius: 3px; background-color: #3A3A3C; margin-left: 4px; margin-right: 4px; }
 .pager-current { width: 16px; background-color: #FFFFFF; }
 .overview-scroll { width: 340px; height: 356px; padding-top: 2px; padding-bottom: 16px; }
-.overview-head { width: 340px; flex-direction: column; align-items: flex-start; padding: 12px 14px; border-radius: 22px; background-color: #141518; border-width: 1px; border-color: #242529; margin-bottom: 10px; }
-.overview-head-row { width: 312px; flex-direction: row; align-items: center; justify-content: space-between; }
+.overview-head { width: 340px; flex-direction: column; align-items: flex-start; padding: 12px 16px; border-radius: 24px; background-color: #151619; margin-bottom: 10px; }
+.overview-head-row { width: 308px; flex-direction: row; align-items: center; justify-content: space-between; }
 .overview-head-copy { flex: 1; min-width: 0px; flex-direction: column; }
-.overview-eyebrow { font-size: 13px; font-weight: bold; color: #A3E635; lines: 1; margin-bottom: 2px; }
-.overview-name { font-size: 21px; line-height: 26px; font-weight: bold; color: #F5F5F7; text-align: left; lines: 2; text-overflow: ellipsis; }
-.overview-prog-pill { padding: 4px 10px; border-radius: 12px; background-color: #1D290A; border-width: 1px; border-color: #3F5914; margin-left: 8px; align-items: center; justify-content: center; }
-.overview-prog-text { font-size: 16px; font-weight: bold; color: #A3E635; lines: 1; }
-.overview-prog-track { width: 312px; height: 7px; border-radius: 4px; background-color: #232429; margin-top: 10px; }
-.overview-prog-fill { height: 7px; border-radius: 4px; background-color: #A3E635; }
+.overview-eyebrow { font-size: 13px; font-weight: bold; color: #9FA2A6; lines: 1; margin-bottom: 2px; }
+.overview-name { font-size: 22px; line-height: 26px; font-weight: bold; color: #FFFFFF; text-align: left; lines: 2; text-overflow: ellipsis; }
+.overview-prog-pill { padding: 2px 6px; margin-left: 8px; align-items: center; justify-content: center; }
+.overview-prog-text { font-size: 19px; font-weight: bold; color: #A3E635; lines: 1; }
+.overview-prog-track { width: 308px; height: 6px; border-radius: 3px; background-color: #232429; margin-top: 10px; }
+.overview-prog-fill { height: 6px; border-radius: 3px; background-color: #A3E635; }
 .quiet { color: #8D8D93; font-size: 19px; line-height: 26px; text-align: center; lines: 2; }
-.overview-row { width: 340px; min-height: 64px; background-color: #1C1C1E; border-radius: 20px; margin-bottom: 8px; flex-direction: column; border-width: 1px; border-color: #26262A; }
-.overview-current { background-color: #18240B; border-width: 2px; border-color: #A3E635; }
-.overview-done { background-color: #111114; border-color: #1E1E22; }
-.overview-top { width: 100%; min-height: 62px; padding: 10px 12px; flex-direction: row; align-items: center; }
-.overview-rail { width: 5px; height: 34px; border-radius: 3px; background-color: #A3E635; margin-right: 8px; }
-.exercise-mark { width: 32px; height: 32px; border-radius: 16px; background-color: #2C2C2E; align-items: center; justify-content: center; margin-right: 10px; }
-.mark-current { background-color: #24340E; }
-.mark-done { background-color: #1D2612; }
-.mark-icon { width: 15px; height: 15px; }
-.mark-index { font-size: 15px; font-weight: bold; color: #8E8E93; lines: 1; }
+.overview-row { width: 340px; min-height: 62px; background-color: #1A1B1E; border-radius: 22px; margin-bottom: 8px; flex-direction: column; border-width: 1px; border-color: #1A1B1E; }
+.overview-current { background-color: #162209; border-width: 2px; border-color: #A3E635; }
+.overview-done { background-color: #0F1012; border-color: #0F1012; }
+.overview-top { width: 100%; min-height: 60px; padding: 10px 14px; flex-direction: row; align-items: center; }
+.overview-rail { width: 4px; height: 30px; border-radius: 2px; background-color: #A3E635; margin-right: 10px; }
+.exercise-mark { width: 30px; height: 30px; border-radius: 15px; background-color: #26272B; align-items: center; justify-content: center; margin-right: 10px; }
+.mark-current { background-color: #24360E; }
+.mark-done { background-color: #1A2410; }
+.mark-icon { width: 14px; height: 14px; }
+.mark-index { font-size: 14px; font-weight: bold; color: #8E8E93; lines: 1; }
 .overview-copy { flex: 1; min-width: 0px; flex-direction: column; }
 .overview-ex { font-size: 20px; font-weight: bold; color: #FFFFFF; lines: 2; text-overflow: ellipsis; }
-.overview-count { font-size: 15px; color: #8D8D93; }
+.overview-count { font-size: 16px; font-weight: bold; color: #6E6E73; margin-left: 8px; lines: 1; }
 .overview-sets { width: 314px; flex-direction: column; align-self: center; padding-top: 8px; padding-bottom: 10px; border-top-width: 1px; border-top-color: #2C2C30; }
 .overview-set-row { width: 314px; height: 42px; padding: 0px 10px; border-radius: 12px; background-color: #141416; border-width: 1px; border-color: #242428; flex-direction: row; align-items: center; margin-bottom: 5px; }
 .overview-set-current { background-color: #1D260C; }
@@ -2734,82 +2812,95 @@ export default pageDefinition
 .danger { background-color: #241214; border-color: #4A2326; color: #FF453A; }
 .training-content { width: 340px; height: 356px; flex-direction: column; align-items: center; }
 .set-lines { width: 340px; height: 286px; flex-direction: column; align-items: center; }
-.ex-head { width: 340px; height: 48px; flex-direction: row; align-items: center; justify-content: space-between; }
-.ex-name { flex: 1; min-width: 0px; height: 48px; line-height: 24px; font-size: 21px; font-weight: bold; color: #F5F5F7; text-align: left; lines: 2; text-overflow: ellipsis; }
-.set-menu-btn { width: 36px; height: 36px; border-radius: 12px; background-color: #1C1C1E; border-width: 1px; border-color: #2A2A2E; align-items: center; justify-content: center; margin-left: 8px; }
+.ex-head { width: 340px; height: 46px; flex-direction: row; align-items: center; justify-content: space-between; }
+.ex-name { flex: 1; min-width: 0px; height: 46px; line-height: 23px; font-size: 22px; font-weight: bold; color: #FFFFFF; text-align: left; lines: 2; text-overflow: ellipsis; }
+.set-menu-btn { width: 36px; height: 36px; border-radius: 18px; background-color: #1C1C1E; align-items: center; justify-content: center; margin-left: 8px; }
 .set-menu-icon { width: 16px; height: 16px; }
-.place-row { width: 340px; height: 30px; flex-direction: row; align-items: center; justify-content: space-between; margin-top: 2px; margin-bottom: 4px; }
+.place-row { width: 340px; height: 28px; flex-direction: row; align-items: center; justify-content: space-between; margin-top: 0px; margin-bottom: 6px; }
 .set-meta-left { flex-direction: row; align-items: center; }
-.set-pill { height: 26px; padding: 0px 10px; border-radius: 10px; background-color: #1C1C1E; border-width: 1px; border-color: #2A2A2E; align-items: center; justify-content: center; }
-.set-pill-done { background-color: #18240B; }
-.place { line-height: 20px; font-size: 14px; font-weight: bold; color: #D1D1D6; text-align: left; lines: 1; margin-top: 0px; margin-bottom: 0px; text-overflow: ellipsis; }
+.set-pill { height: 26px; padding: 0px 8px; border-radius: 10px; background-color: #16171A; align-items: center; justify-content: center; }
+.set-pill-done { background-color: #162209; }
+.place { line-height: 20px; font-size: 15px; font-weight: bold; color: #D1D1D6; text-align: left; lines: 1; margin-top: 0px; margin-bottom: 0px; text-overflow: ellipsis; }
 .place-notice { flex: 1; color: #FF9F0A; }
 .meta-dots { flex-direction: row; align-items: center; margin-left: 8px; }
-.meta-dot { width: 6px; height: 6px; border-radius: 3px; background-color: #3A3A3E; margin-right: 4px; }
-.meta-dot-cur { width: 14px; }
-.rem-text { font-size: 14px; color: #8E8E93; lines: 1; }
-.inputs { width: 340px; height: 124px; flex-direction: row; justify-content: space-between; }
-.field { width: 165px; height: 124px; border-radius: 22px; background-color: #1C1C1E; border-width: 2px; border-color: #2C2C30; flex-direction: column; align-items: center; justify-content: space-between; padding: 8px 10px 7px; }
-.field-selected { background-color: #18240B; border-color: #A3E635; }
+.meta-dot { width: 7px; height: 7px; border-radius: 4px; background-color: #323338; margin-right: 4px; }
+.meta-dot-cur { width: 16px; }
+.rem-text { font-size: 15px; color: #8E8E93; lines: 1; }
+.inputs { width: 340px; height: 128px; flex-direction: row; justify-content: space-between; }
+.field { width: 165px; height: 128px; border-radius: 26px; background-color: #1C1C1E; border-width: 1px; border-color: #25262A; flex-direction: column; align-items: center; justify-content: space-between; padding: 11px 12px 9px; }
+.field-selected { background-color: #152208; border-width: 2px; border-color: #A3E635; }
 .field-top { width: 100%; height: 20px; flex-direction: row; align-items: center; justify-content: space-between; }
-.field-label { color: #8E8E93; font-size: 14px; font-weight: bold; text-align: left; lines: 1; }
-.field-mode-pill { padding: 1px 6px; border-radius: 8px; background-color: #24340E; }
-.field-mode-text { font-size: 11px; font-weight: bold; color: #A3E635; lines: 1; }
-.field-number { width: 145px; height: 64px; flex-direction: row; align-items: center; justify-content: center; }
-.fval { height: 64px; line-height: 62px; font-size: 54px; color: #F5F5F7; font-weight: bold; max-width: 145px; lines: 1; }
+.field-label { color: #9FA2A6; font-size: 15px; font-weight: bold; text-align: left; lines: 1; }
+.field-sub-label { color: #636366; font-size: 13px; lines: 1; }
+.field-mode-pill { padding: 1px 7px; border-radius: 8px; background-color: #26380F; }
+.field-mode-text { font-size: 12px; font-weight: bold; color: #A3E635; lines: 1; }
+.field-number { width: 141px; height: 68px; flex-direction: row; align-items: center; justify-content: center; }
+.fval { height: 66px; line-height: 64px; font-size: 56px; color: #FFFFFF; font-weight: bold; max-width: 141px; lines: 1; }
 .long-value { font-size: 28px; }
 .edit-bar { width: 340px; height: 34px; margin-top: 6px; flex-direction: row; align-items: center; justify-content: space-between; }
-.edit-pill { height: 34px; padding: 0px 10px; border-radius: 17px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C30; align-items: center; justify-content: center; }
-.edit-pill-key { background-color: #232429; border-color: #3A3A40; }
+.edit-pill { height: 34px; padding: 0px 14px; border-radius: 17px; background-color: #1C1C1E; align-items: center; justify-content: center; }
+.edit-pill-key { background-color: #222328; }
 .edit-pill-cancel { background-color: #141416; }
-.edit-pill-text { font-size: 14px; font-weight: bold; color: #F5F5F7; lines: 1; }
-.edit-pill-muted { color: #8E8E93; }
-.last-text { width: 336px; height: 28px; line-height: 28px; border-radius: 14px; background-color: #141518; color: #8D8D93; font-size: 15px; text-align: center; lines: 1; margin-top: 6px; padding: 0px 12px; text-overflow: ellipsis; }
+.edit-pill-text { font-size: 15px; font-weight: bold; color: #FFFFFF; lines: 1; }
+.edit-pill-muted { color: #9FA2A6; }
+.last-text { width: 336px; height: 28px; line-height: 28px; color: #8E8E93; font-size: 15px; text-align: center; lines: 1; margin-top: 6px; padding: 0px 8px; text-overflow: ellipsis; }
 .done-effort { width: 336px; height: 24px; font-size: 16px; lines: 1; margin-top: 2px; }
 .navrow { width: 334px; height: 64px; flex-direction: row; justify-content: space-between; align-items: center; margin-top: 6px; }
-.arrow-button { width: 50px; height: 64px; border-radius: 22px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C30; justify-content: center; align-items: center; }
+.arrow-button { width: 52px; height: 64px; border-radius: 24px; background-color: #1A1B1E; justify-content: center; align-items: center; }
 .arrow-icon { width: 24px; height: 24px; }
-.primary-button { width: 220px; height: 64px; border-radius: 32px; background-color: #A3E635; border-width: 2px; border-color: #A3E635; align-items: center; justify-content: center; }
+.primary-button { width: 216px; height: 64px; border-radius: 32px; background-color: #A3E635; border-width: 2px; border-color: #A3E635; align-items: center; justify-content: center; }
 .primary-undo { background-color: #2C2C30; border-color: #FF9F0A; }
 .primary-word { font-size: 24px; font-weight: bold; color: #0C0E12; lines: 1; }
 .rest-content { width: 340px; height: 356px; flex-direction: column; align-items: center; justify-content: space-between; }
-.countdown-row { width: 340px; min-height: 132px; border-radius: 22px; background-color: #121316; border-width: 1px; border-color: #242529; padding: 8px 14px 6px; flex-direction: column; align-items: center; justify-content: center; }
-.rest-meta-pill { padding: 3px 12px; border-radius: 11px; background-color: #1C1D22; margin-bottom: 4px; }
-.rest-eyebrow { font-size: 14px; font-weight: bold; color: #E5E5EA; height: 20px; line-height: 20px; lines: 1; }
+.countdown-row { width: 340px; min-height: 132px; padding: 6px 10px 2px; flex-direction: column; align-items: center; justify-content: center; }
+.rest-meta-pill { padding: 2px 8px; margin-bottom: 2px; }
+.rest-eyebrow { font-size: 15px; font-weight: bold; color: #9FA2A6; height: 20px; line-height: 20px; lines: 1; }
 .rest { width: 312px; height: 86px; line-height: 86px; font-size: 84px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 1; }
 .rest-warning { color: #FF9F0A; }
-.time-track { width: 336px; height: 9px; border-radius: 5px; background-color: #222328; margin-top: 8px; margin-bottom: 10px; }
-.time-fill { height: 9px; border-radius: 5px; background-color: #A3E635; }
+.time-track { width: 336px; height: 8px; border-radius: 4px; background-color: #1E1F24; margin-top: 4px; margin-bottom: 10px; }
+.time-fill { height: 8px; border-radius: 4px; background-color: #A3E635; }
 .hold-fill { height: 8px; border-radius: 4px; background-color: #A3E635; }
-.hold-box { width: 340px; height: 124px; border-radius: 22px; background-color: #1C1C1E; border-width: 2px; border-color: #2C2C30; flex-direction: column; align-items: center; justify-content: center; padding: 8px 14px; }
+.hold-box { width: 340px; height: 128px; border-radius: 26px; background-color: #1C1C1E; border-width: 1px; border-color: #25262A; flex-direction: column; align-items: center; justify-content: center; padding: 8px 14px; }
 .hold-time { width: 312px; height: 74px; line-height: 72px; font-size: 64px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 1; }
 .hold-track { width: 292px; height: 8px; border-radius: 4px; background-color: #2C2C30; margin-top: 8px; }
 .rrow { width: 336px; height: 64px; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.edge-button { width: 58px; height: 56px; border-radius: 28px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C30; font-size: 18px; font-weight: bold; color: #E5E5EA; align-items: center; justify-content: center; }
-.skip-button { width: 206px; height: 64px; border-radius: 32px; background-color: #2C2C32; border-width: 1px; border-color: #484852; align-items: center; justify-content: center; }
-.up-next { width: 336px; height: 48px; padding: 0px 12px; border-radius: 16px; background-color: #15161A; border-width: 1px; border-color: #26272C; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.next-accent-bar { width: 4px; height: 22px; border-radius: 2px; background-color: #A3E635; margin-right: 8px; }
+.edge-button { width: 58px; height: 58px; border-radius: 29px; background-color: #1A1B1E; font-size: 18px; font-weight: bold; color: #D1D1D6; align-items: center; justify-content: center; }
+.skip-button { width: 206px; height: 64px; border-radius: 32px; background-color: #24252A; align-items: center; justify-content: center; }
+.up-next { width: 336px; height: 48px; padding: 0px 14px; border-radius: 18px; background-color: #151619; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.next-accent-bar { width: 4px; height: 20px; border-radius: 2px; background-color: #A3E635; margin-right: 9px; }
 .next-badge { height: 22px; line-height: 22px; font-size: 14px; font-weight: bold; color: #A3E635; margin-right: 6px; lines: 1; }
-.next-name { flex: 1; height: 24px; line-height: 24px; font-size: 16px; font-weight: bold; color: #FFFFFF; lines: 1; text-overflow: ellipsis; }
-.next-compact { max-width: 144px; height: 24px; line-height: 24px; color: #AEAEB2; font-size: 15px; text-align: right; margin-left: 8px; lines: 1; text-overflow: ellipsis; }
+.next-name { flex: 1; height: 24px; line-height: 24px; font-size: 17px; font-weight: bold; color: #FFFFFF; lines: 1; text-overflow: ellipsis; }
+.next-compact { max-width: 144px; height: 24px; line-height: 24px; color: #9FA2A6; font-size: 15px; text-align: right; margin-left: 8px; lines: 1; text-overflow: ellipsis; }
 .effort-slot { width: 336px; height: 38px; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 0px; }
-.rest-util-pill { height: 38px; border-radius: 19px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C30; flex-direction: row; align-items: center; justify-content: center; }
+.rest-util-pill { height: 38px; border-radius: 19px; background-color: #1A1B1E; flex-direction: row; align-items: center; justify-content: center; }
 .rest-util-half { width: 164px; }
 .rest-util-full { width: 336px; }
-.rest-util-rated { background-color: #1B2609; border-color: #456514; }
+.rest-util-rated { background-color: #1B2609; }
 .util-icon { width: 15px; height: 15px; margin-right: 5px; }
 .util-undo-text { font-size: 15px; font-weight: bold; color: #FF9F0A; lines: 1; }
-.util-effort-text { font-size: 15px; font-weight: bold; color: #A1A1A6; lines: 1; }
+.util-effort-text { font-size: 15px; font-weight: bold; color: #D1D1D6; lines: 1; }
 .idle-card { width: 336px; padding: 24px 16px; border-radius: 24px; background-color: #141416; border-width: 1px; border-color: #2C2C2E; flex-direction: column; align-items: center; }
-.metrics-main { width: 334px; height: 356px; flex-direction: column; }
-.metric-time { width: 334px; height: 94px; line-height: 94px; font-size: 80px; color: #FFD60A; font-weight: bold; lines: 1; }
-.metric-line { width: 334px; height: 56px; flex-direction: row; align-items: center; }
-.metric-number { font-size: 44px; line-height: 56px; color: #FFFFFF; font-weight: bold; max-width: 264px; lines: 1; }
+.metrics-main { width: 334px; height: 356px; flex-direction: column; justify-content: space-between; padding-top: 2px; padding-bottom: 8px; }
+.metric-cap { font-size: 14px; color: #8E8E93; lines: 1; }
+.metric-divider { width: 334px; height: 1px; background-color: #1C1D21; }
+.metric-time { width: 334px; height: 86px; line-height: 86px; font-size: 80px; color: #FFD60A; font-weight: bold; lines: 1; }
+.metric-line { width: 334px; height: 52px; flex-direction: row; align-items: center; }
+.metric-number { font-size: 46px; line-height: 52px; color: #FFFFFF; font-weight: bold; max-width: 240px; lines: 1; }
 .metric-number-long { font-size: 32px; }
 .metric-time-long { font-size: 60px; }
-.metric-heart { width: 27px; height: 27px; margin-left: 6px; }
-.metric-unit { font-size: 21px; color: #FFFFFF; margin-left: 6px; margin-top: 16px; }
-.red { color: #FF453A; }
+.metric-heart { width: 24px; height: 24px; margin-left: 6px; }
+.metric-unit { font-size: 16px; font-weight: bold; color: #9FA2A6; margin-left: 6px; margin-top: 14px; lines: 1; }
+.red { color: #FF504F; }
+.orange { color: #FF9F0A; }
+.metric-split { width: 334px; height: 64px; flex-direction: row; justify-content: space-between; align-items: center; }
+.metric-col { flex-direction: column; align-items: flex-start; }
+.metric-col-right { align-items: flex-end; }
+.metric-sub-line { flex-direction: row; align-items: flex-end; }
+.metric-sub-num { font-size: 34px; line-height: 40px; color: #FFFFFF; font-weight: bold; lines: 1; }
+.metric-sub-long { font-size: 26px; }
+.metric-sub-unit { font-size: 15px; color: #8E8E93; margin-left: 4px; margin-bottom: 5px; lines: 1; }
+.media-screen { width: 390px; height: 356px; align-items: center; justify-content: center; }
+.music-widget { width: 390px; height: 356px; }
 .metric-efforts { width: 334px; height: 356px; flex-direction: column; justify-content: center; }
 .metric-effort-row { width: 334px; min-height: 60px; padding: 8px 12px; border-radius: 26px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C2E; align-items: center; margin-bottom: 8px; }
 .effort-ex { flex: 1; color: #FFFFFF; font-size: 21px; lines: 2; }

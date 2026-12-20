@@ -97,6 +97,10 @@ function Shell() {
   const watchOn = isOn(S, 'watch')
   const watchForeground = useRef(false)
   const watchActiveSid = S.active && !S.active.editingWorkoutId ? watchSidOf(S.active) : ''
+  const config = useStore(s => s.config)
+  const lang = effectiveLang(S, config)
+  // Start the asynchronous locale load before binding watch recovery and replay.
+  useEffect(() => { setLang(lang, S.enParens?.[baseLang(lang)] ?? true, S.enOnly?.[baseLang(lang)] === true) }, [lang, S.enParens, S.enOnly])
   // Presence stays active across screen lock / background while the workout is running,
   // so the watch can keep syncing sets while the phone is locked in a pocket.
   useEffect(() => {
@@ -335,9 +339,6 @@ function Shell() {
   }, [S.theme, accent])
   // A profile that never picked a language follows the instance default or the browser (#303) —
   // worked out here, on this device, and never written into the synced state (lib/default-lang.js).
-  const config = useStore(s => s.config)
-  const lang = effectiveLang(S, config)
-  useEffect(() => { setLang(lang, S.enParens?.[baseLang(lang)] ?? true, S.enOnly?.[baseLang(lang)] === true) }, [lang, S.enParens, S.enOnly])
   // Same shape as the language: a module-level display setting, pushed when it changes (#139).
   useEffect(() => { setWeightDecimals(S.wdec) }, [S.wdec])
   useEffect(() => { document.documentElement.lang = lang }, [langV, lang])

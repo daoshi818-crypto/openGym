@@ -30,7 +30,7 @@ for(const page of Object.keys(manifest.router.pages)) {
     assert.match(has('overview-top').events?.$click || has('overview-top').events?.click || '', /tapOverviewExercise/)
     assert.equal(px('.overview-top', 'width'), 100)
     assert.ok(!sheet['.overview-toggle'])
-    for(const name of ['screen overview-screen','screen live-screen','screen metrics-screen']) {
+    for(const name of ['screen overview-screen','screen live-screen','screen metrics-screen','screen media-screen']) {
       const screen = has(name)
       assert.ok(screen?.attr?.$show, 'Pager must reuse bounded native trees via show')
       assert.ok(!screen.$shown, 'Pager must not destroy a native subtree on every swipe')
@@ -44,8 +44,8 @@ for(const page of Object.keys(manifest.router.pages)) {
       assert.ok(tree.some(n => (n.events?.click || n.events?.$click || '').includes(action)), 'Missing set manager entry: ' + action)
     }
     assert.ok(!nodes(has('screen overview-screen')).some(n => ['onMenuAddSet','onMenuRemoveSet'].some(a => (n.events?.click || n.events?.$click || '').includes(a))), 'Overview must not host add/remove set buttons')
-    assert.ok(!has('screen media-screen'), 'Music page removed at user request')
-    assert.equal(has('page-dots').children.length,3);assert.equal(has('navrow').children.length,3)
+    assert.ok(has('music-widget'), '4th screen must host native music widget')
+    assert.equal(has('page-dots').children.length,4);assert.equal(has('navrow').children.length,3)
     for(const [sel,color] of [['.primary-button','#A3E635'],['.field','#1C1C1E']])assert.equal(sheet[sel].backgroundColor,color)
     assert.equal(sheet['.rest'].color,'#FFFFFF');assert.equal(sheet['.metric-time'].color,'#FFD60A')
     assert.equal(px('.primary-button','height'),64);assert.equal(px('.primary-button','borderRadius'),32)
@@ -106,3 +106,45 @@ for(const page of Object.keys(manifest.router.pages)) {
   }
   console.log(page+': compiled viewport, official component structure and vectors verified')
 }
+
+const widget = 'widgets/TrainingCard'
+const widgetConfig = manifest.router.widgets?.[widget]
+assert.equal(widgetConfig?.type, 'js', 'TrainingCard must be registered as a standard widget')
+assert.deepEqual(widgetConfig.sizes, ['2x2', '2x1'])
+const widgetJson = read(widget + '/index.template.json')
+const widgetTemplate = widgetJson['#entry']?.template || widgetJson
+const widgetSheet = Object.values(read(widget + '/index.css.json'))[0]
+assert.ok(widgetSheet['.card-shell'] && widgetSheet['.surface'], 'Missing compiled widget styles')
+assert.ok(widgetSheet['@MEDIA']?.some(m => /max-height\s*:\s*210(?:px)?\b/.test(m.condition)),
+  'Missing compact widget media query')
+assert.ok(!/[\p{Extended_Pictographic}\uFE0F✓▶♥↶]/u.test(JSON.stringify(widgetTemplate)), 'Use vector glyphs')
+
+const privateAsset = /^\/widgets\/TrainingCard\/assets\/[\w-]+\.(svg|png)$/
+function checkedAsset(src) {
+  assert.match(src, privateAsset, 'Widget assets must stay in the widget directory')
+  const source = fs.readFileSync(path.join(__dirname, '../src', src.slice(1)))
+  const compiled = fs.readFileSync(path.join(build, src.slice(1)))
+  assert.ok(source.equals(compiled), 'Source and compiled resource differ: ' + src)
+  return compiled
+}
+const widgetImages = nodes(widgetTemplate).filter(node => node.type === 'image')
+assert.ok(widgetImages.length > 0)
+for (const image of widgetImages) {
+  assert.ok(!image.events, 'Put widget events on parent targets')
+  assert.ok(image.attr?.src && !image.attr.$src, 'Widget image requires a static asset path')
+  assert.match(image.attr.src, /\.svg$/)
+  checkedAsset(image.attr.src)
+}
+assert.deepEqual(widgetConfig.previewImages.map(item => item.size), widgetConfig.sizes)
+const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+for (const { size, images } of widgetConfig.previewImages) {
+  assert.equal(images.length, 1)
+  assert.match(images[0], /\.png$/)
+  const png = checkedAsset(images[0])
+  assert.ok(png.subarray(0, 8).equals(pngSignature), 'Invalid PNG signature: ' + images[0])
+  assert.equal(png.toString('ascii', 12, 16), 'IHDR')
+  assert.equal(png.readUInt32BE(16), 346)
+  assert.equal(png.readUInt32BE(20), size === '2x2' ? 346 : 168)
+  assert.ok(png.length < 30000, 'Preview must be smaller than 30 KB')
+}
+console.log(widget + ': compiled template, compact styles and private resources verified')

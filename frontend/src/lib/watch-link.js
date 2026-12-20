@@ -1,5 +1,6 @@
 import { createCommandStateCache } from './watch-command-state.js'
 import { createWatchDevices } from './watch-devices.js'
+import { waitForLangReady } from './i18n.js'
 import { phoneWatchLog } from './watch-diagnostic-log.js'
 import { persistentSender } from '../../../watch-app/src/lib/persistent-transfer.js'
 // 手表连接（vivo 智能终端 SDK）：设置页的「连接手表」与训练页的自动推计划都走这里。
@@ -10,7 +11,7 @@ import { persistentSender } from '../../../watch-app/src/lib/persistent-transfer
 import { MOBILE, isAndroid } from './mobile.js'
 import { isWarmupRow } from './workout-model.js'
 import { splitWire, compactWire, canonicalWire, wireHash, v4StateHash } from '../../../watch-app/src/lib/sync-wire.js'
-import { watchSnapshotOf, watchWorkoutDTOOf } from './watch-workout.js'
+import { watchPlanOf, watchSnapshotOf, watchWorkoutDTOOf } from './watch-workout.js'
 
 let pluginP = null
 const watchPlugin = () => pluginP || (pluginP = (async () => {
@@ -1065,6 +1066,11 @@ async function flushPendingPlan() {
       const obsolete = () => next.cancelled || next.signal?.aborted || (next.v4Link && !v4Current(next.v4Link))
       if (obsolete()) continue
       try {
+        await waitForLangReady()
+        if (trainingStore?.currentWorkoutOnly) {
+          const activePlan = watchPlanOf(trainingStore.getState())
+          if (activePlan?.sid === next.sid) next.workout = activePlan.workout
+        }
         await trainingStore?.checkpoint?.()
         if (obsolete()) continue
         if (outboundBarrier) { pendingPlan ||= next; break }
@@ -1257,6 +1263,9 @@ export async function pushAckToWatch(upto, eventId) {
 
 /** Current phone workout only. The coordinator owns launch; this function only dispatches v4. */
 export async function continueOnV4Watch(snapshot, onStatus = () => {}, signal) {
+  await waitForLangReady()
+  const activePlan = trainingStore?.currentWorkoutOnly ? watchPlanOf(trainingStore.getState()) : null
+  if (activePlan?.sid === snapshot?.sid) snapshot = { ...snapshot, workout: activePlan.workout.name, exercises: activePlan.workout.exercises }
   if (signal?.aborted || !watchConnection().canStartWorkout || !snapshot?.sid) {
     onStatus(v4Link?.snapshot?.active ? '手表已有训练进行中' : '手表未确认，请检查连接')
     return false
@@ -1323,6 +1332,7 @@ export async function continueOnWatch(snapshot, onStatus) {
 
 /** V4 单次权威状态对齐（重连发现哈希分叉，或手机中途增/删/换动作时下发一次，无队列无重放风暴）。 */
 export async function pushV4SyncState(sid, restore = false) {
+  await waitForLangReady()
   if (!MOBILE || !sid || syncProtocol !== 4 || !trainingStore || v4Start) return false
   const link = v4Link
   const matches = () => v4MatchesSession(sid) || (restore && link?.snapshot?.active === false && link.snapshot.terminal?.sid === sid && liveSessionId() === sid)
@@ -1349,7 +1359,12 @@ export async function pushV4SyncState(sid, restore = false) {
 
 /** 重连后的权威快照。snapshot 由训练页从活动会话生成。 */
 export async function pushSyncToWatch(snapshot) {
+  await waitForLangReady()
   if (!MOBILE || !snapshot) return false
+  if (trainingStore?.currentWorkoutOnly) {
+    const activePlan = watchPlanOf(trainingStore.getState())
+    if (activePlan?.sid === snapshot.sid) snapshot = { ...snapshot, workout: activePlan.workout.name, exercises: activePlan.workout.exercises }
+  }
   if (syncProtocol === 4 || (trainingStore?.currentWorkoutOnly && trainingStore.getState()?.active?.watchStarted !== true)) return false
   if (syncProtocol < 3) return sendWatchEvent({ ...snapshot, t: 'sync' })
   // Hash and delta against an acknowledged phone baseline, never against optimistic watch edits.

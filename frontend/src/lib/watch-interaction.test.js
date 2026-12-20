@@ -114,7 +114,7 @@ describe('actual watch workout page wiring', () => {
     page.touchStart({ touches: [{ clientX: 200, clientY: 200 }] })
     page.touchMove({ touches: [{ clientX: 150, clientY: 200 }] })
     page.touchEnd({ changedTouches: [{ clientX: 100, clientY: 200 }] })
-    expect(page.pageIndex).toBe(0)
+    expect(page.pageIndex).toBe(3)
   })
   it('gates high-frequency optical crown bursts so numbers stop immediately and never overshoot', () => {
     vi.useFakeTimers()

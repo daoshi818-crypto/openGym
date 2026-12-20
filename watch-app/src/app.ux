@@ -57,7 +57,6 @@ export default {
     r.trainingRuntime.start()
   },
   onShow() {
-    try { runtime().hideWatchfaceBadge?.() } catch {}
     runtime().trainingRuntime?.show()
     try { recordDiagnostic('app_show', sessionDiagnosticContext()); flushDiagnosticLog() } catch {}
   },
@@ -75,6 +74,7 @@ export default {
   },
   onDestroy() {
     try { runtime().hideWatchfaceBadge?.() } catch {}
+    try { runtime().setWorkoutScreenKeep?.(false) } catch {}
     try { recordDiagnostic('app_destroy', sessionDiagnosticContext()); flushDiagnosticLog() } catch { /* Best effort only. */ }
     const app = this.$def || this
     const r = app.openGymRuntime

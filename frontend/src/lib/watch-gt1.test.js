@@ -43,8 +43,8 @@ describe('v1.4.5 official square Wear UI contracts', () => {
   })
   it('uses the source accent, surfaces and transparent-tint composite', () => {
     const c = css('Workout')
-    for (const token of ['#A3E635','#0C0E12','#1C1C1E','#2C2C2E','#18240B','#FFD60A','#FF453A']) expect(c).toContain(token)
-    expect(c).toContain('.primary-button { width: 220px; height: 64px') // Fit 390×450; retain official capsule.
+    for (const token of ['#A3E635','#0C0E12','#1C1C1E','#2C2C2E','#162209','#FFD60A','#FF453A']) expect(c).toContain(token)
+    expect(c).toContain('.primary-button { width: 216px; height: 64px') // Fit 390×450; retain official capsule.
     expect(c).toContain('.rest-meta-pill')
     expect(c).toContain('.edit-bar')
   })
@@ -91,8 +91,10 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     const row = nodes(tree('Workout')).find(n => n.class === 'rrow')
     expect(row.children.map(n => n.action)).toEqual(['onRestMinus','onSkipRest','onRestPlus'])
     const { p } = training('rpe')
+    p.setPageIndex(2)
     expect(p.effortChips.map(c => c.label)).toEqual(['10','9','8','≤7'])
     const { p:rir } = training('rir')
+    rir.setPageIndex(2)
     expect(rir.effortChips.map(c => c.label)).toEqual(['0','1','2','3+'])
   })
   it.each(['rpe','rir','none'])('preserves real %s selection and never opens the picker on entry', scale => {
@@ -106,12 +108,13 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     s.setIdx=1; s.restUntil=Date.now()+90000; ctx.save(s); p.state=s; p.refresh()
     expect(p.effortNumber).toBe('0'); expect(p.effortTarget.setId).toBe(s.workout.rows[0][0].setId)
   })
-  it('navigates Overview / Set / Metrics with music removed without mutating the workout', () => {
+  it('navigates Overview / Set / Metrics / Music without mutating the workout', () => {
     const {p,s}=training('none'), before=JSON.stringify(s.workout)
     const swipe = dx => { p.touchStart({touches:[{clientX:180,clientY:180}]}); p.touchEnd({changedTouches:[{clientX:180+dx,clientY:180}]}) }
     expect(p.pageIndex).toBe(1); swipe(100); expect(p.pageIndex).toBe(0)
     swipe(-100); expect(p.pageIndex).toBe(1)
     swipe(-100); expect(p.pageIndex).toBe(2)
+    swipe(-100); expect(p.pageIndex).toBe(3); expect(p.musicWidgetSrc).toContain('com.vivo.atommusic')
     swipe(-100); expect(p.pageIndex).toBe(0); expect(JSON.stringify(s.workout)).toBe(before)
     p.showCurrent(); expect(p.pageIndex).toBe(1)
   })
@@ -164,7 +167,7 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     const {p,ctx}=training('none'); ctx.replayPendingEvents=()=>{}
     const s=ctx.loadState(); s.workout.exercises.push({entryInstanceId:'row',name:'划船',sets:2,reps:'10'})
     s.workout.rows.push([{setId:'row-1',w:'30',r:'10',done:true}, {setId:'row-2',w:'30',r:'10',done:false}]);ctx.save(s);p.state=ctx.loadState();p.refresh()
-    p.pageIndex=0
+    p.setPageIndex(0)
     p.tapOverviewExercise(p.overviewRows[1])
     expect(p.pageIndex).toBe(0)
     expect(p.overviewRows[1].expanded).toBe(true)

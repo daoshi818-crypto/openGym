@@ -64,7 +64,7 @@ describe('watch refresh and long-name behavior', () => {
       p.touchEnd({ changedTouches: [{ clientX: 90, clientY: 210 }] })
       pages.push(p.pageIndex)
     }
-    expect(new Set(pages).size).toBe(3)
+    expect(new Set(pages).size).toBe(4)
     expect(readHr).not.toHaveBeenCalled()
     expect(kcal).not.toHaveBeenCalled()
     vi.advanceTimersByTime(5000)
