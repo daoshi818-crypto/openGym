@@ -22,7 +22,7 @@ export function watchExercisesOf(S, entries, { routineId = null, sourceWorkout =
     const muscles = Object.fromEntries(Object.entries(loadOf([{ id: e.id, ex, sets: 1 }]))
       .filter(([key, weight]) => MUSCLES.includes(key) && weight > 0)
       .map(([key, weight]) => [key, Math.round(weight * 100) / 100]))
-    return { id: e.id, entryInstanceId: e.entryInstanceId, weightUnit: S.unit || 'kg', setIds: rows.map(r => r.setId), name: e.id ? exerciseNameFor(ex) : e.name || '', sets: rows.length,
+    return { id: e.id, entryInstanceId: e.entryInstanceId, weightUnit: S.unit || 'kg', setIds: rows.map(r => r.setId), name: e.id ? exerciseNameFor(ex, false) : e.name || '', sets: rows.length,
       reps: rows[0]?.sec != null ? rows[0].sec + '秒' : rows[0]?.r ?? rows[0]?.reps ?? '',
       restSec: e.target?.restSec > 0 ? e.target.restSec : S.restSec || 60, weight: rows[0]?.w ?? '',
       ...(e.sg ? { sg: String(e.sg).slice(0, 64) } : {}),

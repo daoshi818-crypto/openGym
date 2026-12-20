@@ -243,7 +243,7 @@ export const isLoadedEq = idOrEx =>
  * rule in either direction, which is how anything the catalogue does not know gets marked.
  */
 const ASSISTED_EQ = 'leverage machine'
-const assistedName = n => /\bassist(ed)?\b/i.test(String(n || ''))
+const assistedName = n => /\bassist(ed)?\b|辅助/i.test(String(n || ''))
 
 // The catalogue entry itself carries an `id`, so this never recurses through it — one lookup,
 // then the shape is read directly.

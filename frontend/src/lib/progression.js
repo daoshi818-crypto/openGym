@@ -254,13 +254,14 @@ export function planChanged(planned, cfg) {
 // (issue #232).
 function loadOf(entry, sets) {
   const done = sets.filter(s => s.done).map(s => s.w || 0)
-  if (!isAssisted(entry && entry.id ? { id: entry.id } : entry)) return Math.max(0, ...done)
+  if (!isAssisted(entry)) return Math.max(0, ...done)
   const loaded = done.filter(w => w > 0)
   return loaded.length ? Math.min(...loaded) : 0
 }
 
 export function readSession(entry, fallback) {
   const target = (entry && entry.target) || fallback || {}
+  const exercise = { ...entry, target }
   const mode = modeOf({ ...target, id: entry && entry.id })
   // Warm-up rows are prep, not the session: one filtered read beats guarding every consumer
   // below (an undone warm-up otherwise poisons `ok` forever and its reps drag `low`/`count`).
@@ -295,7 +296,7 @@ export function readSession(entry, fallback) {
     const held = sets.map(s => (s.done ? (s.sec || 0) : 0))
     return {
       mode, target, goal, held,
-      weight: loadOf(entry, sets),
+      weight: loadOf(exercise, sets),
       best: Math.max(0, ...held),
       ok: goal > 0 && enough && held.length > 0 && held.every(h => h >= goal)
     }
@@ -311,7 +312,7 @@ export function readSession(entry, fallback) {
   const reps = sets.map((s, k) => (s.done && heavyEnough(s, k) ? (s.r || 0) : 0))
   return {
     mode, target, goal, reps,
-    weight: loadOf(entry, sets),
+    weight: loadOf(exercise, sets),
     count: reps.length,                                   // the dimension bodyweight work grows (#33)
     low: reps.length ? Math.min(...reps) : 0,
     amrap: reps.length ? reps[reps.length - 1] : 0,       // Greyskull's final set

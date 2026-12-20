@@ -239,7 +239,7 @@ export function stageSessionEvent(state, event) {
     if (event.t !== 'session_close' && !v4Live) return { localOnly: true, sid: state.sid, t: event.t }
     const identity = event.eventId ? {} : allocateEventIdentity(state.sid)
     const body = event.t === 'session_close' ? { t: event.t, sid: state.sid, disposition: event.disposition, closedAt: event.closedAt,
-      ...(event.disposition === 'saved' ? { calories: event.summary?.calories } : {}) } : event
+      ...(event.disposition === 'saved' ? { calories: event.summary?.calories, kcal: event.summary?.calories, watchCalories: event.summary?.calories } : {}) } : event
     const msg = { ...identity, ...eventIdentity(state, event.ex, event.set - 1), ...body, sid: state.sid,
       source: 'watch', phoneLed: true, protocolVersion: 4,
       rev: Math.max(state.rev || 0, runtime().rpc?.liveRevisionSid === state.sid ? runtime().rpc.liveRevision || 0 : 0) + 1,
@@ -789,6 +789,7 @@ export function calories(state, profile, minutes) {
 // 数据，避免“有的入口结了算、有的入口结了算还顺手清空”。
 export function buildSessionSummary(state, profile, endedAt = now()) {
   state = { ...state, hr: latestHr(state) }
+  const nativeSummary = state.sportSummary || null
   const end = Math.min(now(), Math.max(state.segmentStartedAt || state.startedAt, Number(endedAt) || now()))
   const minutes = Math.max(0, ((state.pausedAt || end) - (state.segmentStartedAt || state.startedAt) - (state.pausedMs || 0)) / 60000)
   const flat = []
@@ -804,9 +805,9 @@ export function buildSessionSummary(state, profile, endedAt = now()) {
     startedAt: state.startedAt,
     endedAt: end,
     minutes,
-    avgHr: state.hr?.count ? Math.round(state.hr.sum / state.hr.count) : 0,
-    maxHr: state.hr?.max || 0,
-    calories: calories(state, profile, minutes),
+    avgHr: nativeSummary?.avgHr || (state.hr?.count ? Math.round(state.hr.sum / state.hr.count) : 0),
+    maxHr: nativeSummary?.maxHr || state.hr?.max || 0,
+    calories: nativeSummary?.kcal ?? runtime().readSportCalories?.() ?? state.sportKcal ?? calories(state, profile, minutes),
     weightUnit: state.weightUnit || 'kg', algorithmVersion: 1, sampleCount: state.hr?.count || 0,
     sampledDurationMs: state.hr?.sampledDurationMs || 0,
     volume: flat.reduce((sum, s) => {
@@ -825,7 +826,7 @@ export function buildSessionSummary(state, profile, endedAt = now()) {
 export function summaryEventOf(session, identity, state, final = true) {
   return {
     t: 'summary', sid: session.sid, eventId: identity.eventId, seq: identity.seq, at: identity.at,
-    endedAt: session.endedAt, calories: session.calories, avgHr: session.avgHr, maxHr: session.maxHr,
+    endedAt: session.endedAt, calories: session.calories, kcal: session.calories, watchCalories: session.calories, avgHr: session.avgHr, maxHr: session.maxHr,
     minutes: session.minutes, volume: session.volume, weightUnit: session.weightUnit,
     algorithmVersion: session.algorithmVersion, sampleCount: session.sampleCount,
     sampledDurationMs: session.sampledDurationMs, protocolVersion: state?.protocolVersion || 1,
@@ -862,6 +863,8 @@ export function eventIdentity(s, ex, set) {
 export async function commitLocalClose(sid, disposition, closedAt = now(), options = {}) {
   if (runtime().closingSid) return { ok: false, error: 'close_busy' }
   runtime().closingSid = sid
+  const nativeSummary = runtime().finishSportModule?.({ save: disposition === 'saved' }) || null
+  runtime().hideWatchfaceBadge?.()
   const epoch = options.remote ? '' : liveEpochOf(sid)
   try {
     const frozen = await writeStoredAtomic(K_STATE, latest => {
@@ -869,10 +872,11 @@ export async function commitLocalClose(sid, disposition, closedAt = now(), optio
       if (!latest?.active || latest.sid !== sid) throw new Error('session_changed')
       if (latest.closeIntent) return latest
       latest.hr = latestHr(latest)
+      if (nativeSummary) latest.sportSummary = nativeSummary
       const session = buildSessionSummary(latest, latest.profile, closedAt)
       const closeEvent = stageSessionEvent(latest, { t: 'session_close', sid, disposition, closedAt, at: closedAt, ...(latest.protocolVersion === 4 ? { linkEpoch: epoch } : {}),
         ...(disposition === 'saved' ? { workout: latest.workout, startedAt: latest.startedAt, weightUnit: latest.weightUnit || 'kg',
-          summary: { minutes: session.minutes, avgHr: session.avgHr, maxHr: session.maxHr, calories: session.calories, volume: session.volume }, completedSets: session.sets } : {}) })
+          summary: { minutes: session.minutes, avgHr: session.avgHr, maxHr: session.maxHr, calories: session.calories, kcal: session.calories, watchCalories: session.calories, volume: session.volume }, completedSets: session.sets } : {}) })
       if (options.conflictWith && phoneConflict()?.watchSid === sid) {
         closeEvent.conflictWith = options.conflictWith
         // The frozen close contains all completed rows, so a blocked old edit

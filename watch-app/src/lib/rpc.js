@@ -3,6 +3,7 @@ import { compactStartEvent, createEventWire, nextEventFrame, EVENT_FRAME_BYTES }
 import { selectReadyEvent } from './event-dependencies.js'
 import { appTimeout, cancelAppTimeout, appInterval, cancelAppInterval } from './app-timers.js'
 import { runtime } from './runtime.js'
+import './sport-module.js'
 import { readStored, writeStored, writeStoredConfirmed, writeStoredAtomic, retryStorage } from './persistence.js'
 import { wireHash, wireBytes, acceptWireChunk, expandWireDelta, v4StateHash } from './sync-wire.js'
 // 手表侧传输层：vivo 智能终端 SDK（穿戴业务 Kit）。
@@ -241,7 +242,7 @@ const V4_EVENT_PAYLOAD = Object.assign(Object.create(null), {
   effort: [...V4_EVENT_TARGET, 'scale', 'value', 'clear', 'effortVersion', 'baseEffortVersion'],
   rest: ['restId', 'startedAt', 'endsAt', 'totalSec', 'leftSec', 'paused', 'seq'],
   pause: ['paused', 'seq'],
-  session_close: ['disposition', 'closedAt', 'calories'],
+  session_close: ['disposition', 'closedAt', 'calories', 'kcal', 'watchCalories'],
 })
 
 function sendLiveEvent(event) {

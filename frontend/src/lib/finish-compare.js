@@ -5,19 +5,22 @@
 import { isWarmupRow, isFailureSet } from './workout-model.js'
 import { buildPlannedEntry } from './session-start.js'
 import { workoutAt, modeOf } from './history.js'
+import { isAssisted } from './exercises.js'
 
 const workSets = entry => (Array.isArray(entry?.sets) ? entry.sets : [])
   .filter(s => s && s.done && !isWarmupRow(s) && Number(s.r) > 0)
   // `f`: taken to failure, so the summary can mark it; written only when true.
   .map(s => ({ w: Number(s.w) || 0, r: Math.round(Number(s.r)), ...(isFailureSet(s) ? { f: true } : {}) }))
 
-const top = sets => sets.reduce((m, s) => Math.max(m, s.w), 0)
+const top = (sets, assisted = false) => sets.reduce((m, s) => assisted ? Math.min(m, s.w) : Math.max(m, s.w), assisted ? Infinity : 0)
 const reps = sets => sets.reduce((n, s) => n + s.r, 0)
 
-/** -1, 0 or 1: today against last time, by the heaviest set first, then by total reps. */
-export function trendOf(today, last) {
+/** -1, 0 or 1: today against last time, by the best load first, then by total reps. */
+export function trendOf(today, last, exercise) {
   if (!last?.length) return null
-  const dw = top(today) - top(last)
+  const assisted = isAssisted(exercise)
+  const rawWeightChange = top(today, assisted) - top(last, assisted)
+  const dw = assisted ? -rawWeightChange : rawWeightChange
   if (Math.abs(dw) > 1e-9) return dw > 0 ? 1 : -1
   const dr = reps(today) - reps(last)
   return dr ? Math.sign(dr) : 0
@@ -35,6 +38,7 @@ export function finishCompare(st, w) {
     const today = workSets(entry)
     if (!today.length) continue
     seen.add(entry.id)
+    const assisted = isAssisted(entry)
     let last = null
     for (let i = workouts.length - 1; i >= 0 && !last; i--) {
       const prev = (workouts[i].entries || []).find(e => e?.id === entry.id)
@@ -50,14 +54,15 @@ export function finishCompare(st, w) {
         const built = buildPlannedEntry(st, cfg, routine)
         const nw = built.target?.weight, nr = built.target?.reps
         if (nw != null || nr != null) {
+          const current = top(today, assisted)
           const kind = built.plan?.kind === 'deload' ? 'deload'
-            : nw != null && nw > top(today) + 1e-9 ? 'up'
-              : nw != null && nw < top(today) - 1e-9 ? 'down' : 'hold'
+            : nw != null && (assisted ? nw < current - 1e-9 : nw > current + 1e-9) ? 'up'
+              : nw != null && (assisted ? nw > current + 1e-9 : nw < current - 1e-9) ? 'down' : 'hold'
           next = { w: nw ?? null, r: nr ?? null, sets: built.target?.sets ?? null, kind }
         }
       } catch { /* a routine the builder cannot read keeps its row without a "next" */ }
     }
-    rows.push({ id: entry.id, today, last, trend: trendOf(today, last), next })
+    rows.push({ id: entry.id, today, last, trend: trendOf(today, last, entry), next })
   }
   return rows
 }

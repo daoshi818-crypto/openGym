@@ -35,6 +35,12 @@ describe('set trend: one set against the same set last time', () => {
     expect(setTrend(set(35, 5), set(30, 5), { assisted: true })).toMatchObject({ dir: -1, by: 'w' })
   })
 
+  it('gets the assisted flag from the entry target for a custom exercise', () => {
+    const entry = { id: 'custom-pull-up', target: { mode: 'reps', assisted: true }, sets: [set(20, 5)] }
+    const last = { target: { mode: 'reps' }, sets: [set(30, 5)] }
+    expect(setTrendsFor(entry, last)[0]).toMatchObject({ dir: 1, by: 'w', delta: -10 })
+  })
+
   it('compares a hold by its seconds and cardio by minutes then speed', () => {
     expect(setTrend({ sec: 45, done: true }, { sec: 40, done: true }, { mode: 'time' })).toMatchObject({ dir: 1, by: 'sec' })
     expect(setTrend({ min: 20, speed: 10, done: true }, { min: 25, speed: 10, done: true }, { mode: 'cardio' })).toMatchObject({ dir: -1, by: 'min' })

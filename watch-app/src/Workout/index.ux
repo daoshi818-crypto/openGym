@@ -1,6 +1,7 @@
 <script>
 import { commitPageAction } from '../lib/local-action.js'
 import { bindRuntime, runtime } from '../lib/runtime.js'
+import '../lib/sport-module.js'
 import { appTimeout } from '../lib/app-timers.js'
 import { recordDiagnostic, flushDiagnosticLog } from '../lib/diagnostic-log.js'
 // Source: openGym v1.4.5 Screens.kt / Components.kt / Theme.kt, square branch.
@@ -256,6 +257,8 @@ const pageDefinition = {
 
     this.bindRpc()
 
+    runtime().startSportModule?.(s)
+
     if (this.freezeCloseView()) return
 
     // 保存的游标就是当前组；nextUndone 仅用于完成后找下一组。
@@ -268,12 +271,13 @@ const pageDefinition = {
     }
     this.setRestScreenLock(!!s.restUntil)
 
-    this.startHrCapture()
+    if (!runtime().isSportModuleActive?.()) this.startHrCapture()
     this.refresh()
     if (params && params.requestFinish) this.openFinish()
   },
 
   onShow() {
+    runtime().hideWatchfaceBadge?.()
     this.logInteraction('page_show')
     this.resetInteraction()
     this.visible = true
@@ -282,6 +286,8 @@ const pageDefinition = {
     const latest = loadState()
     if (!latest.active || !latest.workout) { this.stopHrCapture(); router.replace({ uri: '/Index' }); return }
     if (latest.active && latest.workout) {
+      runtime().startSportModule?.(latest)
+      if (runtime().isSportModuleActive?.()) this.stopHrCapture()
       this.adoptSession(latest)
       this.autoFocusEx = latest.exIdx; this.autoFocusSet = latest.setIdx; this.autoFocusIgnoreUntil = 0
       this.profile = latest.profile || null
@@ -292,7 +298,7 @@ const pageDefinition = {
     this.reconcileRestClock()
     // 与输入页通过持久化状态交接，使用当前连接的可靠事件队列发送。
     this.flushPendingRowEdits()
-    this.startHrCapture()
+    if (!runtime().isSportModuleActive?.()) this.startHrCapture()
     this.refresh()
     this.focusCrown()
     const finish = runtime().finishRequest
@@ -497,6 +503,8 @@ const pageDefinition = {
   },
 
   onHide() {
+    const current = this.stateOf()
+    if (current?.active && !current.closeIntent) runtime().showWatchfaceBadge?.()
     if (this.crownFocusTimer != null) clearTimeout(this.crownFocusTimer)
     this.crownFocusTimer = null
     this.clearFieldSelection()
@@ -1306,6 +1314,8 @@ const pageDefinition = {
     this.clearFieldSelection()
     const row = toggleSet(s, true)
     if (!row) return
+    if (runtime().isSportModuleActive?.()) runtime().recordSportSet?.(s.workout.exercises[exIdx], row, Math.max(0, (row.at - (this.lastActivityAt || row.at)) / 1000),
+      (s.workout.rows[exIdx] || []).filter(item => item.done).length, s.weightUnit || 'kg')
     // 评分归属必须在焦点前进之前捕获：完成后游标会去下一组，这里记住的是刚完成的这一组。
     this.effortEntryText = '未登记'
     this.effortTarget = { sid: s.sid, entryInstanceId: s.workout.exercises[exIdx]?.entryInstanceId,
@@ -1524,7 +1534,7 @@ const pageDefinition = {
     this.restGuardUntil = 0
     this.markActivity()
     if (this.stateOf().pausedAt) this.stopHrCapture()
-    else this.startHrCapture()
+    else if (!runtime().isSportModuleActive?.()) this.startHrCapture()
     this.allFinished = (this.stateOf().workout.rows || []).every(rows => rows.every(r => r.done))
     this.refresh()
     this.logInteraction('page_sync', { restUntil: this.stateOf().restUntil || 0, restVersion: this.stateOf().restVersion || 0,
@@ -2359,7 +2369,8 @@ const pageDefinition = {
         ? readFallbackHr(s.sid, s.segmentStartedAt || s.startedAt, at)
         : null
       const hrIsRecent = !hasLiveHr && !!fallbackHr
-      const hrNumber = hasLiveHr ? String(s.hr.last) : (fallbackHr ? String(fallbackHr.bpm) : '--')
+      const sportHr = runtime().isSportModuleActive?.() ? runtime().readSportHeartRate?.() : null
+      const hrNumber = sportHr ? String(sportHr) : (hasLiveHr ? String(s.hr.last) : (fallbackHr ? String(fallbackHr.bpm) : '--'))
       const hrLabel = hrNumber !== '--' ? '心率 ' + hrNumber : '心率 --'
       if (this.hrLabel !== hrLabel) this.hrLabel = hrLabel
       if (this.hrIsRecent !== hrIsRecent) this.hrIsRecent = hrIsRecent
@@ -2384,7 +2395,7 @@ const pageDefinition = {
     }
     if (force || this.caloriesUpdatedAt == null || at - this.caloriesUpdatedAt >= 5000) {
       this.caloriesUpdatedAt = at
-      const kcalLabel = String((s.baseCalories || 0) + calories(s, s.profile, Math.max(0, ((s.pausedAt || at) - (s.segmentStartedAt || s.startedAt) - (s.pausedMs || 0)) / 60000)))
+      const kcalLabel = String(runtime().readSportCalories?.() ?? ((s.baseCalories || 0) + calories(s, s.profile, Math.max(0, ((s.pausedAt || at) - (s.segmentStartedAt || s.startedAt) - (s.pausedMs || 0)) / 60000))))
       if (this.kcalLabel !== kcalLabel) this.kcalLabel = kcalLabel
     }
   },
@@ -2447,16 +2458,17 @@ const pageDefinition = {
     if ((await this.flushRestNudge()) === false) return false
     return commitPageAction(this, function() {
     const s = this.stateOf()
+    runtime().pauseSportModule?.(paused)
     if (paused && !s.pausedAt) {
       s.restLeftSec = restOf(s).leftSec; s.restUntil = 0; s.pausedAt = at
       this.stopHrCapture()
     } else if (!paused && s.pausedAt) {
       s.pausedMs = (s.pausedMs || 0) + Math.max(0, at - s.pausedAt); s.pausedAt = 0
       s.restUntil = s.restLeftSec ? Date.now() + s.restLeftSec * 1000 : 0
-      this.startHrCapture()
+      if (!runtime().isSportModuleActive?.()) this.startHrCapture()
     }
     s.pauseVersion = at; s.restVersion = at; save(s)
-    if (!paused) this.startHrCapture()
+    if (!paused && !runtime().isSportModuleActive?.()) this.startHrCapture()
     if (notify) { this.emitEvent({ t: 'pause', sid: s.sid, paused, seq: at, at }); this.emitEvent({ t: 'rest', sid: s.sid, ...restOf(s) }) }
     this.refresh()
     }, { commitSessionAction, loadState, replayPendingEvents, pageDefinition })

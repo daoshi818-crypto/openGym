@@ -86,7 +86,7 @@ function applyTerminal({ getState, update, finish }, sid, value) {
       !disposition(value.disposition) || !revision(value.closedAt) || !value.closedAt) return false
   // The phone finishes from its own rows. The live close carries the watch's final segment calories.
   update(S => {
-    if (value.disposition === 'saved') applyWatchCalorieSegment(S.active, { sid, calories: value.calories, at: value.closedAt })
+    if (value.disposition === 'saved') applyWatchCalorieSegment(S.active, { ...value, sid, at: value.closedAt })
     rememberClose(S, { sid, disposition: value.disposition, closedAt: value.closedAt, eventId: value.eventId,
       phoneLedSession: true, sessionGeneration: S.active.watchSessionGeneration })
     S.watchRest = null

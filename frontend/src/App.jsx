@@ -29,6 +29,7 @@ import { bindCurrentWorkoutWatchHandoff } from './lib/watch-current-workout.js'
 import { createPhoneWatchPresence } from './lib/watch-phone-presence.js'
 import { sendToWatch, pushRestToWatch } from './lib/watch-link.js'
 import { restContextOf, restContextWire } from './lib/rest-context.js'
+import { watchSnapshotOf } from './lib/watch-workout.js'
 import { watchSidOf } from './lib/session-resume.js'
 import { effortOf } from './lib/history.js'
 import { isWarmupRow } from './lib/workout-model.js'
@@ -243,15 +244,25 @@ function Shell() {
   const lastWatchStructure = useRef({ sid: '', key: '' })
   useEffect(() => {
     if (!MOBILE || !ready || !watchOn || !watchActiveSid || !watchExerciseStructure) {
-      lastWatchStructure.current = { sid: watchActiveSid, key: watchExerciseStructure }
+      lastWatchStructure.current = { sid: watchActiveSid, key: watchExerciseStructure, langV }
       return
     }
     const prev = lastWatchStructure.current
-    lastWatchStructure.current = { sid: watchActiveSid, key: watchExerciseStructure }
-    if (prev.sid !== watchActiveSid || prev.key === watchExerciseStructure) return
-    const timer = setTimeout(() => { void pushV4SyncState(watchActiveSid) }, 300)
+    const next = { sid: watchActiveSid, key: watchExerciseStructure, langV }
+    if (prev.sid !== watchActiveSid) {
+      lastWatchStructure.current = next
+      return
+    }
+    if (prev.key === watchExerciseStructure && prev.langV === langV) return
+    const namesChanged = prev.langV !== langV
+    const timer = setTimeout(async () => {
+      lastWatchStructure.current = next
+      if (await pushV4SyncState(watchActiveSid) || !namesChanged) return
+      const snapshot = watchSnapshotOf(useStore.getState().S, useUI.getState().timer)
+      if (snapshot?.sid === watchActiveSid) void pushSyncToWatch(snapshot)
+    }, 300)
     return () => clearTimeout(timer)
-  }, [ready, watchOn, watchActiveSid, watchExerciseStructure])
+  }, [ready, watchOn, watchActiveSid, watchExerciseStructure, langV])
   // 原生悬浮窗：启动/回前台恢复持久样式，并用原生休息状态裁决旧 WebView 计时。
   const overlayStyle = S.overlayStyle === 'ring' ? 'ring' : 'card'
   useEffect(() => {

@@ -208,7 +208,7 @@ function ExerciseBlock({ entryIdx, compact, dense, editing, onToggle, onToggleSi
   // set's number, aligned with `entry.sets`. Nothing is stored: it is worked out from the log
   // whenever a row is drawn, so an edited or unticked row re-reads it with no bookkeeping.
   // Settings - Workout - Compare sets with last time switches it off, screen reader text included.
-  const trends = setTrendOn(S) ? setTrendsFor(entry, last, { formula: formulaOf(S), assisted: isAssisted(entry.id) }) : null
+  const trends = setTrendOn(S) ? setTrendsFor(entry, last, { formula: formulaOf(S) }) : null
   const standingNote = exNoteFor(S, entry.id)
   // Only worth surfacing while there is still work left: once the exercise is finished, a note
   // telling you what to do in it is behind you, and the block is already long.
@@ -222,7 +222,7 @@ function ExerciseBlock({ entryIdx, compact, dense, editing, onToggle, onToggleSi
   const bestHist = bestWeightFor(H, entry.id, meaning)
   const bestKept = (H.exWeights[entry.id] || {}).w || 0
   const best = cardio ? 0
-    : bestHist > 0 && bestKept > 0 ? betterWeight(entry.id, bestHist, bestKept) : Math.max(bestHist, bestKept)
+    : bestHist > 0 && bestKept > 0 ? betterWeight(entry, bestHist, bestKept) : Math.max(bestHist, bestKept)
   // What the progression policy decided for this session, and why (issue #17). Computed when
   // the session was built so the reason matches the numbers already in the rows.
   const plan = entry.plan
@@ -1731,7 +1731,7 @@ function ActiveWorkout() {
     const last = lastEntryFor(sessionHistory(S), entry.id, entry.rid)
     return oddValues(row, bestsFor(S.workouts, entry.id), {
       unit: S.unit,
-      assisted: isAssisted(entry.id),
+      assisted: isAssisted(entry),
       last: lastRowFor(last?.sets, entry.sets, i, side),
     })
   }

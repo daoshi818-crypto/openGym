@@ -64,8 +64,8 @@ export function summaryHeartOf(summary) {
 /** 热量：totalCalories 优先，退回本段 calories；0 是合法值。标签始终叫“估算热量”。 */
 export function summaryCaloriesOf(summary) {
   if (!summary) return null
-  const v = isNum(summary.totalCalories) && summary.totalCalories >= 0 ? summary.totalCalories
-    : isNum(summary.calories) && summary.calories >= 0 ? summary.calories : null
+  const v = [summary.watchCalories, summary.kcal, summary.totalCalories, summary.calories]
+    .find(value => isNum(value) && value >= 0) ?? null
   return v == null ? null : grouped(v)
 }
 

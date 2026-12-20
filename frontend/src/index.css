@@ -1336,7 +1336,6 @@ body.chips-dragging *{cursor:inherit}
 }
 #timer .lbl .icn{font-size:10px;flex:none;opacity:.8}
 #timer .acts{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex:1 1 auto;min-width:0}
-#timer .acts .btn{padding-top:11px;padding-bottom:11px}   /* sweaty hands, mid-set */
 #timer .acts .adj{padding-inline:9px;gap:2px}
 #timer .acts .btn.plain{background:var(--surface-2);color:var(--label)}
 #timer .acts .btn.plain:active{background:var(--surface-3)}
@@ -1374,7 +1373,15 @@ body.no-tabbar #timer{
   box-shadow:inset 0 var(--hair) 0 var(--raised-line),0 -10px 30px -14px rgba(0,0,0,.55);
 }
 body.no-tabbar #timer.working{box-shadow:inset 0 var(--hair) 0 var(--acc),0 -10px 30px -14px rgba(0,0,0,.55)}
+#timer:where(:not(.working, .countin)){padding-block:7px 6px;gap:7px}
+body.no-tabbar #timer:where(:not(.working, .countin)){padding-block:7px calc(6px + var(--sab))}
+#timer:where(:not(.working, .countin)) .tclock{padding:0}
+#timer:where(:not(.working, .countin)) .t{font-size:26px}
+#timer:where(:not(.working, .countin)) .lbl{font-size:11px;margin-top:0;gap:2px}
+#timer:where(:not(.working, .countin)) .acts .btn{padding-block:8px;min-height:44px}
 @media (max-width:399px){
+  body.no-tabbar #timer:where(:not(.working, .countin)),
+  #timer:where(:not(.working, .countin)){padding-inline:10px}
   #timer .acts{gap:4px}
   #timer .acts .adj{padding-inline:6px;gap:1px}
   #timer .acts .pause,#timer .acts .pause-slot{padding-inline:10px}

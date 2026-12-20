@@ -9,6 +9,8 @@ import { readStored, writeStoredAtomic } from './lib/persistence.js'
 import { loadState, flushHr } from './lib/session.js'
 import { startSessionHr } from './lib/sensors.js'
 import { startServer, replayPendingEvents } from './lib/rpc.js'
+import { startSportModule as _sportModuleInit } from './lib/sport-module.js'
+import { showWatchfaceBadge as _watchfaceBadgeInit } from './lib/watchface-badge.js'
 
 function sessionDiagnosticContext() {
   try {
@@ -50,15 +52,20 @@ export default {
       readJob: () => readStored(jobKey), writeJob: async value => (await writeStoredAtomic(jobKey, () => value)).ok,
       setTimeout: r.timers.setTimeout, clearTimeout: r.timers.clearTimeout,
       record: recordDiagnostic, checkpoint: () => flushHr(),
-      restore: () => { startServer(); startSessionHr(); replayPendingEvents() },
+      restore: () => { startServer(); try { const s = loadState('hr'); if (s?.active) runtime().startSportModule?.(s) } catch {}; if (!runtime().isSportModuleActive?.()) startSessionHr(); replayPendingEvents() },
     })
     r.trainingRuntime.start()
   },
   onShow() {
+    try { runtime().hideWatchfaceBadge?.() } catch {}
     runtime().trainingRuntime?.show()
     try { recordDiagnostic('app_show', sessionDiagnosticContext()); flushDiagnosticLog() } catch {}
   },
   onHide() {
+    try {
+      const state = loadState('hr')
+      if (state?.active && !state.closeIntent) runtime().showWatchfaceBadge?.()
+    } catch {}
     runtime().trainingRuntime?.hide()
     try { recordDiagnostic('app_hide', sessionDiagnosticContext()); flushDiagnosticLog() } catch {}
   },
@@ -67,6 +74,7 @@ export default {
     try { recordDiagnostic('app_error', { code: error?.code, ...sessionDiagnosticContext() }); flushDiagnosticLog() } catch {}
   },
   onDestroy() {
+    try { runtime().hideWatchfaceBadge?.() } catch {}
     try { recordDiagnostic('app_destroy', sessionDiagnosticContext()); flushDiagnosticLog() } catch { /* Best effort only. */ }
     const app = this.$def || this
     const r = app.openGymRuntime
@@ -74,6 +82,7 @@ export default {
     try { r.trainingRuntime?.dispose() } catch {}
     try { r.rpc?.stop?.() } catch { /* The SDK may already be closed. */ }
     try { r.hrCapture?.stop() } catch { /* Continue releasing other owners. */ }
+    try { r.sportModule?.active && r.finishSportModule?.({ save: false }) } catch {}
     r.destroyed = true
     try { r.persistence?.dispose?.() } catch { /* Pending callers must not restart work. */ }
     r.timers?.dispose?.()

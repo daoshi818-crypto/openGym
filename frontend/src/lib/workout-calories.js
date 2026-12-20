@@ -11,6 +11,13 @@ export const finiteKcal = value => {
   return null
 }
 
+export function extractWatchCalories(ev) {
+  const summary = ev?.summary
+  const values = [ev?.calories, ev?.kcal, ev?.watchCalories,
+    summary?.calories, summary?.kcal, summary?.watchCalories].map(finiteKcal)
+  return values.find(value => value > 0) ?? (values.includes(0) ? 0 : null)
+}
+
 const versionOf = segment => {
   const seq = finiteKcal(segment?.seq)
   if (seq != null) return { kind: 'seq', value: seq }
@@ -65,7 +72,7 @@ export const kcalText = kcal => kcal == null ? null : Math.round(kcal).toLocaleS
 export const isSegmentAtLeast = newer
 
 export function applyWatchCalorieSegment(workout, ev) {
-  const calories = finiteKcal(ev.calories)
+  const calories = extractWatchCalories(ev)
   if (calories == null) return false
   const segments = workout.watchSegments || {}
   const previous = Object.hasOwn(segments, ev.sid) ? segments[ev.sid] : null

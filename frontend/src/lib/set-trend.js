@@ -90,7 +90,7 @@ export function setTrendsFor(entry, last, { formula, mode, assisted } = {}) {
   // A hold today against reps last time (or the other way round) compares nothing.
   const lastMode = last?.target ? modeOf({ ...last.target, id: entry.id }) : m
   if (lastMode !== m) return rows.map(() => null)
-  const helped = assisted ?? isAssisted(entry?.id)
+  const helped = assisted ?? isAssisted({ ...entry, target: cfg })
   let n = -1
   return rows.map(s => {
     if (!s || isWarmupRow(s)) return null

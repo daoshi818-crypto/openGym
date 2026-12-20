@@ -454,7 +454,7 @@ export function bestWeightFor(S, exId, as) {
   H.workouts.forEach(w => w.entries.forEach(e => {
     if (e.id !== exId) return
     const entryBest = bestWeightForEntry(e)
-    if (entryBest > 0) best = best > 0 ? betterWeight(exId, best, entryBest) : entryBest
+    if (entryBest > 0) best = best > 0 ? betterWeight(e, best, entryBest) : entryBest
   }))
   return best
 }
@@ -1227,7 +1227,7 @@ export function bestWeightForEntry(entry = {}) {
     : workRows.filter(set => hasCompletedWork(set) && !isWarmupRow(set))
   // On an assistance machine the smallest load is the best set, so "best" folds the other way
   // (issue #232). Everything below still returns a plain number — the caller does not branch.
-  const assisted = isAssisted(entry.id ? { id: entry.id } : entry)
+  const assisted = isAssisted(entry)
   let best = 0
   let hasUsableWeight = false
   completedRows.forEach(set => {
@@ -1242,7 +1242,7 @@ export function bestWeightForEntry(entry = {}) {
       // and then ask for negative help next time. Anyone truly needing none has left the machine
       // behind and should log the unassisted exercise instead.
       if (assisted && !(weight > 0)) return
-      best = hasUsableWeight ? betterWeight(entry.id, best, weight) : weight
+      best = hasUsableWeight ? betterWeight(entry, best, weight) : weight
       hasUsableWeight = true
     })
   })

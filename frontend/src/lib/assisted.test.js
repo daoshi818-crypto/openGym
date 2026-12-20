@@ -26,6 +26,9 @@ describe('which exercises count as assisted', () => {
     expect(isAssisted({ id: ASSISTED, assisted: false })).toBe(false)
     expect(isAssisted({ id: PLAIN, target: { assisted: true } })).toBe(true)
     expect(isAssisted({ n: 'My gym’s assisted dip', eq: 'leverage machine' })).toBe(true)
+    expect(isAssisted({ n: '辅助引体向上', eq: 'leverage machine' })).toBe(true)
+    expect(isAssisted({ n: '辅助双杠臂屈伸', eq: 'leverage machine' })).toBe(true)
+    expect(isAssisted('0572')).toBe(true) // built-in lever assisted chin-up
   })
 
   it('folds and compares loads the right way round', () => {
@@ -79,6 +82,27 @@ describe('progression asks for less help', () => {
   it('reads the lightest completed set as the session load', () => {
     const read = readSession({ id: ASSISTED, target: { mode: 'reps', sets: 2, reps: 8 }, sets: [set(30, 8), set(20, 8)] })
     expect(read.weight).toBe(20)
+  })
+
+  it('keeps a custom routine assisted flag when reading and progressing its session', () => {
+    const custom = 'custom-assisted-pull-up'
+    const cfg = { id: custom, assisted: true, sets: 1, reps: 8, weight: 20, inc: 5, prog: 'linear' }
+    const session = (d, w, r) => ({ d, start: Date.parse(d + 'T10:00:00Z'), entries: [
+      { id: custom, rid: 'custom-routine', target: { ...cfg, weight: w }, sets: [set(w, r)] },
+    ] })
+    expect(readSession({ id: custom, target: { ...cfg, sets: 2 }, sets: [set(30, 8), set(20, 8)] }).weight).toBe(20)
+    expect(bestWeightForEntry({ id: custom, target: cfg, sets: [set(30, 8), set(20, 8)] })).toBe(20)
+    const best = { unit: 'kg', workouts: [
+      { d: '2026-09-01', entries: [{ id: custom, target: cfg, sets: [set(30, 8)] }] },
+      { d: '2026-09-08', entries: [{ id: custom, target: cfg, sets: [set(20, 8)] }] },
+    ] }
+    expect(bestWeightFor(best, custom)).toBe(20)
+    const clean = { unit: 'kg', workouts: [session('2026-09-08', 20, 8)] }
+    expect(nextPrescription(clean, cfg, { id: 'custom-routine' })).toMatchObject({ kind: 'up', weight: 15 })
+    const stalled = { unit: 'kg', workouts: [
+      session('2026-09-01', 20, 5), session('2026-09-03', 20, 5), session('2026-09-05', 20, 5),
+    ] }
+    expect(nextPrescription(stalled, cfg, { id: 'custom-routine' })).toMatchObject({ kind: 'deload', weight: 25 })
   })
 
   // Progression itself leads here: once the help is gone the machine is a plain pull-up, and it

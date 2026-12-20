@@ -2,8 +2,8 @@
   "package": "com.zcode.gymtimer",
   "name": "opengym",
   "icon": "/assets/images/logo.png",
-  "versionName": "0.6.50",
-  "versionCode": 69,
+  "versionName": "0.6.51",
+  "versionCode": 70,
   "appCategory": ["health"],
   "deviceTypeList": ["watch"],
   "config": {
@@ -19,7 +19,10 @@
     { "name": "blueos.hardware.vibrator.vibrator" },
     { "name": "blueos.hardware.display.brightness" },
     { "name": "blueos.health.health" },
-    { "name": "blueos.bluexlink.connectionManager" }
+    { "name": "blueos.bluexlink.connectionManager" },
+    { "name": "system.resident" },
+    { "name": "service.exchange" },
+    { "name": "system.event" }
   ],
   "permissions": [
     { "name": "watch.permission.READ_HEALTH_DATA" }

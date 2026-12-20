@@ -4,6 +4,29 @@ import { loadWatchModule, watchPersistence, watchTimerOwner, startWatchApp } fro
 import { applyEdit, applyRest } from '../../../watch-app/src/lib/protocol.js'
 import { wireHash } from '../../../watch-app/src/lib/sync-wire.js'
 
+import { applyWatchV4Lifecycle } from './watch-v4-state.js'
+import { createWatchLifecycle } from './watch-session.js'
+
+it.each(['calories', 'kcal', 'watchCalories'])('ingests session_close summary.%s before saving', key => {
+  for (const protocolVersion of [2, 4]) {
+    const state = { active: { start: 100, entries: [], watchPhoneSession: protocolVersion === 4 }, workouts: [] }
+    const deps = {
+      getState: () => state,
+      update: fn => fn(state),
+      finish: vi.fn(() => {
+        expect(state.active.watchSegments['100']).toMatchObject({ calories: 42, at: 200 })
+      }),
+      sendAck: vi.fn(),
+    }
+    const ev = { t: 'session_close', protocolVersion, sid: '100', disposition: 'saved',
+      closedAt: 200, eventId: 'close', rev: 1, phoneLed: protocolVersion === 4,
+      calories: 0, summary: { [key]: '42' } }
+    if (protocolVersion === 4) expect(applyWatchV4Lifecycle(deps, ev)).toEqual({ stop: true })
+    else expect(createWatchLifecycle(deps)(ev)).toBe(true)
+    expect(deps.finish).toHaveBeenCalledWith(200)
+  }
+})
+
 function harness() {
   vi.useFakeTimers()
   vi.setSystemTime(1000000)

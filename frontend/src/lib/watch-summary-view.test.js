@@ -48,6 +48,9 @@ describe('summary fields', () => {
     // An old summary that stored the set list itself reads as a count, not "[object Object]".
     expect(summarySetsLabel({ sets: [{}, {}] })).toBe('2')
     expect(summaryCaloriesOf({ totalCalories: 0 })).toBe('0')
+    expect(summaryCaloriesOf({ calories: 0, kcal: 86, watchCalories: 90 })).toBe('90')
+    expect(summaryCaloriesOf({ kcal: 86 })).toBe('86')
+    expect(summaryCaloriesOf({ watchCalories: 91 })).toBe('91')
     expect(summaryCaloriesOf({})).toBeNull()
     expect(summaryCaloriesOf({ totalCalories: NaN, calories: 312 })).toBe('312')
     expect(summaryCaloriesOf({ totalCalories: 340, calories: 312 })).toBe('340')

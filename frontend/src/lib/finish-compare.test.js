@@ -13,6 +13,21 @@ describe('last time and next time on the finish summary (#324)', () => {
     expect(trendOf([set(60, 5)], [set(60, 5)])).toBe(0)
     expect(trendOf([set(60, 5)], null)).toBeNull()
   })
+  it('uses the lightest assistance for trends and preserves assisted next-step direction', () => {
+    const id = 'custom-assisted-pull-up'
+    const cfg = { id, assisted: true, mode: 'reps', sets: 1, reps: 5, weight: 20, inc: 5, prog: 'linear' }
+    const routine = { id: 'assist-routine', name: 'Pull-ups', ex: [cfg] }
+    const prev = { id: 'w1', d: '2026-10-01', start: Date.parse('2026-10-01T10:00:00Z'), entries: [
+      { id, rid: routine.id, target: cfg, sets: [set(30, 5)] },
+    ] }
+    const now = { id: 'w2', d: '2026-10-03', start: Date.parse('2026-10-03T10:00:00Z'), entries: [
+      { id, rid: routine.id, target: cfg, sets: [set(20, 5)] },
+    ] }
+    const [row] = finishCompare({ unit: 'kg', routines: [routine], workouts: [prev, now] }, now)
+    expect(trendOf([set(20, 5)], [set(30, 5)], cfg)).toBe(1)
+    expect(row.trend).toBe(1)
+    expect(row.next).toMatchObject({ w: 15, kind: 'up' })
+  })
   it('finds the previous session of the exercise and leaves warm-ups out', () => {
     const prev = workout('w1', '2026-10-01', [set(20, 5, { phase: 'warmup' }), set(60, 5), set(60, 5), set(60, 4)])
     const now = workout('w2', '2026-10-03', [set(60, 5), set(60, 5), set(60, 5)])

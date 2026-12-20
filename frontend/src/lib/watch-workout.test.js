@@ -5,6 +5,8 @@ import { ensureWatchIdentity } from './watch-identity.js'
 import { exOr } from './exercises.js'
 import { exerciseNameFor } from './i18n-core.js'
 import { EXDB } from './exercises.js'
+import { wireHash } from '../../../watch-app/src/lib/sync-wire.js'
+import { _setLangState } from './i18n-core.js'
 
 describe('active workout watch plan', () => {
   const S = { unit: 'kg', restSec: 90, bodyweight: [{ w: 80 }],
@@ -37,6 +39,26 @@ describe('active workout watch plan', () => {
     const plan = watchPlanOf({ ...S, customEx: [custom],
       active: { ...S.active, entries: [{ id: custom.id, sets: [{ w: 35, r: 12 }] }] } })
     expect(plan.workout.exercises[0].name).toBe('My cable row')
+  })
+
+  it('sends the active Chinese display name through both plan and reconnect DTO', () => {
+    const pack = import.meta.glob('../exercise-names/*.js', { eager: true, import: 'default' })['../exercise-names/zh.js']
+    _setLangState('zh', {}, null, null, true)
+    try {
+      const entry = { id: '0025', entryInstanceId: 'localized-row', sets: [{ w: 50, r: 8 }] }
+      const state = { ...S, active: { ...S.active, entries: [entry] } }
+      const before = watchPlanOf(state)
+      expect(before.workout.exercises[0].name).toBe(exOr(entry.id).n)
+      _setLangState('zh', {}, null, pack, true)
+      expect(exerciseNameFor(exOr(entry.id))).toContain(exOr(entry.id).n)
+      const after = watchPlanOf(state)
+      expect(wireHash(after)).not.toBe(wireHash(before))
+      const localized = watchSnapshotOf(state).exercises[0].name
+      expect(localized).toBe(pack['0025'])
+      const dto = watchWorkoutDTOOf({ exercises: [{ id: '0025', entryInstanceId: 'localized-row', name: localized, sets: 1 }],
+        rows: [[{ setId: 'set-1', w: 50, r: 8 }]] }, 'sid-localized', 'localized-start')
+      expect(dto.exercises[0].name).toBe(pack['0025'])
+    } finally { _setLangState('en', {}, null, null, false) }
   })
 })
 

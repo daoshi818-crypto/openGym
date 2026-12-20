@@ -4,7 +4,7 @@ import { isWarmupRow } from './workout-model.js'
 import { applyWatchEvent, applyWatchEffort, startFromWatch, rememberClose } from './watch-events.js'
 import { resolveWatchTarget } from './watch-identity.js'
 import { pruneWatchClosed } from './watch-retention.js'
-import { applyWatchCalorieSegment } from './workout-calories.js'
+import { applyWatchCalorieSegment, extractWatchCalories } from './workout-calories.js'
 import { resolveWatchSave } from './watch-recovery.js'
 
 export function endedWatchSession(S, sid) {
@@ -65,7 +65,10 @@ export function createWatchLifecycle({ getState, update, getTimer, sendEnded, se
       // A phone-led close is a durable intent scoped to this sid; its workout payload is not authoritative.
       if (same && phoneLed) {
         if (!ev.eventId || !['saved', 'discarded'].includes(ev.disposition)) return false
-        update(s => rememberClose(s, { ...ev, entries: undefined, phoneLedSession: true, sessionGeneration: s.active?.watchSessionGeneration }))
+        update(s => {
+          if (ev.disposition === 'saved') applyWatchCalorieSegment(s.active, { ...ev, at: ev.closedAt || ev.at })
+          rememberClose(s, { ...ev, entries: undefined, phoneLedSession: true, sessionGeneration: s.active?.watchSessionGeneration })
+        })
         if (ev.disposition === 'saved') finish(ev.closedAt)
         else update(s => { s.active = null })
         stop(); ack(); return true
@@ -75,7 +78,10 @@ export function createWatchLifecycle({ getState, update, getTimer, sendEnded, se
         update(s => {
           s.watchPendingSaves ||= {}
           const key = ev.eventId || ev.sid + ':' + ev.closedAt
-          if (!s.watchSaveDecisions?.[key]) s.watchPendingSaves[key] = ev
+          if (!s.watchSaveDecisions?.[key]) {
+            const calories = extractWatchCalories(ev)
+            s.watchPendingSaves[key] = calories == null ? ev : { ...ev, summary: { ...ev.summary, calories } }
+          }
           if (!s.watchClosed?.[ev.sid]) rememberClose(s, ev)
           // The user already chose Save in the watch conflict dialog. Save only
           // that frozen workout; never finish, replace or pause the phone active.
@@ -86,7 +92,7 @@ export function createWatchLifecycle({ getState, update, getTimer, sendEnded, se
       if (prior) { ack(); return true }
       if (ev.disposition === 'saved') {
         update(s => {
-          applyWatchSummary(s, { ...ev, ...(ev.summary || {}), at: ev.closedAt || ev.at })
+          applyWatchSummary(s, { ...ev, ...ev.summary, calories: extractWatchCalories(ev), at: ev.closedAt || ev.at })
           if (same) for (const set of ev.completedSets || []) applyWatchEvent(s, { ...set, sid: ev.sid, t: 'set', eventId: ev.eventId + ':' + set.ex + ':' + set.set })
         })
         if (same) finish(ev.closedAt)
