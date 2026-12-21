@@ -1,5 +1,5 @@
 <script>
-import { bindRuntime } from '../lib/runtime.js'
+import { bindRuntime, runtime } from '../lib/runtime.js'
 import router from '@blueos.app.appmanager.router'
 import storage from '@blueos.storage.storage'
 import { commitLocalClose, loadState, startSession, applySync, replacePlan, phoneConflict, recoverLocalClose, startServer, sendEvent, replayPendingEvents, resumePhoneConflict, canResolvePhoneConflict, isPhoneConnected } from '../lib/app-api.js'
@@ -19,7 +19,7 @@ export default {
     this.checkSysAppAuth()
   },
   onReady() { this.ready = true; this.openAvailableWorkout() },
-  onShow() { this.visible = true; this.bindRpc(); this.openAvailableWorkout(); this.startLinkStatus(); this.checkSysAppAuth() },
+  onShow() { this.visible = true; this.bindRpc(); this.openAvailableWorkout(); this.startLinkStatus(true); this.checkSysAppAuth() },
   onHide() { this.visible = false; this.navigating = false; clearInterval(this.linkTimer); this.linkTimer = null },
   onDestroy() {
     this.onHide()
@@ -27,8 +27,20 @@ export default {
     if (typeof owner.rpcDetach === 'function') owner.rpcDetach()
     owner.rpcDetach = null
   },
-  startLinkStatus() { clearInterval(this.linkTimer); this.updatePhoneLink(); this.linkTimer = setInterval(() => this.updatePhoneLink(), 2000) },
-  updatePhoneLink() { const label = isPhoneConnected() ? '手机已连接' : '手机未连接'; if (this.phoneLinkLabel !== label) this.phoneLinkLabel = label },
+  startLinkStatus(reset = false) {
+    clearInterval(this.linkTimer)
+    this.updatePhoneLink(reset)
+    this.linkTimer = setInterval(() => this.updatePhoneLink(), 1000)
+  },
+  updatePhoneLink(reset = false) {
+    const connected = isPhoneConnected(), label = connected ? '手机已连接' : '手机未连接'
+    const recovered = connected && this.phoneLinkLabel !== label
+    if (this.phoneLinkLabel !== label) this.phoneLinkLabel = label
+    if (!this.visible || this.canResume || this.conflict || this.navigating) return
+    if (!reset && !recovered && this.lastKickAt != null && Date.now() - this.lastKickAt < 5000) return
+    this.lastKickAt = Date.now()
+    runtime().api?.kickConnection?.({ resetBackoff: reset || recovered, requestSync: true })
+  },
   checkSysAppAuth() {
     if (this.sysAppAuthorized) return
     let pkg = null

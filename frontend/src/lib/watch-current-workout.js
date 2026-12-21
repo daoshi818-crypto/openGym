@@ -18,6 +18,7 @@ const currentPhoneSid = state => {
 // An open, verified watch app can accept the current workout. Waking it still requires a tap.
 export function createCurrentWorkoutWatchHandoff({ getState, getConnection, getSnapshot, verifyOpenWatch, launch, start, publish }) {
   let foreground = false, disposed = false, sid = '', phase = 'idle', attempt = null
+  let attemptedSnapshot = '', retryAfter = 0
   let launchRequested = false, attempted = false, startAttempted = false, sawDisconnect = false, resumePreStart = false
   const report = (next, reason) => {
     if (phase !== next || reason) { phase = next; publish({ phase, reason }) }
@@ -51,7 +52,7 @@ export function createCurrentWorkoutWatchHandoff({ getState, getConnection, getS
     const nextSid = currentPhoneSid(getState())
     if (sid !== nextSid) {
       stop()
-      sid = nextSid; launchRequested = false; attempted = false; startAttempted = false; sawDisconnect = false; resumePreStart = false
+      sid = nextSid; attemptedSnapshot = ''; retryAfter = 0; launchRequested = false; attempted = false; startAttempted = false; sawDisconnect = false; resumePreStart = false
       report(sid ? 'waiting' : 'idle')
     }
     if (!sid) return
@@ -64,6 +65,15 @@ export function createCurrentWorkoutWatchHandoff({ getState, getConnection, getS
       if (link.workoutSid === sid) { stop('synced'); return }
       if (link.terminalSid === sid) { stop('closed'); return }
       if (link.workoutSid) { launchRequested = false; attempted = true; stop('conflict'); return }
+      // Only a new, verified idle snapshot can disprove an uncertain start.
+      if (phase === 'failed' && link.canStartWorkout && link.snapshotId && link.snapshotId !== attemptedSnapshot) {
+        if (Date.now() < retryAfter) return
+        // A persistent transport failure must not loop through immediate idle replies.
+        retryAfter = Date.now() + 5000
+        startAttempted = false
+        launchRequested = false
+      }
+      if (phase === 'closed' || phase === 'conflict' || phase === 'synced') return
       if (link.canStartWorkout && !startAttempted) {
         const token = attempt || { device: link.selectedId, abort: new AbortController(), launched: true, starting: false }
         attempt = token; token.launched = true
@@ -72,24 +82,31 @@ export function createCurrentWorkoutWatchHandoff({ getState, getConnection, getS
         token.starting = true
         if (automatic) report('handshake')
         Promise.resolve().then(async () => {
-          if (!current(token)) return
-          // A recent keepalive can outlive the watch app. Confirm it before sending the workout.
-          if (automatic && !(await verifyOpenWatch())) { settle(token, 'ready'); return }
-          if (!current(token)) return
-          if (!getConnection().canStartWorkout) { stop(); refresh(); return }
-          const snapshot = getSnapshot()
-          if (!snapshot || snapshot.sid !== sid) { fail(token, 'workout_changed'); return }
-          startAttempted = true
-          report('starting')
-          if (await start(snapshot, token.abort.signal)) { launchRequested = false; settle(token, 'synced') }
-          else fail(token, 'unconfirmed')
-        }).catch(() => fail(token, 'unconfirmed'))
+          try {
+            if (!current(token)) return
+            // A recent keepalive can outlive the watch app. Confirm it before sending the workout.
+            if (automatic && !(await verifyOpenWatch())) { settle(token, 'ready'); return }
+            if (!current(token)) return
+            if (!getConnection().canStartWorkout) { stop(); refresh(); return }
+            const snapshot = getSnapshot()
+            if (!snapshot || snapshot.sid !== sid) { fail(token, 'workout_changed'); return }
+            attemptedSnapshot = getConnection().snapshotId || ''
+            startAttempted = true
+            report('starting')
+            if (await start(snapshot, token.abort.signal)) { launchRequested = false; settle(token, 'synced') }
+            else fail(token, 'unconfirmed')
+          } catch { fail(token, 'unconfirmed') }
+          finally {
+            token.starting = false
+            if (attempt === token) stop()
+          }
+        })
         return
       }
       if (!attempt && !startAttempted) report('handshake')
       return
     }
-    if (phase === 'synced' || phase === 'closed') return
+    if (phase === 'synced' || phase === 'closed' || phase === 'conflict' || startAttempted) return
     if (!launchRequested) { report(route(link) ? 'ready' : 'waiting'); return }
     if (!route(link)) return
     if (!attempt) {

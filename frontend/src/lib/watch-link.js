@@ -49,6 +49,7 @@ export function watchConnection() {
       !!v4Current(v4Link) && v4Link.snapshot?.active === false && !v4Start,
     selectionRequired: identifiedPeer && !preference.selectedId,
     differentDevice: !!preference.selectedId && !!(currentPeerProof?.source || peerId) && (currentPeerProof?.source || peerId) !== preference.selectedId,
+    snapshotId: confirmedWorkout?.requestId || '',
     workoutSid: confirmedWorkout?.active ? confirmedWorkout.sid : '', terminalSid: confirmedWorkout?.terminal?.sid || '' }
 }
 function emitConnection() { for (const cb of connectionListeners) { try { cb(watchConnection()) } catch { /* subscriber */ } } }
@@ -147,13 +148,23 @@ function resetV4() {
     finishV4Plan(plan, 'rejected', 'watch_disconnected')
   }
 }
-function refreshV4(link) {
+function requestV4Resync(link) {
+  if (!v4Current(link) || v4Start || link.resyncing) return
+  // Re-ack the same epoch: the original ack may itself have been lost.
+  link.resyncing = true
+  void sendWatchEvent(link.helloAck, () => v4Current(link)).then(ok => {
+    if (ok && !v4Start && v4Current(link)) refreshV4(link, 'watch_resync')
+  }).catch(error => { listenerError = 'watch resync: ' + error.message })
+    .finally(() => { link.resyncing = false })
+}
+function refreshV4(link, reason) {
   if (!v4Current(link)) return
   clearTimeout(link.timer)
+  link.ackFailed = false
   link.id = v4QueryId()
-  link.snapshot = null; link.tries = 0
+  link.snapshot = null; link.arming = false; link.tries = 0
   emitConnection()
-  queryV4(link)
+  queryV4(link, reason)
 }
 function queryV4(link, reason) {
   if (!v4Current(link) || link.snapshot || link.tries >= 4) return
@@ -176,6 +187,7 @@ function receiveV4Snapshot(ev) {
   if (wireHash(value) !== hash) { queryV4(link, 'snapshot_checksum'); return }
   clearTimeout(link.timer)
   link.snapshot = value
+  link.arming = true
   link.snapshotReceipt = { requestId: value.requestId, sid: value.sid, wireHash: hash }
   completeLinkInbox(ev)
   emitConnection()
@@ -183,21 +195,26 @@ function receiveV4Snapshot(ev) {
     if (!v4Current(link) || link.snapshot !== value) return
     const receipt = await p?.WatchRpc.armLiveWatch?.({ deviceId: sourceInstallationId || peerId, linkEpoch: link.epoch })
     if (!v4Current(link) || link.snapshot !== value) return
+    link.arming = false
     if (receipt?.armed === false) { refreshV4(link); return }
     if (!value.active && value.terminal?.sid === liveSessionId()) void pushV4SyncState(value.terminal.sid, true)
     else if (value.active && value.sid === liveSessionId()) {
       const phone = watchSnapshotOf(trainingStore.getState(), trainingStore.getTimer?.())
-      if (phone && value.stateHash && value.stateHash === v4StateHash(phone) &&
+      if (dirtyEdit?.sid !== value.sid && phone && value.stateHash && value.stateHash === v4StateHash(phone) &&
           value.exIdx === phone.exIdx && value.setIdx === phone.setIdx &&
           (value.pausedAt || 0) === phone.pausedAt && (value.pausedMs || 0) === phone.pausedMs &&
           (value.restUntil || 0) === (phone.rest?.endsAt || 0) &&
           (!phone.rest?.paused || value.restLeftSec === phone.rest.leftSec)) {
         void sendWatchEvent({ t: 'STATE_SNAPSHOT_ACK', protocolVersion: 4, requestId: value.requestId, sid: value.sid,
           wireHash: hash, phoneSession: true, sessionGeneration: phone.sessionGeneration || phone.sid })
-      } else void pushV4SyncState(value.sid)
+      } else if (dirtyEdit?.sid === value.sid) reconcileWatchEdits()
+      else void pushV4SyncState(value.sid)
     }
     if (pendingPlan) void flushPendingPlan()
-  }).catch(error => { listenerError = 'watch snapshot: ' + error.message })
+  }).catch(error => {
+    listenerError = 'watch snapshot: ' + error.message
+    if (v4Current(link) && link.snapshot === value) refreshV4(link, 'arm_failed')
+  })
 }
 function finishV4Plan(plan, status, reason = '') {
   if (v4Start?.plan === plan) { clearTimeout(v4Start.timer); v4Start = null }
@@ -215,6 +232,7 @@ function receiveV4Acceptance(ev) {
   if (ev.status === 'accepted') {
     attempt.link.snapshot = { ...attempt.link.snapshot, active: true, sid: ev.sid }
     finishV4Plan(attempt.plan, 'applied')
+    reconcileWatchEdits()
   } else if (ev.status === 'rejected') {
     if (ev.reason === 'watch_active_session' || ev.reason === 'session_closed') refreshV4(attempt.link)
     finishV4Plan(attempt.plan, 'rejected', ev.reason || 'watch_start_rejected')
@@ -622,7 +640,11 @@ function onNativeWatchEvent(ev, fromInbox = false) {
       const fresh = !peerNegotiated || negotiationKey !== key
       const modern = ev.protocolVersion >= 4 && ev.capabilities?.stateSnapshot === true
       if (modern && (!ev.linkEpoch || ev._nativeEpoch === false)) { completeLinkInbox(ev); return }
-      if (modern && !fresh && v4Current(v4Link)) return
+      if (modern && !fresh && v4Current(v4Link)) {
+        completeLinkInbox(ev)
+        if (ev.requestSync === true || v4Link.ackFailed) requestV4Resync(v4Link)
+        return
+      }
       resetV4()
       negotiationKey = key
       peerNegotiated = true
@@ -646,7 +668,7 @@ function onNativeWatchEvent(ev, fromInbox = false) {
       if (modern) {
         persistentHasWork = false
         helloAck.linkEpoch = ev.linkEpoch
-        const link = v4Link = { id: v4QueryId(), epoch: ev.linkEpoch, tries: 0 }
+        const link = v4Link = { id: v4QueryId(), epoch: ev.linkEpoch, tries: 0, helloAck }
 
         if (pendingPlan?.delivery !== 'queued' || pendingPlan.automatic || pendingPlan.legacyShortcut) pendingPlan = null
         void routeConfig.then(async () => {
@@ -654,6 +676,7 @@ function onNativeWatchEvent(ev, fromInbox = false) {
           await trainingStore?.checkpoint?.()
           if (!v4Current(link)) return
           if (await sendWatchEvent(helloAck, () => v4Current(link))) queryV4(link)
+          else link.ackFailed = true
         }).catch(error => { listenerError = 'watch handshake: ' + error.message })
         completeLinkInbox(ev)
         emitConnection()
@@ -890,6 +913,10 @@ export async function probeWatchConnection() {
     if (connectionProbe !== probe) return
     clearTimeout(probe.timer); connectionProbe = null; lastVerifiedAt = ok ? Date.now() : 0
     emitConnection(); resolve(ok)
+    if (ok && v4Current(v4Link) && !v4Start) {
+      if (v4Link.ackFailed || (!v4Link.snapshot && v4Link.tries >= 4)) requestV4Resync(v4Link)
+      else reconcileWatchEdits()
+    }
   } }
   connectionProbe = probe
   probe.timer = setTimeout(() => probe.finish(false), 5000); probe.timer.unref?.()
@@ -1148,7 +1175,28 @@ async function flushPendingPlan() {
   }
 }
 
-async function sendWatchEvent(obj, stillCurrent = () => true, workoutStartToken) {
+// Track failures at the common boundary, including early route/proof rejections.
+let dirtyEdit = null, repairing = null
+async function sendWatchEvent(obj, ...args) {
+  if (!obj || !liveEdits.has(obj.t) || !obj.sid || obj.sid !== liveSessionId() ||
+      (syncProtocol !== 4 && !trainingStore?.currentWorkoutOnly)) return transmitWatchEvent(obj, ...args)
+  let sent = false
+  try { sent = await transmitWatchEvent(obj, ...args) }
+  catch (error) { lastError = error?.message || 'send event failed' }
+  if (!sent && obj.sid === liveSessionId()) dirtyEdit = { sid: obj.sid }
+  return sent
+}
+
+export function reconcileWatchEdits() {
+  if (!dirtyEdit || repairing || v4Start || v4Link?.arming || !v4Current(v4Link)) return
+  const sid = liveSessionId()
+  if (dirtyEdit.sid !== sid) { dirtyEdit = null; return }
+  if (!v4MatchesSession(sid)) return
+  repairing = pushV4SyncState(sid).catch(() => false).finally(() => { repairing = null })
+  return repairing
+}
+
+async function transmitWatchEvent(obj, stillCurrent = () => true, workoutStartToken) {
   if (!MOBILE || !obj || !stillCurrent()) return false
   if (obj.t === 'plan_catalog' || obj.transferId?.startsWith('c:')) return false
   if (!targetReady() && !['link_probe', 'link_discover'].includes(obj.t)) return false
@@ -1339,6 +1387,7 @@ export async function pushV4SyncState(sid, restore = false) {
   if (!v4Current(link) || !matches()) return false
   const snapshot = watchSnapshotOf(trainingStore.getState(), trainingStore.getTimer?.())
   if (!snapshot || snapshot.sid !== sid) return false
+  const pendingEdit = dirtyEdit
   const requestId = 'syncv4-' + Date.now().toString(36) + '-' + (++planSequence)
   const baseDto = watchWorkoutDTOOf({ ...snapshot, name: snapshot.workout }, sid, requestId)
   if (!baseDto) return false
@@ -1348,12 +1397,15 @@ export async function pushV4SyncState(sid, restore = false) {
   let frames
   try { frames = splitWire(dto, 'syncv4:' + requestId) } catch { return false }
   const epoch = ++v4SyncEpoch
-  const current = () => epoch === v4SyncEpoch && syncProtocol === 4 && v4Current(link) && matches() && !v4Start
+  const current = () => epoch === v4SyncEpoch && syncProtocol === 4 && v4Current(link) && matches() &&
+    liveSessionId() === sid && !v4Start
   for (const frame of frames) {
     if (!current()) return false
     if (!(await sendWatchEvent(frame, current))) return false
   }
-  if (restore && current()) refreshV4(link)
+  if (!current()) return false
+  if (pendingEdit?.sid === sid && dirtyEdit === pendingEdit) dirtyEdit = null
+  if (restore) refreshV4(link)
   return true
 }
 

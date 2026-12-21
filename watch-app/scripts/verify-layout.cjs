@@ -119,7 +119,8 @@ for(const page of Object.keys(manifest.router.pages)) {
     const header = ['marginTop','height','marginBottom'].reduce((sum,k)=>sum+px('.list-header',k),0)
     assert.ok(px('.scroll','height') >= 320 && header + px('.scroll','height') <= 450)
     assert.ok(header + px('.hint-line','height') + px('.with-hint','height') <= 450)
-    assert.equal(nodes(row).filter(n => (n.events?.click || n.events?.$click || '').includes('pickRow')).length,4)
+    assert.equal(nodes(row).filter(n => (n.events?.click || n.events?.$click || '').includes('pickRow')).length,2)
+    assert.ok(px('.set-chip','height') >= 58 && px('.set-chip','width') >= 160)
     for(const action of ['tapExercise','pickRow','onExit'])assert.ok(tree.some(n=>(n.events?.click||n.events?.$click||'').includes(action)))
     assert.ok(!sheet['.expand-hit'])
   }

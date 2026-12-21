@@ -284,7 +284,7 @@ const pageDefinition = {
       save(s)
       this.signalRestOver()
     }
-    this.setRestScreenLock(!!s.restUntil)
+    this.setRestScreenLock(this.holdActive)
 
     if (!runtime().isSportModuleActive?.()) this.startHrCapture()
     this.refresh()
@@ -298,6 +298,7 @@ const pageDefinition = {
     if (this.returnFromExercises) { this.returnFromExercises = false; this.setPageIndex(1) }
     this.visible = true
     this.screenOff = false
+    this.cancelRestWake()
     this.needsRefresh = false
     // Keypad/动作列表独立读取并保存会话，返回训练页时重新读取，确保重量立即回显。
     const latest = loadState()
@@ -310,6 +311,7 @@ const pageDefinition = {
       this.profile = latest.profile || null
     }
     if (this.stateOf()) this.bindRpc()
+    this.kickWorkoutLink()
     if (this.freezeCloseView()) return
     // 熄屏时系统可能暂停 JS 定时器，回到页面先按绝对截止时间校准。
     this.reconcileRestClock()
@@ -327,7 +329,7 @@ const pageDefinition = {
 
   onReady() {
     this.displayReady = true
-    this.setRestScreenLock(this.visible !== false && !!(this.stateOf() && this.stateOf().restUntil))
+    this.setRestScreenLock(this.holdActive)
     this.focusCrown()
   },
   focusCrown() {
@@ -424,6 +426,10 @@ const pageDefinition = {
     if (idx === 2 && this.metricsDirty) this.updateMetricsView(this.stateOf())
     if (idx === 3 && !this.musicWidgetSrc) this.musicWidgetSrc = MUSIC_WIDGET_URI
   },
+  kickWorkoutLink() {
+    const api = runtime().api
+    api?.kickConnection?.({ resetBackoff: true, requestSync: !api.isPhoneSessionConnected?.(this.stateOf()?.sid) })
+  },
   subscribeScreenEvents() {
     const evt = loadSystemEvent()
     if (!evt || typeof evt.subscribe !== 'function') return
@@ -434,6 +440,8 @@ const pageDefinition = {
         eventName: 'usual.event.SCREEN_OFF',
         callback: () => {
           this.screenOff = true
+          this.setRestScreenLock(false)
+          this.scheduleRestWake()
           this.cancelCrownEnd(); this.cancelCrownTap()
           if (this.timer) { clearInterval(this.timer); this.timer = null; this.clockPeriod = 0 }
         },
@@ -443,7 +451,10 @@ const pageDefinition = {
         callback: () => {
           this.screenOff = false
           runtime().keepSportAlive?.()
+          this.cancelRestWake()
+          this.setRestScreenLock(this.holdActive)
           if (this.visible === false || this.closeSaving) return
+          this.kickWorkoutLink()
           this.reconcileRestClock()
           this.syncClockTimer()
           this.tickClock(true)
@@ -600,6 +611,7 @@ const pageDefinition = {
   },
 
   onDestroy() {
+    this.cancelRestWake()
     this.cancelCrownTap()
     this.clearControlNotice()
     this.cancelCrownEnd()
@@ -626,9 +638,9 @@ const pageDefinition = {
 
   setRestScreenLock(keepOn) {
     // App owns the foreground training policy across all workout pages.
-    if (runtime().trainingRuntime) { runtime().trainingRuntime.syncScreen(); return }
+    keepOn = !!(keepOn && this.holdActive && this.visible !== false && !this.screenOff && !this.stateOf()?.pausedAt)
+    if (runtime().trainingRuntime) { runtime().trainingRuntime.setExplicitKeep(keepOn); return }
     if (!this.displayReady) return
-    keepOn = !!keepOn
     if (this.screenLocked === keepOn) return
     this.screenLocked = keepOn
     try {
@@ -786,6 +798,7 @@ const pageDefinition = {
     this.controlNotice = ''
   },
   signalRestOver() {
+    try { brightness.wakeScreenOn?.({ screenOn: true, success() {}, fail() {} }) } catch {}
     restOver()
     if (this.restSoundOn) runtime().playSportRemind?.(3)
   },
@@ -945,7 +958,7 @@ const pageDefinition = {
     this.holdTotalSec = 0
     this.holdTarget = null
     this.holdLastCueSec = 0
-    if (this.holdActive) this.holdActive = false
+    if (this.holdActive) { this.holdActive = false; this.setRestScreenLock(false) }
     if (this.holdWarn) this.holdWarn = false
     if (this.holdPercent !== '0%') this.holdPercent = '0%'
   },
@@ -1453,7 +1466,7 @@ const pageDefinition = {
     this.restStartAt = Date.now()
     this.restGuardUntil = s.restUntil ? this.restStartAt + 1000 : 0
     this.resetHold()
-    this.setRestScreenLock(!!s.restUntil)
+    this.setRestScreenLock(this.holdActive)
     const phoneLedV4 = s.protocolVersion === 4 && s.sessionOrigin === 'phone' && s.phoneSession?.sid === s.sid
     // Legacy sessions carry the saved row values with the completion event.
     this.emitEvent({ t: 'set', sid: s.sid, ex: exIdx, set: setIdx + 1, at: row.at, rest: restOf(s),
@@ -1836,6 +1849,26 @@ const pageDefinition = {
   onRestMinus() { if (this.restButtonsLocked()) return; crownTick?.(); this.queueRestNudge(-15) },
   onRestPlus() { if (this.restButtonsLocked()) return; crownTick?.(); this.queueRestNudge(15) },
 
+  // The UI interval stops on SCREEN_OFF. Keep only the absolute rest deadline.
+  cancelRestWake() {
+    if (this.restWakeTimer != null) clearTimeout(this.restWakeTimer)
+    this.restWakeTimer = null
+  },
+  scheduleRestWake() {
+    this.cancelRestWake()
+    const s = this.stateOf()
+    if (!this.screenOff || !s?.restUntil || s.pausedAt || s.closeIntent) return
+    const deadline = s.restUntil, sid = s.sid
+    this.restWakeTimer = setTimeout(() => {
+      this.restWakeTimer = null
+      const current = loadState()
+      if (!current.active || current.sid !== sid || current.restUntil !== deadline || current.pausedAt || current.closeIntent) return
+      if (this.stateOf()?.sid !== sid || this.stateOf().restUntil !== deadline || this.closeSaving) return
+      this.stateOf(current)
+      this.reconcileRestClock()
+    }, Math.max(1, deadline - Date.now()))
+  },
+
   reconcileRestClock() {
     const s = this.stateOf()
     if (!s || !s.restUntil || s.restUntil > Date.now()) return
@@ -2149,7 +2182,7 @@ const pageDefinition = {
       this.autoFocusEx = s.exIdx; this.autoFocusSet = s.setIdx; this.autoFocusIgnoreUntil = 0
     }
     this.updateAutoFocusLock(s)
-    this.setRestScreenLock(this.visible !== false && !!s.restUntil)
+    this.setRestScreenLock(this.holdActive)
     this.setProp('rowDone', this.isDoneRowCur())
     const ex = s.workout.exercises[s.exIdx]
     const row = s.workout.rows[s.exIdx] && s.workout.rows[s.exIdx][s.setIdx]
@@ -2441,6 +2474,7 @@ const pageDefinition = {
   },
 
   syncClockTimer() {
+    if (this.screenOff) this.scheduleRestWake()
     if (this.visible === false || this.screenOff) return
     // The UI displays whole seconds; 500ms keeps expiry responsive without rendering the
     // complete watch page four times a second during every rest interval.
@@ -2679,7 +2713,11 @@ const pageDefinition = {
   },
   onPalmOver() {
     this.cancelCrownEnd(); this.cancelCrownTap()
-    runtime().setWorkoutScreenKeep?.(false)
+    const training = runtime().trainingRuntime
+    if (training) training.setExplicitKeep(false)
+    else this.screenLocked = false
+    try { brightness.setKeepScreenOn?.({ keepScreenOn: false, success() {}, fail() {} }) } catch {}
+    try { brightness.wakeScreenOn?.({ screenOn: false, success() {}, fail() {} }) } catch {}
     return true
   },
   cancelCrownTap() {

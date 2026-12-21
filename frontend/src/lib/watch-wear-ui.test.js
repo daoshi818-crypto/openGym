@@ -29,6 +29,7 @@ describe('Index 启动页（官方 IdleScreen 映射）', () => {
     const callbacks = {}, storage = { getSync: vi.fn(() => null) }
     const router = { replace: vi.fn(), push: vi.fn() }
     const page_ = page('Index/index.ux', {
+      runtime: () => ({ api: { kickConnection: vi.fn() } }),
       loadState: () => active, storage, isPhoneConnected: () => false,
       startServer: cbs => Object.assign(callbacks, cbs), router,
     })

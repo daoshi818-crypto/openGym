@@ -67,7 +67,7 @@ export default {
         key: 'exercise:' + (ex.entryInstanceId || i), kind: 'exercise',
         idx: i, sid: s.sid, entryInstanceId: ex.entryInstanceId,
         doneCount, allDone: rows.length > 0 && doneCount === rows.length,
-        progress: '已完成 ' + doneCount + ' / ' + rows.length + ' 组', load,
+        subText: doneCount + '/' + rows.length + ' 组' + load,
         totalCount: rows.length,
         current: i === s.exIdx,
         rows: i === this.expanded ? this.exerciseRows(s, i) : [],
@@ -80,12 +80,11 @@ export default {
     const rows = []
     for (const item of this.list) {
       const expanded = item.idx === this.expanded
-      item.subText = item.progress + (expanded ? ' · 点组号切换' : item.load + ' · 点开选组')
       rows.push(item)
       if (!expanded) continue
-      for (let j = 0; j < item.rows.length; j += 4) {
-        const [c0, c1 = null, c2 = null, c3 = null] = item.rows.slice(j, j + 4)
-        rows.push({ key: item.key + ':chunk:' + j, kind: 'set-chunk', c0, c1, c2, c3 })
+      for (let j = 0; j < item.rows.length; j += 2) {
+        const [c0, c1 = null] = item.rows.slice(j, j + 2)
+        rows.push({ key: item.key + ':chunk:' + j, kind: 'set-chunk', c0, c1 })
       }
     }
     this.listRows = rows
@@ -96,7 +95,7 @@ export default {
       const active = i === s.exIdx && j === s.setIdx
       const no = String(j + 1)
       return {
-      no, active, label: active ? '第' + no + '组' : no, done: !!row.done, sid: s.sid,
+        no, active, label: '第 ' + no + ' 组', done: !!row.done, sid: s.sid,
         entryInstanceId: ex.entryInstanceId, exIdx: i, setIdx: j, setId: row.setId,
       }
     })
@@ -288,7 +287,7 @@ export default {
   </div>
   <text class="hint-line" if="{{ hint }}">{{ hint }}</text>
   <div class="body {{ hint ? 'with-hint' : '' }}">
-    <list class="scroll" id="exercises" touch-focusable="true" style="height: {{ hint ? '336px' : '364px' }};">
+    <list class="scroll" id="exercises" touch-focusable="true" style="height: {{ hint ? '338px' : '366px' }};">
       <list-item type="{{ item.kind }}" for="{{ item in listRows }}" tid="key">
         <div class="exrow {{ item.current ? 'current' : item.allDone ? 'finished' : '' }}" if="{{ item.kind === 'exercise' }}" onclick="tapExercise(item)">
           <div class="ex-line">
@@ -309,14 +308,6 @@ export default {
             <image class="badge-check" if="{{ item.c1.done && !item.c1.active }}" src="/common/icons/wear-check.svg" />
             <text class="chip-text {{ item.c1.active ? 'active-ink' : item.c1.done ? 'done-ink' : '' }}">{{ item.c1.label }}</text>
           </div>
-          <div class="set-chip {{ item.c2.active ? 'chip-active' : item.c2.done ? 'chip-done' : '' }}" if="{{ item.c2 }}" onclick="pickRow(item.c2)">
-            <image class="badge-check" if="{{ item.c2.done && !item.c2.active }}" src="/common/icons/wear-check.svg" />
-            <text class="chip-text {{ item.c2.active ? 'active-ink' : item.c2.done ? 'done-ink' : '' }}">{{ item.c2.label }}</text>
-          </div>
-          <div class="set-chip {{ item.c3.active ? 'chip-active' : item.c3.done ? 'chip-done' : '' }}" if="{{ item.c3 }}" onclick="pickRow(item.c3)">
-            <image class="badge-check" if="{{ item.c3.done && !item.c3.active }}" src="/common/icons/wear-check.svg" />
-            <text class="chip-text {{ item.c3.active ? 'active-ink' : item.c3.done ? 'done-ink' : '' }}">{{ item.c3.label }}</text>
-          </div>
         </div>
       </list-item>
     </list>
@@ -326,36 +317,36 @@ export default {
 
 <style>
 .page { width: 100%; height: 100%; background-color: #000000; flex-direction: column; align-items: center; }
-.list-header { width: 350px; height: 48px; margin-top: 14px; margin-bottom: 10px; flex-direction: row; align-items: center; justify-content: space-between; }
-.back-btn { height: 48px; flex-direction: row; align-items: center; }
-.back-icon-wrap { width: 34px; height: 34px; background-color: #1B1D24; border-radius: 17px; align-items: center; justify-content: center; margin-right: 8px; }
+.list-header { width: 354px; height: 52px; margin-top: 14px; margin-bottom: 10px; flex-direction: row; align-items: center; justify-content: space-between; }
+.back-btn { padding-right: 12px; height: 52px; flex-direction: row; align-items: center; }
+.back-icon-wrap { width: 38px; height: 38px; background-color: #1B1D24; border-radius: 19px; align-items: center; justify-content: center; margin-right: 8px; }
 .back-icon { width: 22px; height: 22px; }
 .header-title { font-size: 22px; font-weight: bold; color: #FFFFFF; }
 .list-progress-pill { background-color: #142207; border-radius: 16px; padding-left: 12px; padding-right: 12px; height: 32px; justify-content: center; align-items: center; }
 .list-progress-text { font-size: 16px; font-weight: bold; color: #A3E635; }
-.hint-line { width: 350px; height: 28px; color: #FF9F0A; font-size: 16px; lines: 1; text-overflow: ellipsis; }
-.body, .scroll { width: 350px; height: 364px; }
-.with-hint { height: 336px; }
-.exrow { width: 350px; min-height: 78px; padding: 10px 12px; margin-bottom: 8px; border-radius: 20px; background-color: #141519; border-width: 1px; border-color: #20222A; flex-direction: column; justify-content: center; }
+.hint-line { width: 354px; height: 28px; color: #FF9F0A; font-size: 16px; lines: 1; text-overflow: ellipsis; }
+.body, .scroll { width: 354px; height: 366px; }
+.with-hint { height: 338px; }
+.exrow { width: 354px; min-height: 92px; padding: 14px 16px; margin-bottom: 12px; border-radius: 24px; background-color: #141519; border-width: 1px; border-color: #20222A; flex-direction: column; justify-content: center; }
 .current { background-color: #121B09; border-width: 2px; border-color: #A3E635; }
 .finished { background-color: #0D0E11; border-color: #17181E; }
 .ex-line { flex-direction: row; align-items: center; justify-content: space-between; }
-.exname { flex: 1; min-width: 0px; font-size: 21px; font-weight: bold; color: #FFFFFF; lines: 0; line-height: 25px; }
+.exname { flex: 1; min-width: 0px; font-size: 23px; font-weight: bold; color: #FFFFFF; lines: 0; line-height: 28px; }
 .dim { color: #6B707C; }
-.ex-sub { font-size: 16px; color: #8E939E; margin-top: 5px; lines: 1; text-overflow: ellipsis; }
-.badge { height: 28px; border-radius: 14px; margin-left: 6px; padding: 0px 9px; flex-direction: row; align-items: center; justify-content: center; }
+.ex-sub { font-size: 17px; color: #8E939E; margin-top: 5px; lines: 1; text-overflow: ellipsis; }
+.badge { height: 36px; border-radius: 18px; margin-left: 6px; padding: 0px 12px; flex-direction: row; align-items: center; justify-content: center; }
 .badge-cur { background-color: #233B0C; }
 .badge-done { background-color: #162410; }
 .badge-todo { background-color: #21242E; }
-.badge-check { width: 14px; height: 14px; margin-right: 4px; }
+.badge-check { width: 16px; height: 16px; margin-right: 4px; }
 .badge-text { font-size: 15px; color: #CBD5E1; }
 .cur-text { color: #A3E635; }
 .done-text { color: #65A30D; }
-.chip-row { width: 350px; height: 54px; flex-direction: row; padding-left: 3px; }
-.set-chip { width: 80px; height: 46px; margin-right: 8px; border-radius: 18px; background-color: #1D2028; border-width: 1px; border-color: #2C303D; flex-direction: row; align-items: center; justify-content: center; }
+.chip-row { width: 354px; height: 72px; flex-direction: row; justify-content: space-between; padding-left: 0px; }
+.set-chip { width: 170px; height: 62px; margin-right: 0px; border-radius: 22px; background-color: #1D2028; border-width: 1px; border-color: #2C303D; flex-direction: row; align-items: center; justify-content: center; }
 .chip-active { background-color: #A3E635; border-color: #A3E635; }
 .chip-done { background-color: #14220B; border-color: #2D4E13; }
-.chip-text { font-size: 18px; font-weight: bold; color: #E5E7EB; }
+.chip-text { font-size: 20px; font-weight: bold; color: #FFFFFF; }
 .active-ink { color: #080C04; }
 .done-ink { color: #84CC16; }
 </style>

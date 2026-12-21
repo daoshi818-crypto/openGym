@@ -200,12 +200,12 @@ function parseMessage(data) {
   return fail('envelope_depth_limit')
 }
 
-function sendHello() {
+function sendHello(requestSync = false) {
   const s = loadState('rpc')
   rpcState().lastHelloAt = Date.now()
   rpcState().installationId ||= allocateEventIdentity('', 'link').installationId
   sendControl({
-    t: 'hello',
+    t: 'hello', ...(requestSync ? { requestSync: true } : {}),
     linkEpoch: rpcState().linkEpoch || (rpcState().linkEpoch = Date.now().toString(36) + ':' + Math.random().toString(36).slice(2, 10)),
     installationId: rpcState().installationId,
     helloId: rpcState().linkEpoch, watchVersion: WATCH_VERSION, protocolVersion: 4, stableIds: true,
@@ -220,7 +220,22 @@ function sendHello() {
   })
 }
 
+function requestPhoneSync(r, gap) {
+  if (r.lastSyncHelloAt != null && Date.now() - r.lastSyncHelloAt < gap) return
+  r.lastSyncHelloAt = Date.now()
+  sendHello(true)
+}
+
+export function kickConnection({ resetBackoff = false, requestSync = false } = {}) {
+  const r = rpcState()
+  if (runtime().destroyed || r.stopped) return
+  if (resetBackoff) { r.probeAttempts = 0; r.nextProbeAt = 0 }
+  if (!r.connected) { probeConnection(); return }
+  if (requestSync) requestPhoneSync(r, 2000)
+}
+
 function resetPeer(r) {
+  r.lastSyncHelloAt = null
   cancelAppTimeout(r.errorProbeTimer); r.errorProbeTimer = null
   runtime().phoneSessionPresence = null
   r.peerProtocol = 0; r.v4Ready = false; r.linkEpoch = ''; r.ackEpoch = ''
@@ -376,7 +391,7 @@ function probeConnection() {
   if (!connection || r.connected || Date.now() < (r.nextProbeAt || 0) || r.readyProbe && Date.now() - r.readyProbe.at < 6000) return
   const token = { at: Date.now(), generation: r.connectionGeneration }
   r.readyProbe = token
-  r.nextProbeAt = Date.now() + Math.min(60000, 4000 * Math.pow(2, Math.min(4, r.probeAttempts || 0)))
+  r.nextProbeAt = Date.now() + Math.min(15000, 3000 * Math.pow(2, Math.min(4, r.probeAttempts || 0)))
   r.probeAttempts = (r.probeAttempts || 0) + 1
   const done = data => {
     if (r.readyProbe !== token) return
@@ -829,10 +844,12 @@ export function startServer(h) {
       ['ended', 'session_close', 'session_presence'].includes(msg.t)
     const v4Packet = v4Chunk || v4LinkTypes.has(msg.t) || msg.protocolVersion === 4 || msg.linkEpoch != null ||
       (r.ackEpoch || (v4SessionMessage && loadState('rpc').protocolVersion === 4)) && v4SessionMessage
-    if (v4Packet && (!epoch || msg.linkEpoch !== epoch || r.ackEpoch !== epoch)) return
-    if (v4Packet && !r.v4Ready && !v4LinkTypes.has(msg.t)) return
-    if (v4Packet && legacyPhoneEditTypes.has(msg.t) &&
-        !isV4PhoneSessionLive(msg, runtime().phoneSessionPresence, r.connected)) return
+    if (v4Packet && (!epoch || msg.linkEpoch !== epoch || r.ackEpoch !== epoch ||
+        (!r.v4Ready && !v4LinkTypes.has(msg.t)) ||
+        (legacyPhoneEditTypes.has(msg.t) && !isV4PhoneSessionLive(msg, runtime().phoneSessionPresence, r.connected)))) {
+      requestPhoneSync(r, 2500)
+      return
+    }
     r.lastPhoneAt = Date.now()
     if (v4Chunk) {
       try {

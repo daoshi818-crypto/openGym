@@ -53,7 +53,7 @@ beforeEach(async () => {
   native.drainInbox.mockResolvedValue({ events: [] })
   native.addListener.mockImplementation(async (name, cb) => { native.events[name] = cb; return { remove() {} } })
   link = await import('./watch-link.js'); handoff = await import('./watch-current-workout.js')
-  stopLifecycle = link.bindWatchLifecycle(() => true, { getState: () => state, currentWorkoutOnly: true, checkpoint: async () => {} })
+  stopLifecycle = link.bindWatchLifecycle(() => true, { getState: () => state, update: fn => fn(state), currentWorkoutOnly: true, checkpoint: async () => {} })
   stop = handoff.bindCurrentWorkoutWatchHandoff({ getState: () => state, getTimer: () => null,
     subscribe: cb => { onStore = cb; return () => {} }, subscribeForeground: cb => { foreground = cb; cb(true) } })
   await link.connectWatch()
@@ -61,6 +61,68 @@ beforeEach(async () => {
 afterEach(async () => { stop(); stopLifecycle(); await link.disconnectWatch(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('current phone workout watch handoff', () => {
+  it('releases a verification interrupted by a route change before the next notification', async () => {
+    let online = true
+    const start = vi.fn(async () => true)
+    const flow = handoff.createCurrentWorkoutWatchHandoff({
+      getState: () => ({ active: makeWorkout() }), getSnapshot: () => ({ sid: 'current' }),
+      getConnection: () => ({ sdkConnected: online, selectedId: selected, peerId: selected, appConnected: true, canStartWorkout: true }),
+      verifyOpenWatch: vi.fn(async () => true), start, publish() {},
+    })
+    flow.setForeground(true)
+    online = false
+    await settle()
+    expect(start).not.toHaveBeenCalled()
+    online = true
+    flow.refresh(); await settle()
+    expect(start).toHaveBeenCalledOnce()
+    flow.dispose()
+  })
+  it('re-acks a resync hello, queries fresh state and retries a failed start only after idle proof', async () => {
+    update(makeWorkout()); await hello()
+    native.sendEvent.mockImplementation(async ({ json }) => ({ ok: JSON.parse(json).t !== 'START_SESSION' }))
+    snapshot(); await settle(); await confirmOpenWatch()
+    expect(starts()).toHaveLength(1)
+    expect(handoff.currentWorkoutWatchStatus().phase).toBe('failed')
+    native.sendEvent.mockResolvedValue({ ok: true })
+    emit({ t: 'hello', helloId: 'one', linkEpoch: 'one', installationId: selected, protocolVersion: 4, requestSync: true,
+      capabilities: { deviceSelection: true, stateSnapshot: true, sessionPresence: true, planCatalogChunks: true } })
+    await settle()
+    expect(sent().filter(m => m.t === 'hello_ack')).toHaveLength(2)
+    expect(sent().findLast(m => m.t === 'STATE_QUERY').reason).toBe('watch_resync')
+    snapshot(); await settle(); await confirmOpenWatch()
+    expect(starts()).toHaveLength(2)
+    expect(native.openWatchApp).not.toHaveBeenCalled()
+  })
+  it('retries a lost hello acknowledgement on a verified probe without waking the watch', async () => {
+    let drop = true
+    native.sendEvent.mockImplementation(async ({ json }) => {
+      if (JSON.parse(json).t === 'hello_ack' && drop) { drop = false; return { ok: false } }
+      return { ok: true }
+    })
+    update(makeWorkout()); await hello()
+    expect(sent().filter(m => m.t === 'hello_ack')).toHaveLength(2)
+    snapshot(); await settle(); await confirmOpenWatch()
+    expect(starts()).toHaveLength(1)
+    expect(native.openWatchApp).not.toHaveBeenCalled()
+  })
+  it('coalesces dropped edits and repairs from the latest phone state on a verified heartbeat', async () => {
+    update(makeWorkout()); await hello(); snapshot({ active: true, sid: 'current' }); await settle()
+    native.sendEvent.mockClear()
+    native.sendEvent.mockResolvedValue({ ok: false })
+    await link.pushSetToWatch('current', 0, 1)
+    await link.pushWeightToWatch('current', 0, 1, 70)
+    await link.pushRepsToWatch('current', 0, 1, 8)
+    await link.pushRestToWatch('current', 30)
+    await link.sendToWatch({ t: 'pause', sid: 'current' })
+    state.active.entries[0].sets[0].w = 75
+    native.sendEvent.mockResolvedValue({ ok: true })
+    const probe = link.probeWatchConnection(); await settle(); await confirmOpenWatch(); await probe
+    await link.reconcileWatchEdits()
+    const syncs = sent().filter(m => m.t === 'SYNC_STATE')
+    expect(syncs).toHaveLength(1)
+    expect(syncs[0].exercises[0].sets[0].weight).toBe(75)
+  })
   it('does not launch on phone start; the explicit training-page action launches and syncs', async () => {
     expect(link.watchConnection()).toMatchObject({ sdkConnected: true, appConnected: false, peerId: '' })
     expect(native.openWatchApp).not.toHaveBeenCalled()

@@ -55,10 +55,10 @@ describe('choosing a set in the watch action list (W07)', () => {
     expect(page.list.map(item => item.rows.length)).toEqual([3, 2])
     page.toggleEx(0)
     expect(page.list[0].rows).toBe(firstRows)
-    expect(page.listRows.map(item => item.kind)).toEqual(['exercise', 'set-chunk', 'exercise'])
-    const { c0, c1, c2, c3 } = page.listRows[1]
-    expect([c0.setId, c1.setId, c2.setId, c3]).toEqual(['a1', 'a2', 'a3', null])
-    expect(c0).toMatchObject({ active: true, label: '第1组' })
+    expect(page.listRows.map(item => item.kind)).toEqual(['exercise', 'set-chunk', 'set-chunk', 'exercise'])
+    const { c0, c1 } = page.listRows[1]
+    expect([c0.setId, c1.setId, page.listRows[2].c0.setId, page.listRows[2].c1]).toEqual(['a1', 'a2', 'a3', null])
+    expect(c0).toMatchObject({ active: true, label: '第 1 组' })
     const swipeCheck = vi.spyOn(page, 'handleSwipe')
     page.touchStart({ touches: [{ clientX: 100, clientY: 100 }] })
     const gesture = page.gestureOf(), rows = page.listRows
@@ -111,12 +111,12 @@ describe('choosing a set in the watch action list (W07)', () => {
     expect(router.back).toHaveBeenCalledOnce()
   })
 
-  it('picks the fifth set from a second chunk with three empty slots', async () => {
+  it('picks the fifth set from a third chunk with one empty slot', async () => {
     const { page, router, state } = listPage()
     state.workout.rows[0].push({setId:'a4'}, {setId:'a5'})
     page.rebuild()
-    const chunk = page.listRows[2]
-    expect(chunk).toMatchObject({kind:'set-chunk', c1:null, c2:null, c3:null})
+    const chunk = page.listRows[3]
+    expect(chunk).toMatchObject({kind:'set-chunk', c1:null})
     await tap(page, chunk.c0)
     expect(state.setIdx).toBe(4)
     expect(router.back).toHaveBeenCalledOnce()

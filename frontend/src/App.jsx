@@ -24,7 +24,7 @@ import { installViewportGuard } from './lib/viewport-guard.js'
 import { installChipDrag } from './lib/hchips.js'
 import { syncPushSubscription } from './lib/push.js'
 import { MOBILE, onAppActive, onAppForegroundChange } from './lib/mobile.js'
-import { bindWatchLifecycle, pushEndedToWatch, pushSyncToWatch, pushV4SyncState, pushAckToWatch, watchAvailable, connectWatch, onWatchConnection, watchConnection, discoverWatchDevices, probeWatchConnection, watchSessionPresenceReady, pushPhoneSessionPresence, preparePhoneWatchPresence } from './lib/watch-link.js'
+import { bindWatchLifecycle, pushEndedToWatch, pushSyncToWatch, reconcileWatchEdits, pushAckToWatch, watchAvailable, connectWatch, onWatchConnection, watchConnection, discoverWatchDevices, probeWatchConnection, watchSessionPresenceReady, pushPhoneSessionPresence, preparePhoneWatchPresence } from './lib/watch-link.js'
 import { bindCurrentWorkoutWatchHandoff } from './lib/watch-current-workout.js'
 import { createPhoneWatchPresence } from './lib/watch-phone-presence.js'
 import { sendToWatch, pushRestToWatch } from './lib/watch-link.js'
@@ -143,7 +143,7 @@ function Shell() {
     const setForeground = active => {
       if (foreground === active) return
       foreground = watchForeground.current = active
-      if (active) presence.reassert()
+      if (active) { presence.reassert(); reconcileWatchEdits() }
     }
     const visibility = () => setForeground(nativeActive && document.visibilityState !== 'hidden')
     document.addEventListener('visibilitychange', visibility)
@@ -152,10 +152,18 @@ function Shell() {
     let connected = watchSessionPresenceReady()
     const offConnection = onWatchConnection(() => {
       const next = watchSessionPresenceReady()
-      if (next && !connected) presence.reassert()
+      if (next && !connected) {
+        presence.reassert()
+        if (foreground) reconcileWatchEdits()
+      }
       connected = next
     })
-    const timer = setInterval(() => { if (foreground) presence.heartbeat() }, 5000)
+    let beats = 0
+    const timer = setInterval(() => {
+      if (!foreground) return
+      presence.heartbeat()
+      if (++beats % 2 === 0) reconcileWatchEdits()
+    }, 5000)
     return () => {
       clearInterval(timer); document.removeEventListener('visibilitychange', visibility)
       watchForeground.current = false

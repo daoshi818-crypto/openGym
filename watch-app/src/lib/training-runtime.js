@@ -2,7 +2,7 @@
 // claim of continuous residency. Public contract: /api/system/schedule/.
 export function createTrainingRuntime(deps) {
   let disposed = false, foreground = false, state = {}, key = '', job = null, serial = 0
-  let screen = null, screenRequested = false, screenEpoch = 0, maintenance = false, lastRunToken = ''
+  let explicitKeep = false, screen = null, screenRequested = false, screenEpoch = 0, maintenance = false, lastRunToken = ''
   const alive = () => !disposed && !deps.isDestroyed()
   const segment = s => s.segmentStartedAt || s.startedAt || 0
   const active = s => !!s?.active && !!s.sid && !s.pausedAt && !s.closeIntent &&
@@ -19,7 +19,7 @@ export function createTrainingRuntime(deps) {
   }
   function syncScreen() {
     if (!alive()) return
-    const desired = foreground && active(state)
+    const desired = foreground && explicitKeep && active(state)
     if (screen === desired) return
     screen = desired
     const epoch = ++screenEpoch
@@ -60,6 +60,7 @@ export function createTrainingRuntime(deps) {
     if (!alive()) return
     if (!value) { syncScreen(); return }
     // Keep only lifecycle scalars, never a reactive Page or the workout document.
+    if (value.sid !== state.sid || !active(value)) explicitKeep = false
     state = { active: !!value?.active, sid: value?.sid || '', startedAt: segment(value || {}),
       pausedAt: value?.pausedAt || 0, closeIntent: !!value?.closeIntent }
     syncScreen()
@@ -87,6 +88,7 @@ export function createTrainingRuntime(deps) {
   }
   return {
     observe, syncScreen,
+    setExplicitKeep(value) { explicitKeep = !!value; syncScreen() },
     start() {
       // A previous one-shot may still be registered after process recovery.
       restore('start')
@@ -97,7 +99,7 @@ export function createTrainingRuntime(deps) {
       }
     },
     show() { if (!alive()) return; foreground = true; restore('show'); observe(readState(), true) },
-    hide() { if (!alive()) return; foreground = false; syncScreen(); observe(readState(), true); return checkpoint() },
+    hide() { if (!alive()) return; foreground = false; explicitKeep = false; syncScreen(); observe(readState(), true); return checkpoint() },
     async run(params) {
       if (!alive() || maintenance) return false
       const latest = readState()

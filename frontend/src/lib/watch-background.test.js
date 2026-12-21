@@ -22,11 +22,19 @@ function harness(disk = new Map()) {
 const settle = async () => { for(let i=0;i<30;i++) await Promise.resolve() }
 afterEach(()=>{vi.clearAllTimers();vi.useRealTimers()})
 
-it('holds the screen during an active foreground workout even when no rest countdown is running',async()=>{
-  const h=harness();h.brightness.setKeepScreenOn.mockClear();h.app.onShow.call(h.instance);await settle()
-  expect(h.brightness.setKeepScreenOn).toHaveBeenLastCalledWith(expect.objectContaining({keepScreenOn:true}))
-  await vi.advanceTimersByTimeAsync(300000)
-  expect(h.brightness.setKeepScreenOn.mock.calls.every(([o])=>o.keepScreenOn)).toBe(true)
+it('allows automatic sleep except during an explicit foreground hold',async()=>{
+  const h=harness();h.app.onShow.call(h.instance);await settle()
+  const screen = () => h.brightness.setKeepScreenOn.mock.calls.at(-1)[0].keepScreenOn
+  expect(screen()).toBe(false)
+  await h.ctx.writeStoredAtomic('session_state',s=>({...s,restUntil:Date.now()+60000}))
+  expect(screen()).toBe(false)
+  await h.ctx.writeStoredAtomic('session_state',s=>({...s,restUntil:0}))
+  h.shared.trainingRuntime.setExplicitKeep(true)
+  expect(screen()).toBe(true)
+  h.app.onHide.call(h.instance);expect(screen()).toBe(false)
+  h.app.onShow.call(h.instance);expect(screen()).toBe(false)
+  h.shared.trainingRuntime.setExplicitKeep(true)
+  h.app.onDestroy.call(h.instance);expect(screen()).toBe(false)
 })
 it('registers one official sleep-aware training checkpoint job instead of relying on Page timers',async()=>{
   const h=harness();await settle()
@@ -63,6 +71,7 @@ it.each(['paused','closed','frozen'])('cancels the job and releases foreground d
 })
 it('does not change display ownership until a pause has actually been committed',async()=>{
   const h=harness();h.app.onShow.call(h.instance);await settle()
+  h.shared.trainingRuntime.setExplicitKeep(true)
   const write=h.storage.set;let pending
   h.storage.set=o=>o.key==='session_state'?pending=o:write(o)
   const pause=h.ctx.writeStoredAtomic('session_state',s=>({...s,pausedAt:Date.now()}))
@@ -160,7 +169,7 @@ it('bounds active recovery to the existing six-hour training lifetime',async()=>
 it('a native display failure never changes training data or starts a tight retry loop',async()=>{
   const h=harness();await settle()
   h.brightness.setKeepScreenOn.mockImplementationOnce(o=>o.fail(null,205))
-  h.app.onShow.call(h.instance);await settle()
+  h.app.onShow.call(h.instance);h.shared.trainingRuntime.setExplicitKeep(true);await settle()
   expect(h.ctx.readStored('session_state')).toMatchObject({active:true,sid:'s'})
   const n=h.brightness.setKeepScreenOn.mock.calls.length
   await vi.advanceTimersByTimeAsync(10000)

@@ -24,9 +24,9 @@ function transport(connection, extra = {}, shared = {}) {
   loadWatchModule('event-id', ctx, ['allocateEventIdentity', 'rememberEventAt'])
   loadWatchModule('close-journal', ctx, ['pendingSummaries', 'pendingEntry', 'journalEntry', 'prepareClose', 'releaseCandidate', 'markPhase', 'markDelivered'])
   // rpc.js is loaded last so its own handlers win; it needs the session/dep surface above.
-  loadWatchModule('rpc', ctx, ['startServer', 'sendControl', 'sendEvent', 'sendLiveValue', 'pendingCount', 'persistenceStatus', 'replayPendingEvents'])
+  loadWatchModule('rpc', ctx, ['kickConnection', 'startServer', 'sendControl', 'sendEvent', 'sendLiveValue', 'pendingCount', 'persistenceStatus', 'replayPendingEvents'])
   const { startServer, sendControl, sendEvent, sendLiveValue, pendingCount, persistenceStatus, replayPendingEvents } = ctx
-  return { startServer, sendControl, sendEvent, sendLiveValue, pendingCount, persistenceStatus, replayPendingEvents, disk, sent: connection.sent }
+  return { kickConnection: ctx.kickConnection, startServer, sendControl, sendEvent, sendLiveValue, pendingCount, persistenceStatus, replayPendingEvents, disk, sent: connection.sent }
 }
 function connection() {
   const sent = []
@@ -95,6 +95,33 @@ describe('watch completed sets and rest clock', () => {
     const writes = vi.spyOn(sessions.storage, 'set')
     return { sessions, workout, sendControl, sendEvent, brightness, restOver, writes }
   }
+
+  it('requests a throttled re-handshake for stale packets and visible pages', async () => {
+    vi.useFakeTimers()
+    const c = connection(), rpc = transport(c)
+    rpc.startServer({})
+    const stale = { data: { t: 'set', sid: 's', protocolVersion: 4, linkEpoch: 'old' } }
+    c.onMessage(stale); c.onMessage(stale)
+    await vi.advanceTimersByTimeAsync(1000)
+    const requests = () => c.sent.filter(m => m.t === 'hello' && m.requestSync)
+    expect(requests()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1600)
+    rpc.kickConnection({ resetBackoff: true, requestSync: true })
+    rpc.kickConnection({ resetBackoff: true, requestSync: true })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(requests()).toHaveLength(2)
+  })
+  it('wakes once at the rest deadline with the display clock stopped', async () => {
+    const { workout, brightness, restOver } = resting()
+    brightness.wakeScreenOn = vi.fn()
+    workout.screenOff = true
+    workout.scheduleRestWake()
+    await vi.advanceTimersByTimeAsync(60001)
+    expect(restOver).toHaveBeenCalledOnce()
+    expect(brightness.wakeScreenOn).toHaveBeenCalledWith(expect.objectContaining({screenOn:true}))
+    workout.onShow()
+    expect(restOver).toHaveBeenCalledOnce()
+  })
 
   it('persists a second crown input arriving during a slow write before pause can succeed', async () => {
     const {workout,sessions,sendEvent}=resting(), original=sessions.storage.set, delayed=[]
@@ -427,7 +454,7 @@ describe('watch completed sets and rest clock', () => {
     expect(sendControl.mock.calls[0][0].leftSec).toBe(900)
   })
 
-  it('waits until the display API is ready before acquiring the screen lock', async () => {
+  it('waits until the display API is ready before applying the display policy', async () => {
     const sessions = session(), brightness = { setKeepScreenOn: vi.fn() }
     const state = sessions.startSession({ name: plan.workout, sid: plan.sid, exercises: plan.exercises })
     state.restUntil = Date.now() + 10000
@@ -436,7 +463,7 @@ describe('watch completed sets and rest clock', () => {
     workout.onInit()
     expect(brightness.setKeepScreenOn).not.toHaveBeenCalled()
     workout.onReady()
-    expect(brightness.setKeepScreenOn).toHaveBeenCalledWith(expect.objectContaining({ keepScreenOn: true }))
+    expect(brightness.setKeepScreenOn).toHaveBeenCalledWith(expect.objectContaining({ keepScreenOn: false }))
   })
 
   it('cancels a queued crown change when skipping and starting a different rest', async () => {
@@ -464,7 +491,7 @@ describe('watch completed sets and rest clock', () => {
     expect(restOver).toHaveBeenCalledOnce()
   })
 
-  it('flushes crown edits on hide and restores the rest screen lock on show', async () => {
+  it('flushes crown edits on hide and allows sleep during rest on show', async () => {
     const { workout, sendEvent: sendControl, brightness } = resting()
     await workout.onRotation({ delta: 1, state: 2 })
     await workout.onHide()
@@ -472,16 +499,16 @@ describe('watch completed sets and rest clock', () => {
     expect(brightness.setKeepScreenOn).toHaveBeenLastCalledWith(expect.objectContaining({ keepScreenOn: false }))
     workout.onShow()
     expect(workout.restLabel).toBe('1:05')
-    expect(brightness.setKeepScreenOn).toHaveBeenLastCalledWith(expect.objectContaining({ keepScreenOn: true }))
+    expect(brightness.setKeepScreenOn).toHaveBeenLastCalledWith(expect.objectContaining({ keepScreenOn: false }))
     await vi.advanceTimersByTimeAsync(300)
     expect(sendControl).toHaveBeenCalledOnce()
   })
 
-  it('acquires/relinquishes the screen lock for authoritative rest snapshots', async () => {
+  it('allows sleep for authoritative rest snapshots', async () => {
     const { workout, brightness } = resting()
     vi.advanceTimersByTime(1001); await workout.onSkipRest(); vi.advanceTimersByTime(1001)
     workout.onSyncUpdate({ ...plan, rest: { leftSec: 10, totalSec: 10, seq: Date.now() + 1 } })
-    expect(brightness.setKeepScreenOn).toHaveBeenLastCalledWith(expect.objectContaining({ keepScreenOn: true }))
+    expect(brightness.setKeepScreenOn).toHaveBeenLastCalledWith(expect.objectContaining({ keepScreenOn: false }))
     vi.advanceTimersByTime(10000)
     expect(workout.state.restUntil).toBe(0)
     expect(brightness.setKeepScreenOn).toHaveBeenLastCalledWith(expect.objectContaining({ keepScreenOn: false }))
@@ -596,7 +623,7 @@ describe('watch business message boundary', () => {
     expect(ux).toContain('<div class="page" id="page" touch-focusable="true"')
     expect(ux).toContain('<list class="scroll" id="exercises" touch-focusable="true"')
     expect(ux.match(/ontouchmove="touchMove"/g)).toHaveLength(1)
-    expect(ux).toContain('pickRow(item.c3)')
+    expect(ux.match(/pickRow\(item\.c\d\)/g)).toEqual(['pickRow(item.c0)', 'pickRow(item.c1)'])
     expect(JSON.parse(source('manifest.json')).router.pages.ExerciseList.followHand).toBe('disable')
     expect(sendEvent).not.toHaveBeenCalled()
     expect(sessions.runtime().finishRequest).toBeFalsy()
@@ -1162,12 +1189,15 @@ describe('watch business message boundary', () => {
   })
 
   it('refreshes Index handlers when the page becomes visible again', async () => {
-    const startServer = vi.fn()
-    const home = page('Index/index.ux', { startServer, storage: { getSync: () => [] }, loadState: () => ({}),
+    const startServer = vi.fn(), kickConnection = vi.fn()
+    const home = page('Index/index.ux', { startServer, runtime: () => ({ api: { kickConnection } }), storage: { getSync: () => [] }, loadState: () => ({}),
       router: {}, startSession() {} })
     home.onInit()
     startServer.mockClear()
+    kickConnection.mockClear()
     home.onShow()
+    home.updatePhoneLink()
+    expect(kickConnection).toHaveBeenCalledExactlyOnceWith({ resetBackoff: true, requestSync: true })
     expect(startServer).toHaveBeenCalledOnce()
   })
 
