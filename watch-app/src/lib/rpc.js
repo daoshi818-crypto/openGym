@@ -202,6 +202,7 @@ function parseMessage(data) {
 
 function sendHello() {
   const s = loadState('rpc')
+  rpcState().lastHelloAt = Date.now()
   rpcState().installationId ||= allocateEventIdentity('', 'link').installationId
   sendControl({
     t: 'hello',
@@ -220,6 +221,7 @@ function sendHello() {
 }
 
 function resetPeer(r) {
+  cancelAppTimeout(r.errorProbeTimer); r.errorProbeTimer = null
   runtime().phoneSessionPresence = null
   r.peerProtocol = 0; r.v4Ready = false; r.linkEpoch = ''; r.ackEpoch = ''
   r.controls = []; r.transfers = {}; r.phoneSnapshotProof = null; r.lastPhoneAt = 0; r.liveQueue = []
@@ -746,17 +748,26 @@ export function startServer(h) {
   const binding = {}; owner.callbackBinding = binding
   // 页面模块共享 application runtime；当前页面只接管 UI 回调。
   callbacks.onOpen = () => {
-    resetPeer(rpcState())
-    rpcState().connected = true
-    rpcState().lastPhoneAt = 0
-    rpcState().peerCapabilities = {}
+    const r = rpcState()
+    if (r.connected && r.linkEpoch && !r.ackEpoch && Date.now() - (r.lastHelloAt || 0) < 3000) {
+      trace('connection_open')
+      initialize()
+      persist()
+      r.handlers.onState?.(true)
+      flush()
+      return
+    }
+    resetPeer(r)
+    r.connected = true
+    r.lastPhoneAt = 0
+    r.peerCapabilities = {}
     trace('connection_open')
-    rpcState().connectionGeneration++; rpcState().sending = false; cancelAppTimeout(rpcState().sendingTimer)
-    rpcState().replayCapacityBlockedAt = null
-    rpcState().linkEpoch = ''
+    r.connectionGeneration++; r.sending = false; cancelAppTimeout(r.sendingTimer)
+    r.replayCapacityBlockedAt = null
+    r.linkEpoch = ''
     initialize()
     rpcState().nextSendAt = 0
-    rpcState().outbox.forEach(e => { e.sent = false; if (!e.lastSendFailed) e.nextAttemptAt = 0 })
+    r.outbox.forEach(e => { e.sent = false; if (!e.lastSendFailed) e.nextAttemptAt = 0 })
     sendHello()
     persist()
     if (rpcState().handlers.onState) rpcState().handlers.onState(true)
@@ -765,12 +776,16 @@ export function startServer(h) {
   callbacks.onClose = () => {
     resetPeer(rpcState()); trace('connection_close')
     rpcState().connected = false
+    const r = rpcState(); r.nextProbeAt = 0; r.probeAttempts = 0
+    cancelAppTimeout(r.errorProbeTimer); r.errorProbeTimer = appTimeout(() => { r.errorProbeTimer = null; if (!runtime().destroyed && !r.stopped) probeConnection() }, 1500)
     rpcState().connectionGeneration++; rpcState().sending = false; cancelAppTimeout(rpcState().sendingTimer)
     if (rpcState().handlers.onState) rpcState().handlers.onState(false)
   }
   callbacks.onError = (err) => {
     resetPeer(rpcState()); trace('connection_error', {}, err)
     rpcState().connected = false
+    const r = rpcState(); r.nextProbeAt = 0; r.probeAttempts = 0
+    cancelAppTimeout(r.errorProbeTimer); r.errorProbeTimer = appTimeout(() => { r.errorProbeTimer = null; if (!runtime().destroyed && !r.stopped) probeConnection() }, 1500)
     rpcState().connectionGeneration++; rpcState().sending = false; cancelAppTimeout(rpcState().sendingTimer)
     if (rpcState().handlers.onState) rpcState().handlers.onState(false)
     if (rpcState().handlers.onError) rpcState().handlers.onError(err || {})
@@ -837,7 +852,7 @@ export function startServer(h) {
     }
     if ((['sync', 'plan', 'sync_delta'].includes(msg.t) || msg.t === 'sync_chunk') &&
         (r.ackEpoch || loadState('rpc').protocolVersion === 4)) return
-    if (msg.t === 'link_probe') { sendControl({ t: 'link_probe_ack', requestId: msg.requestId, installationId: rpcState().installationId, sourceInstallationId: rpcState().installationId }); return }
+    if (msg.t === 'link_probe') { sendControl({ t: 'link_probe_ack', requestId: msg.requestId, installationId: rpcState().installationId, sourceInstallationId: rpcState().installationId }); if ((!r.ackEpoch || !r.v4Ready) && Date.now() - (r.lastHelloAt || 0) >= 3000) sendHello(); return }
     if (msg.t === 'link_discover') {
       if (target && msg.renewEpoch === true) resetPeer(r)
       sendHello()

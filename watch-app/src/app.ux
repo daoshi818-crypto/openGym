@@ -1,6 +1,12 @@
 <script>
 import { bindRuntime, runtime } from './lib/runtime.js'
 import { recordDiagnostic, flushDiagnosticLog } from './lib/diagnostic-log.js'
+import * as sessionApi from './lib/session.js'
+import * as rpcApi from './lib/rpc.js'
+import * as sensorApi from './lib/sensors.js'
+import * as persistenceApi from './lib/persistence.js'
+import * as diagnosticApi from './lib/diagnostic-log.js'
+import * as closeJournalApi from './lib/close-journal.js'
 import { WATCH_VERSION } from './lib/version.js'
 import brightness from '@blueos.hardware.display.brightness'
 import schedule from '@blueos.app.appmanager.schedule'
@@ -9,8 +15,8 @@ import { readStored, writeStoredAtomic } from './lib/persistence.js'
 import { loadState, flushHr } from './lib/session.js'
 import { startSessionHr } from './lib/sensors.js'
 import { startServer, replayPendingEvents } from './lib/rpc.js'
-import { startSportModule as _sportModuleInit } from './lib/sport-module.js'
-import { showWatchfaceBadge as _watchfaceBadgeInit } from './lib/watchface-badge.js'
+import { registerSportModule } from './lib/sport-module.js'
+import { registerWatchfaceBadge } from './lib/watchface-badge.js'
 
 function sessionDiagnosticContext() {
   try {
@@ -21,6 +27,9 @@ function sessionDiagnosticContext() {
 export default {
   onCreate() {
     bindRuntime(this.$def || this)
+    runtime().api = { ...sessionApi, ...rpcApi, ...sensorApi, ...persistenceApi, ...diagnosticApi, ...closeJournalApi, registerSportModule, registerWatchfaceBadge }
+    if (typeof registerSportModule === 'function') registerSportModule()
+    if (typeof registerWatchfaceBadge === 'function') registerWatchfaceBadge()
     const r = runtime(), timeouts = new Set(), intervals = new Set()
     r.destroyed = false
     runtime().timers = {
@@ -63,7 +72,7 @@ export default {
   onHide() {
     try {
       const state = loadState('hr')
-      if (state?.active && !state.closeIntent) runtime().showWatchfaceBadge?.()
+      if (state?.active && !state.closeIntent) runtime().showWatchfaceBadge?.('com.zcode.gymtimer', { force: true, retryMs: 350 })
     } catch {}
     runtime().trainingRuntime?.hide()
     try { recordDiagnostic('app_hide', sessionDiagnosticContext()); flushDiagnosticLog() } catch {}

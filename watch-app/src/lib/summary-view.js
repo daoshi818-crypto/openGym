@@ -82,3 +82,29 @@ export function summarySyncLabel({ delivered, pending, connected } = {}) {
   // 连接着、队列也空，但没有收到本场汇总的业务确认：只能说“待手机确认”。
   return '已本地保存 · 待手机确认'
 }
+
+export function summaryRecoveryLabel(summary) {
+  const value = summary?.recoveryMinutes
+  if (!isNum(value) || value <= 0) return ''
+  const minutes = Math.round(value)
+  if (minutes < 60) return minutes + ' 分钟'
+  return Math.floor(minutes / 60) + ' 小时' + (minutes % 60 ? ' ' + minutes % 60 + ' 分' : '')
+}
+
+export function summaryEffectOf(summary) {
+  const label = v => isNum(v) && v > 0 ? v.toFixed(1) : '--'
+  const aerobic = label(summary?.aerobicEffect), anaerobic = label(summary?.anaerobicEffect)
+  return aerobic === '--' && anaerobic === '--' ? null : { aerobic, anaerobic }
+}
+
+export function summaryZonesOf(summary) {
+  const rows = summary?.hrZones
+  if (!Array.isArray(rows)) return []
+  const valid = rows.filter(r => r && /^Z[1-5]$/.test(r.zone) && /^\d+:[0-5]\d$/.test(r.time))
+  if (!valid.some(r => r.time !== '0:00')) return []
+  return valid.slice(0, 5).map(({ key, zone, band, time, fill, color, cls }) => ({
+    key: key || zone.slice(1), zone, band: band || '', time,
+    fill: /^\d+(\.\d+)?%$/.test(fill) ? Math.min(100, parseFloat(fill)) + '%' : '0%',
+    color, cls,
+  }))
+}

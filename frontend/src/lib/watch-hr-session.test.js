@@ -470,3 +470,60 @@ it('falls back to numeric HEART_RATE=0 when DATA_TYPES is absent and parses nest
     .toEqual({ value: 118, ts: 1700000000000 })
   expect(h.a.extractHeartSample({ dataType: 9, data: { value: 80, timeStamp: 1700000000000 } }, 0, 0, true)).toBeNull()
 })
+
+it('protects V4 names across retries, refreshes Chinese and restores by exercise ID after restart', async () => {
+  const { ctx, disk } = watchPersistence()
+  loadWatchModule('session', ctx, ['startSession'])
+  const message = name => ({ protocolVersion: 4, requestId: 'q', sid: 's', exercises: [
+    { exerciseId: 'bench', entryInstanceId: 'a', name, sets: [{ setId: 'r' }] },
+  ] })
+  expect((await ctx.commitPhoneStart(message('卧推'))).created).toBe(true)
+  expect((await ctx.commitPhoneStart(message('Bench'))).created).toBe(false)
+  expect(disk.get('session_state').workout.exercises[0].name).toBe('卧推')
+  ctx.writeStored('exercise_zh_names', {})
+  expect((await ctx.commitPhoneSyncV4(message('Bench'))).updated).toBe(true)
+  expect(disk.get('session_state').workout.exercises[0].name).toBe('卧推')
+  await ctx.commitPhoneSyncV4(message('杠铃卧推'))
+  disk.delete('session_state')
+  const cold = watchPersistence(disk).ctx
+  loadWatchModule('session', cold, ['startSession'])
+  expect((await cold.commitPhoneStart(message('Bench'))).created).toBe(true)
+  expect(disk.get('session_state').workout.exercises[0].name).toBe('杠铃卧推')
+})
+
+it('bounds remembered Chinese exercise names to the last 200 IDs', () => {
+  const { ctx, disk } = watchPersistence()
+  loadWatchModule('session', ctx, ['startSession'])
+  ctx.startSession({ exercises: Array.from({ length: 201 }, (_, i) => ({ id: 'e' + i, name: '动作' + i, sets: 1 })) })
+  const names = disk.get('exercise_zh_names')
+  expect(Object.keys(names)).toHaveLength(200)
+  expect(names.e0).toBeUndefined()
+  expect(names.e200).toBe('动作200')
+})
+
+it('retains recently reused numeric catalogue IDs after a cold restart', () => {
+  const { ctx, disk } = watchPersistence()
+  loadWatchModule('session', ctx, ['startSession'])
+  const row = id => ({ id: String(id), name: '动作' + id, sets: 1 })
+  ctx.startSession({ exercises: Array.from({ length: 200 }, (_, i) => row(i + 1)) })
+  ctx.startSession({ exercises: [row(1)] })
+  disk.delete('session_state')
+  const cold = watchPersistence(disk).ctx
+  loadWatchModule('session', cold, ['startSession'])
+  cold.startSession({ exercises: [row(201)] })
+  const names = disk.get('exercise_zh_names')
+  expect(names['1']).toBe('动作1')
+  expect(names['2']).toBeUndefined()
+})
+
+it.each(['endSession', 'commitLocalClose'])('freezes only local zone display fields via %s', async method => {
+  const h = harness(), state = h.a.loadState()
+  state.profile = { birthYear: new Date().getFullYear() - 30 }
+  state.hr = { count: 2, sum: 360, max: 180, last: 180, bpmSeconds: { 180: 200 } }
+  h.a.save(state)
+  if (method === 'endSession') h.a.endSession(state, state.profile)
+  else expect((await h.a.commitLocalClose('s', 'saved')).ok).toBe(true)
+  const rows = h.disk.get('summary_last').hrZones
+  expect(rows.map(r => r.zone)).toEqual(['Z5','Z4','Z3','Z2','Z1'])
+  expect(rows[0]).toEqual({ key: '5', zone: 'Z5', band: '169+', time: '3:20', fill: '100%', color: '#FF453A', cls: 'zone-red' })
+})

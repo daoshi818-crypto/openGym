@@ -1,32 +1,20 @@
 <script>
+import { loadState, liveEpochOf, readSessionHr, save, commitSessionAction, stageSessionEvent, replacePlan, applySync, toggleSet, nextUndone, nextUndoneFrom, endSession, closeSession, commitLocalClose, addSet, removeSet, addRestTime, setRowValue, setEffort, calories, startSessionHr, stopSessionHr, readFallbackHr, tick, restOver, crownTick, holdTick, startServer, sendEvent, replayPendingEvents, sendControl, pendingCount, persistenceStatus, synchronizationStatus, transportDiagnostics, storageStatus, readStored, journalEntry, recordDiagnostic, flushDiagnosticLog, registerSportModule, registerWatchfaceBadge } from '../lib/app-api.js'
 import { commitPageAction } from '../lib/local-action.js'
 import { bindRuntime, runtime } from '../lib/runtime.js'
-import '../lib/sport-module.js'
 import { appTimeout } from '../lib/app-timers.js'
-import { recordDiagnostic, flushDiagnosticLog } from '../lib/diagnostic-log.js'
-// Source: openGym v1.4.5 Screens.kt / Components.kt / Theme.kt, square branch.
-// BlueOS design pixels use 1.6 px per source dp/sp; no new visual system.
-import router from '@blueos.app.appmanager.router'
-import storage from '@blueos.storage.storage'
 import { rotationStep, crownDetentStep, valueStep } from '../lib/value-step.js'
 import { numberDraft, changeNumber, applyNumberDraft, cascadeNumberDraft, keypadPress } from '../lib/number-draft.js'
 import { captureRow, rowTarget, setDotWindow, createSetDotPicker } from '../lib/workout-interaction.js'
 import brightness from '@blueos.hardware.display.brightness'
-import {
-  loadState, liveEpochOf, readSessionHr, save, commitSessionAction, stageSessionEvent, replacePlan, applySync, toggleSet, nextUndone, nextUndoneFrom,
-  endSession, closeSession, commitLocalClose, addSet, removeSet, addRestTime, setRowValue, setEffort, calories,
-} from '../lib/session.js'
-import {
-  effortScaleOf, effortValueOf, effortKindOf, stepEffortValue, effortMeaning,
-  formatEffort,
-} from '../lib/effort-scale.js'
-import { startSessionHr, stopSessionHr, readFallbackHr, tick, restOver, crownTick, holdTick } from '../lib/sensors.js'
-import { startServer, sendEvent, replayPendingEvents, sendControl, pendingCount, persistenceStatus, synchronizationStatus, transportDiagnostics } from '../lib/rpc.js'
-import { storageStatus, readStored } from '../lib/persistence.js'
-import { journalEntry } from '../lib/close-journal.js'
+import { effortScaleOf, effortValueOf, effortKindOf, stepEffortValue, effortMeaning, formatEffort } from '../lib/effort-scale.js'
+// Source: openGym v1.4.5 Screens.kt / Components.kt / Theme.kt, square branch.
+// BlueOS design pixels use 1.6 px per source dp/sp; no new visual system.
+import router from '@blueos.app.appmanager.router'
+import storage from '@blueos.storage.storage'
 import { applyEdit, applyFocus, applyRest, restOf } from '../lib/protocol.js'
 import { lastTimeView } from '../lib/watch-last-time.js'
-import { zoneView, muscleView } from '../lib/official-metrics.js'
+import { zoneView } from '../lib/official-metrics.js'
 import { summarizeWorkoutRows } from '../lib/workout-summary.js'
 
 const NUMBER_STEP_MS = 70
@@ -36,6 +24,14 @@ const NUMBER_DOUBLE_TAP_MS = 300
 const IDLE_PROMPT_MS = 20 * 60 * 1000
 const EMPTY_SETS = []
 const MUSIC_WIDGET_URI = 'hap://app/com.vivo.atommusic/pages/atomMusic'
+
+function loadSystemApp() {
+  try {
+    const app = typeof $app_require$ === 'function' && $app_require$('@app-module/system.app')
+    if (app) return app
+  } catch {}
+  try { return typeof requireModule === 'function' ? requireModule('system.app') : null } catch { return null }
+}
 
 function loadSystemEvent() {
   try { if (typeof $app_require$ === 'function') return $app_require$('@app-module/system.event') } catch {}
@@ -182,20 +178,22 @@ const pageDefinition = {
     setMenuRows: [],
     setMenuSub: '',
     setMenuNotice: '',
+    currentExSetCount: 0, canControlRemoveSet: false, ctrlAddSub: '', controlNotice: '',
     leaveChoice: false,
     allFinished: false,
     rowDone: false,
     kcalLabel: '0',
     volumeLabel: '0',
-    pageIndex: 1, metricIndex: 0, metricKind: 'numbers', metricPages: [{key:'numbers'}, {key:'effort'}, {key:'muscles'}], hasPulse: false, overviewRows: [], effortChips: [], metricEfforts: [],
-    musicWidgetSrc: '',
-    doneTotal: '0/0', nextOfficial: '', hrNumber: '--', hrAverage: '--', hrMaximum: '--', hrMinimum: '--',
-    zoneRows: [], hasAge: false, muscleRows: [], muscleMore: 0, muscleEmpty: '还没有组',
+    pageIndex: 1, metricIndex: 0, metricKind: 'numbers', metricPages: [{ key: 'numbers' }, { key: 'zones' }], overviewRows: [], effortChips: [],
+    musicWidgetSrc: MUSIC_WIDGET_URI,
+    doneTotal: '0/0', nextOfficial: '', hrNumber: '--', hrAverage: '--', hrZoneLabel: '', hrZoneColor: '#FFFFFF',
+    zoneRows: [], hasAge: false,
     restPercent: '100%', restWarn: false,
     holdActive: false, holdWarn: false, holdLabel: '0:00', holdPercent: '0%', holdTimed: false,
     accentColor: '#A3E635', accentInk: '#0C0E12',
     idlePromptOn: false, idleMinutes: 20,
-    closeMode: '', closeError: '', closeSaving: false, closeFrozen: false,
+    closeMode: '', closeError: '', closeSaving: false, closeFrozen: false, crownEndHolding: false,
+    crownEndPct: 0, crownEndWidth: '0%', restSoundOn: false, pauseBlinkOn: false, pauseRemindOn: false,
     paused: false,
     pauseLabel: '暂停训练',
     // 视觉：数值与单位分开，单位弱一级
@@ -233,10 +231,14 @@ const pageDefinition = {
   },
 
   onInit(params) {
+    try { this.restSoundOn = storage.getSync({ key: 'rest_sound_on' }) === true } catch {}
     if (this.$app && this.$app.$def) bindRuntime(this.$app.$def)
+    if (typeof registerSportModule === 'function') registerSportModule()
+    if (typeof registerWatchfaceBadge === 'function') registerWatchfaceBadge()
     const s = loadState()
     if (!s.active || !s.workout) { router.push({ uri: '/Index' }); return }
     this.stateOf(s)
+    this.lastSportSetAt = s.startedAt || Date.now()
     this.profile = s.profile || null
     this.restSeq = 0
     this.remoteRestSeq = 0
@@ -254,6 +256,7 @@ const pageDefinition = {
     this.caloriesUpdatedAt = null
     this.syncSecond = null
     this.nextExIdx = -1
+    this.nextIsNewExercise = false
     this.resetInteraction()
     this.restCrownTimer = null
     this.restCrownDirty = false
@@ -279,7 +282,7 @@ const pageDefinition = {
     if (s.restUntil && s.restUntil <= Date.now()) {
       s.restUntil = 0
       save(s)
-      restOver()
+      this.signalRestOver()
     }
     this.setRestScreenLock(!!s.restUntil)
 
@@ -289,8 +292,10 @@ const pageDefinition = {
   },
 
   onShow() {
+    this.musicWidgetSrc = MUSIC_WIDGET_URI
     this.logInteraction('page_show')
     this.resetInteraction()
+    if (this.returnFromExercises) { this.returnFromExercises = false; this.setPageIndex(1) }
     this.visible = true
     this.screenOff = false
     this.needsRefresh = false
@@ -406,9 +411,16 @@ const pageDefinition = {
     else this.setPageIndex(0)
     return true
   },
+  onPagerChange(ev) {
+    runtime().keepSportAlive?.()
+    const idx = Number(ev?.index ?? ev?.detail?.index)
+    if (Number.isInteger(idx) && idx >= 0 && idx <= 3) {
+      this.setPageIndex(idx)
+      this.clearFieldSelection(); this.focusCrown()
+    }
+  },
   setPageIndex(idx) {
     if (this.pageIndex !== idx) this.pageIndex = idx
-    if (idx === 0 && this.overviewDirty) this.updateOverviewView(this.stateOf())
     if (idx === 2 && this.metricsDirty) this.updateMetricsView(this.stateOf())
     if (idx === 3 && !this.musicWidgetSrc) this.musicWidgetSrc = MUSIC_WIDGET_URI
   },
@@ -422,6 +434,7 @@ const pageDefinition = {
         eventName: 'usual.event.SCREEN_OFF',
         callback: () => {
           this.screenOff = true
+          this.cancelCrownEnd(); this.cancelCrownTap()
           if (this.timer) { clearInterval(this.timer); this.timer = null; this.clockPeriod = 0 }
         },
       }))
@@ -429,6 +442,7 @@ const pageDefinition = {
         eventName: 'usual.event.SCREEN_PRE_ON_C',
         callback: () => {
           this.screenOff = false
+          runtime().keepSportAlive?.()
           if (this.visible === false || this.closeSaving) return
           this.reconcileRestClock()
           this.syncClockTimer()
@@ -436,7 +450,16 @@ const pageDefinition = {
         },
       }))
     } catch {}
-    this.screenEvtIds = ids.filter(Boolean)
+    const emergencySave = () => {
+      const s = this.stateOf()
+      if (!s?.active || s.closeIntent || this.closeSaving || runtime().closingSid) return
+      save(s)
+      this.onEnd('saved', false)
+    }
+    for (const eventName of ['usual.event.SHUTDOWN', 'usual.event.OTA_INSTALL']) {
+      try { ids.push(evt.subscribe({ eventName, callback: emergencySave })) } catch {}
+    }
+    this.screenEvtIds = ids.filter(id => id != null)
   },
   unsubscribeScreenEvents() {
     const evt = loadSystemEvent()
@@ -461,7 +484,9 @@ const pageDefinition = {
     if (this.navPending) return
     if (fromGesture !== true && this.interactionBlocked()) return
     this.navPending = true
-    this.clearFieldSelection(); router.push({ uri: '/ExerciseList', params: { detailEx: String(this.stateOf().exIdx) } })
+    this.returnFromExercises = true
+    this.clearFieldSelection()
+    router.push({ uri: '/ExerciseList', params: { detailEx: String(this.stateOf()?.exIdx ?? 0) } })
   },
   openRestExercise() {
     if (this.navPending || this.interactionBlocked()) return
@@ -476,6 +501,7 @@ const pageDefinition = {
   },
 
   adoptSession(latest) {
+    if (!this.stateOf() || this.stateOf().sid !== latest.sid) this.lastSportSetAt = latest.startedAt || Date.now()
     if (this.stateOf() && this.stateOf().sid !== latest.sid) {
       this.cancelRestNudge()
       this.resetInteraction()
@@ -553,8 +579,11 @@ const pageDefinition = {
   },
 
   onHide() {
+    this.cancelCrownTap()
+    this.clearControlNotice()
     const current = this.stateOf()
-    if (current?.active && !current.closeIntent) runtime().showWatchfaceBadge?.()
+    if (current?.active && !current.closeIntent) runtime().showWatchfaceBadge?.('com.zcode.gymtimer', { force: true, retryMs: 350 })
+    this.cancelCrownEnd()
     if (this.crownFocusTimer != null) clearTimeout(this.crownFocusTimer)
     this.crownFocusTimer = null
     this.clearFieldSelection()
@@ -571,6 +600,9 @@ const pageDefinition = {
   },
 
   onDestroy() {
+    this.cancelCrownTap()
+    this.clearControlNotice()
+    this.cancelCrownEnd()
     this.unsubscribeScreenEvents()
     const numbers = this.flushNumberDraft()
     const rpcOwner = this.sessionModel || this
@@ -748,6 +780,50 @@ const pageDefinition = {
     }))
   },
 
+  clearControlNotice() {
+    if (this.controlNoticeTimer != null) clearTimeout(this.controlNoticeTimer)
+    this.controlNoticeTimer = null
+    this.controlNotice = ''
+  },
+  signalRestOver() {
+    restOver()
+    if (this.restSoundOn) runtime().playSportRemind?.(3)
+  },
+  toggleRestSound() {
+    this.restSoundOn = !this.restSoundOn
+    try { storage.setSync({ key: 'rest_sound_on', value: this.restSoundOn }) } catch {}
+    crownTick()
+    this.showControlNotice(this.restSoundOn ? '休息提示音：已开启' : '休息提示音：已静音')
+  },
+  showControlNotice(text) {
+    this.clearControlNotice()
+    this.controlNotice = text
+    this.controlNoticeTimer = setTimeout(() => this.clearControlNotice(), 1800)
+  },
+  async onControlAddSet() {
+    if (this.interactionBlocked() || this.localCommitPending) return
+    this.setMenuNotice = ''
+    const ok = await this.onMenuAddSet()
+    if (this.visible === false) return
+    this.showControlNotice(this.setMenuNotice || this.inputNotice || '未保存，请重试')
+    if (ok && this.setMenuNotice) crownTick()
+  },
+  async onControlRemoveSet() {
+    if (this.interactionBlocked() || this.localCommitPending) return
+    const s = this.stateOf(), rows = s.workout.rows[s.exIdx]
+    let idx = rows ? rows.length - 1 : -1
+    while (idx >= 0 && rows[idx].done) idx--
+    if (idx < 0 || rows.length <= 1) return this.showControlNotice('仅剩 1 组或已全完成')
+    this.setMenuNotice = ''
+    const ok = await this.onMenuRemoveSet({ setId: rows[idx].setId, setIdx: idx })
+    if (this.visible === false) return
+    if (!ok || !this.setMenuNotice.startsWith('已删除第')) {
+      return this.showControlNotice(this.setMenuNotice || this.inputNotice || '未保存，请重试')
+    }
+    this.showControlNotice(this.setMenuNotice.replace('已删除第', '已删第'))
+    crownTick()
+  },
+
   onMenuAddSet() {
     if (this.closeSaving || this.stateOf()?.closeIntent || this.localCommitPending) return false
     if (this.numberDraftDirty()) return this.flushNumberDraft().then(ok => ok ? this.onMenuAddSet() : false)
@@ -787,7 +863,7 @@ const pageDefinition = {
     if (!rows || rows.length <= 1) { this.setMenuNotice = '至少保留 1 组'; this.menuOn = false; return }
     let targetIdx = -1
     if (item && item.setId) targetIdx = rows.findIndex(r => r.setId === item.setId)
-    if (targetIdx < 0 && item && Number.isInteger(item.setIdx)) targetIdx = item.setIdx
+    if (targetIdx < 0 && item && !item.setId && Number.isInteger(item.setIdx)) targetIdx = item.setIdx
     if (targetIdx < 0 && !item) targetIdx = rows.length - 1
     const targetRow = rows[targetIdx]
     if (!targetRow) { this.setMenuNotice = '该组已变化'; return }
@@ -1365,8 +1441,10 @@ const pageDefinition = {
     this.clearFieldSelection()
     const row = toggleSet(s, true)
     if (!row) return
-    if (runtime().isSportModuleActive?.()) runtime().recordSportSet?.(s.workout.exercises[exIdx], row, Math.max(0, (row.at - (this.lastActivityAt || row.at)) / 1000),
-      (s.workout.rows[exIdx] || []).filter(item => item.done).length, s.weightUnit || 'kg')
+    const totalDoneCount = s.workout.rows.reduce((total, rows) => total + rows.filter(item => item.done).length, 0)
+    runtime().recordSportSet?.(s.workout.exercises[exIdx], row,
+      Math.max(1, Math.round((row.at - (this.lastSportSetAt || s.startedAt || row.at)) / 1000)), totalDoneCount, s.weightUnit || 'kg')
+    this.lastSportSetAt = row.at
     // 评分归属必须在焦点前进之前捕获：完成后游标会去下一组，这里记住的是刚完成的这一组。
     this.effortEntryText = '未登记'
     this.effortTarget = { sid: s.sid, entryInstanceId: s.workout.exercises[exIdx]?.entryInstanceId,
@@ -1459,6 +1537,10 @@ const pageDefinition = {
     if (!row || row.done) return
     row.done = true
     row.at = Number(msg.at) || Date.now()
+    const totalDoneCount = s.workout.rows.reduce((total, rows) => total + rows.filter(item => item.done).length, 0)
+    runtime().recordSportSet?.(s.workout.exercises[msg.ex], row,
+      Math.max(1, Math.round((row.at - (this.lastSportSetAt || s.startedAt || row.at)) / 1000)), totalDoneCount, s.weightUnit || 'kg')
+    this.lastSportSetAt = row.at
     const next = nextUndoneFrom(s, Number(msg.ex), Number(msg.set) - 1)
     if (next) {
       s.exIdx = next.exIdx
@@ -1594,6 +1676,8 @@ const pageDefinition = {
   },
 
   onRemoteEnded() {
+    this.cancelCrownTap()
+    this.cancelCrownEnd(); this.resetPauseReminder()
     this.logInteraction('remote_end', {}, true)
     this.cancelNumberCrown()
     const numberTimer = this.numberTimerOf()
@@ -1619,6 +1703,7 @@ const pageDefinition = {
     const s = this.stateOf()
     if (s.restUntil && this.restStartAt) addRestTime(s, (Date.now() - this.restStartAt) / 1000)
     s.restUntil = 0
+    this.lastSportSetAt = Date.now()
     this.restStartAt = 0
     this.restGuardUntil = 0
     this.resetHold()
@@ -1757,13 +1842,14 @@ const pageDefinition = {
     if (this.restStartAt) addRestTime(s, (s.restUntil - this.restStartAt) / 1000)
     this.cancelRestNudge()
     s.restUntil = 0
+    this.lastSportSetAt = Date.now()
     this.restStartAt = 0
     this.restGuardUntil = 0
     this.resetHold()
     this.resetCrownFilter()
     this.setRestScreenLock(false)
     save(s)
-    restOver()
+    this.signalRestOver()
   },
 
   onPlanUpdate(msg) {
@@ -2078,6 +2164,9 @@ const pageDefinition = {
     this.setProp('accentColor', accent)
     this.setProp('accentInk', accentInk)
     const exerciseRows = s.workout.rows[s.exIdx] || []
+    this.setProp('currentExSetCount', exerciseRows.length)
+    this.setProp('canControlRemoveSet', exerciseRows.length > 1 && exerciseRows.some(r => !r.done))
+    this.setProp('ctrlAddSub', '当前 ' + exerciseRows.length + ' 组')
     this.setProp('remainingLabel', '余 ' + exerciseRows.filter(r => !r.done).length + ' 组')
     const tag = this.rowTag(row)
     const partner = this.supersetPartner(s, s.exIdx)
@@ -2105,6 +2194,7 @@ const pageDefinition = {
     // labels in one pass so larger workouts do not trigger repeated row scans.
     const summaryStartedAt = Date.now()
     const { totalSets, doneSets, completedVolume, completed } = summarizeWorkoutRows(s.workout)
+    this.nextIsNewExercise = !!(this.nextExIdx >= 0 && completed && this.nextExIdx !== completed.exIdx)
     if (diagnostic) diagnostic.summaryDuration = Math.max(0, Date.now() - summaryStartedAt)
     this.checkCompletion(totalSets, doneSets)
     this.setProp('doneTotal', doneSets + '/' + totalSets)
@@ -2197,7 +2287,7 @@ const pageDefinition = {
     const officialViewsStartedAt = Date.now()
     this.overviewDirty = true
     this.metricsDirty = true
-    if (this.pageIndex === 0 || !this.overviewRows.length || this.overviewExpanded) this.updateOverviewView(s)
+    if (!this.overviewRows.length || this.overviewExpanded) this.updateOverviewView(s)
     if (this.pageIndex === 2) this.updateMetricsView(s)
     if (this.setMenuOn) this.refreshSetMenu(s)
     if (diagnostic) diagnostic.officialViewDuration = Math.max(0, Date.now() - officialViewsStartedAt)
@@ -2261,17 +2351,9 @@ const pageDefinition = {
   updateMetricsView(s = this.stateOf()) {
     if (!s?.workout) return
     this.metricsDirty = false
-    const done = s.workout.rows.reduce((sum, rows) => sum + (rows || []).filter(r => r.done).length, 0)
     // Effort.chips / Og.effortColor: the exact four shortcuts from upstream.
     this.displayRows('effortChips', (this.effortScale === 'rpe' ? [10, 9, 8, 7] : [0, 1, 2, 3]).map((value, i) => ({
       key: String(value), value, label: this.effortScale === 'rpe' && value === 7 ? '≤7' : this.effortScale === 'rir' && value === 3 ? '3+' : String(value), cls: ['band-0','band-2','band-3','band-4'][i] })))
-    this.displayRows('metricEfforts', s.workout.exercises.map((ex, i) => {
-      const values = (s.workout.rows[i] || []).filter(r => r.done).map(r => effortValueOf(r, this.effortScale)).filter(v => v != null)
-      return { key: ex.entryInstanceId || String(i), name: ex.name, value: values.length ? (values.reduce((a,b) => a+b, 0) / values.length).toFixed(1) : null }
-    }).filter(r => r.value != null).slice(-4))
-    const muscles = muscleView(s.workout)
-    this.displayRows('muscleRows', muscles.rows); this.setProp('muscleMore', muscles.more)
-    this.setProp('muscleEmpty', done > 0 ? '该动作暂无肌群数据' : '还没有组')
   },
   updateOfficialViews(s = this.stateOf(), next) {
     if (!s?.workout) return
@@ -2286,12 +2368,6 @@ const pageDefinition = {
   stepMetrics(d) {
     this.metricIndex = Math.max(0, Math.min(this.metricPages.length - 1, this.metricIndex + d))
     this.metricKind = this.metricPages[this.metricIndex].key
-  },
-  updateMetricPages(hasPulse) {
-    if (this.hasPulse === hasPulse) return
-    this.hasPulse = hasPulse
-    this.metricPages = (hasPulse ? ['numbers','pulse','effort','zones','muscles'] : ['numbers','effort','muscles']).map(key => ({key}))
-    this.metricIndex = 0; this.metricKind = 'numbers'
   },
   toggleOverviewEx(item) {
     if (this.interactionBlocked() || !item) return
@@ -2384,6 +2460,15 @@ const pageDefinition = {
     }
     const s = this.stateOf()
     if (!s || !s.workout) return
+    if (s.pausedAt) {
+      this.pauseBlinkOn = !this.pauseBlinkOn
+      if (Date.now() - s.pausedAt >= 300000 && this.pauseRemindDismissedAt !== s.pausedAt &&
+          !this.closeMode && !this.pauseRemindOn && !this.effortOn && !this.keypadOn && !this.lastOpen && !this.diagnosticOn && !this.setMenuOn) {
+        this.pauseRemindDismissedAt = s.pausedAt
+        this.pauseRemindOn = true
+        restOver()
+      }
+    } else if (this.pauseBlinkOn || this.pauseRemindOn) this.resetPauseReminder()
     const currentTime = new Date()
     const clockLabel = String(currentTime.getHours()).padStart(2, '0') + ':' + String(currentTime.getMinutes()).padStart(2, '0')
     if (this.clockLabel !== clockLabel) this.clockLabel = clockLabel
@@ -2449,13 +2534,8 @@ const pageDefinition = {
       if (this.hrIsRecent !== hrIsRecent) this.hrIsRecent = hrIsRecent
       if (this.hrNumber !== hrNumber) this.hrNumber = hrNumber
       if (force || this.pageIndex === 2) {
-        this.updateMetricPages(!!s.hr?.count)
         const hrAverage = s.hr?.count ? String(Math.round(s.hr.sum / s.hr.count)) : '--'
-        const hrMaximum = s.hr?.max ? String(s.hr.max) : '--'
-        const hrMinimum = s.hr?.min ? String(s.hr.min) : '--'
         if (this.hrAverage !== hrAverage) this.hrAverage = hrAverage
-        if (this.hrMaximum !== hrMaximum) this.hrMaximum = hrMaximum
-        if (this.hrMinimum !== hrMinimum) this.hrMinimum = hrMinimum
         const hrCount = s.hr?.count || 0
         const birthYear = s.profile?.birthYear || 0
         if (force || hrCount !== this.zoneHrCount || birthYear !== this.zoneBirthYear) {
@@ -2464,6 +2544,9 @@ const pageDefinition = {
           const zones = zoneView(s.hr, s.profile?.birthYear)
           const hasAge = zones.max != null
           if (this.hasAge !== hasAge) this.hasAge = hasAge
+          const currentZone = zones.rows.find(r => r.current)
+          this.hrZoneLabel = currentZone?.zone || ''
+          this.hrZoneColor = currentZone?.color || '#FFFFFF'
           this.displayRows('zoneRows', zones.rows)
         }
       }
@@ -2523,6 +2606,14 @@ const pageDefinition = {
     const latest = loadState('replay')
     if (latest.sid === this.stateOf().sid) this.stateOf().pendingEdits = latest.pendingEdits || []
   },
+  resetPauseReminder() {
+    this.pauseBlinkOn = false
+    this.pauseRemindOn = false
+    this.pauseRemindDismissedAt = 0
+  },
+  dismissPauseRemind() { this.pauseRemindOn = false },
+  resumeFromPauseRemind() { if (this.stateOf()?.pausedAt) return this.onPause() },
+  endFromPauseRemind() { this.dismissPauseRemind(); this.askEnd() },
   onPause() { return this.setPaused(!this.stateOf().pausedAt, Date.now(), true) },
   onRemotePause(msg) {
     if (msg.sid !== this.stateOf().sid || msg.seq <= (this.stateOf().pauseVersion || 0)) return
@@ -2538,6 +2629,7 @@ const pageDefinition = {
       s.restLeftSec = restOf(s).leftSec; s.restUntil = 0; s.pausedAt = at
       this.stopHrCapture()
     } else if (!paused && s.pausedAt) {
+      this.resetPauseReminder()
       s.pausedMs = (s.pausedMs || 0) + Math.max(0, at - s.pausedAt); s.pausedAt = 0
       s.restUntil = s.restLeftSec ? Date.now() + s.restLeftSec * 1000 : 0
       if (!runtime().isSportModuleActive?.()) this.startHrCapture()
@@ -2557,12 +2649,17 @@ const pageDefinition = {
   },
   askAbandon() {
     if (this.closeSaving || this.stateOf()?.closeIntent) return
+    this.abandonFromEnd = this.closeMode === 'end'
     this.endFromComplete = false
-    this.closeError = ''; this.finishOn = false; this.closeMode = 'abandon'
+    this.closeError = ''; this.finishOn = false; this.closeMode = 'abandon'; this.cancelCrownEnd()
   },
   cancelClose() {
     if (this.closeSaving || this.stateOf()?.closeIntent) return
+    this.cancelCrownEnd()
     this.closeError = ''
+    if (this.closeMode === 'abandon' && this.abandonFromEnd) {
+      this.closeMode = 'end'; this.abandonFromEnd = false; return
+    }
     if (this.closeMode === 'end' && this.endFromComplete && this.allFinished) {
       this.endFromComplete = false
       this.closeMode = 'complete'
@@ -2579,6 +2676,82 @@ const pageDefinition = {
     }
     this.closeMode = ''
     this.focusCrown()
+  },
+  onPalmOver() {
+    this.cancelCrownEnd(); this.cancelCrownTap()
+    runtime().setWorkoutScreenKeep?.(false)
+    return true
+  },
+  cancelCrownTap() {
+    if (this.crownTapTimer != null) clearTimeout(this.crownTapTimer)
+    this.crownTapTimer = null
+  },
+  cancelCrownEnd() {
+    if (this.crownEndInterval != null) clearInterval(this.crownEndInterval)
+    this.crownEndInterval = null
+    this.crownEndPct = 0
+    this.crownEndWidth = '0%'
+    this.crownEndStartAt = 0
+    if (this.crownEndTimer != null) clearTimeout(this.crownEndTimer)
+    this.crownEndTimer = null
+    this.crownEndHolding = false
+  },
+  canTapCrown() {
+    const s = this.stateOf()
+    return s?.active && !s.closeIntent && this.visible !== false && !this.screenOff && !this.closeSaving &&
+      !this.closeMode && !this.effortOn && !this.lastOpen && !this.diagnosticOn && !this.keypadOn &&
+      !this.idlePromptOn && !this.pauseRemindOn && !this.setMenuOn && !this.menuOn && !this.finishOn
+  },
+  onKey(ev) {
+    if (this.screenOff || this.visible === false) return false
+    const crown = ev && (ev.keyCode === 0 || ev.keyCode === 1 || ev.keyCode == null)
+    if (this.closeMode === 'end' && !this.closeSaving && !this.stateOf()?.closeIntent && crown) {
+      if (ev.keyAction === 0) {
+        this.cancelCrownTap()
+        if (this.crownEndInterval == null) {
+          this.crownEndHolding = true
+          this.crownEndStartAt = Date.now()
+          this.crownEndPct = 5
+          this.crownEndWidth = '5%'
+          crownTick()
+          this.crownEndInterval = setInterval(() => {
+            const elapsed = Date.now() - this.crownEndStartAt
+            const pct = Math.max(5, Math.min(100, Math.round(elapsed / 1200 * 100)))
+            this.crownEndPct = pct
+            this.crownEndWidth = pct + '%'
+            if (elapsed >= 1200) {
+              this.cancelCrownEnd()
+              if (this.closeMode === 'end' && !this.closeSaving) { restOver(); this.confirmEnd() }
+            }
+          }, 50)
+        }
+        return true
+      }
+      if (ev.keyAction === 1) { this.cancelCrownEnd(); return true }
+    }
+    this.cancelCrownEnd()
+    if (crown && this.canTapCrown()) {
+      const appF = loadSystemApp()
+      if (!appF || typeof appF.startService !== 'function') return false
+      if (ev.keyAction === 0) return true
+      if (ev.keyAction === 1) {
+        if (this.crownTapTimer != null) {
+          this.cancelCrownTap()
+          crownTick()
+          const paused = !!this.stateOf().pausedAt
+          this.onPause()
+          this.showControlNotice(paused ? '已继续训练' : '训练已暂停')
+        } else {
+          this.crownTapTimer = setTimeout(() => {
+            this.crownTapTimer = null
+            if (!this.canTapCrown()) return
+            try { appF.startService({ package: 'com.vivo.launcher', method: 'backHomeAndCloseAll' }) } catch {}
+          }, 300)
+        }
+        return true
+      }
+    }
+    return false
   },
   confirmEnd() {
     if (this.visible === false || this.interactionBlocked(false, true) || Date.now() < (this.endConfirmAt || 0)) return
@@ -2607,6 +2780,7 @@ const pageDefinition = {
     return true
   },
   async onEnd(reason, notifyPhone = true) {
+    this.cancelCrownEnd(); this.cancelCrownTap(); this.resetPauseReminder()
     this.logInteraction('local_end', { status: typeof reason === 'string' ? reason : 'manual' }, true)
     if (typeof reason !== 'string') reason = 'manual'
     if (this.closeSaving || !this.stateOf()?.active) return
@@ -2659,62 +2833,75 @@ const pageDefinition = {
 export default pageDefinition
 </script>
 <template>
-<div class="page" id="training" touch-focusable="true" vibration-effectEnabled="false" rotation-sensitivity="1" onrotation="onRotation" ontouchstart="touchStart" ontouchmove="touchMove" ontouchend="touchEnd" ontouchcancel="touchCancel">
-  <div class="topbar" if="{{ !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !setMenuOn }}"><div class="top-hr" if="{{ !syncWarning }}"><image class="top-heart" src="/common/icons/wear-heart-red.svg" /><text class="top-hr-num {{ hrNumber === '--' || hrIsRecent ? 'top-hr-muted' : '' }}">{{ hrNumber }}</text><text class="top-hr-tag" if="{{ hrIsRecent }}">近</text></div><text class="sync-pill" if="{{ syncWarning }}">{{ syncLabel }}</text><text class="clock">{{ clockLabel }}</text></div>
-  <div class="pager" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !setMenuOn }}">
-    <div class="screen overview-screen" show="{{ pageIndex === 0 }}">
-      <list class="overview-scroll"><list-item type="overview-title" class="overview-head"><div class="overview-head-row"><div class="overview-head-copy"><text class="overview-eyebrow" style="color: {{ accentColor }};">{{ allFinished ? '全部完成' : '训练进行中 · ' + overviewPercentLabel }}</text><text class="overview-name">{{ finishName }}</text></div><div class="overview-prog-pill"><text class="overview-prog-text" style="color: {{ accentColor }};">{{ doneTotal }}</text></div></div><div class="overview-prog-track"><div class="overview-prog-fill" style="width: {{ overviewProgress }}; background-color: {{ accentColor }};"></div></div></list-item>
-        <list-item type="exercise" class="overview-row {{ item.current ? 'overview-current' : item.finished ? 'overview-done' : '' }}" style="border-color: {{ item.current ? accentColor : item.finished ? '#1E1E22' : '#26262A' }};" for="{{ item in overviewRows }}" tid="key">
-          <div class="overview-top" onclick="tapOverviewExercise(item)">
-            <div class="overview-rail" if="{{ item.current }}" style="background-color: {{ accentColor }};"></div>
-            <div class="exercise-mark {{ item.current ? 'mark-current' : item.finished ? 'mark-done' : '' }}">
-              <image class="mark-icon" src="/common/icons/wear-play-accent.svg" if="{{ item.current }}" />
-              <image class="mark-icon" src="/common/icons/wear-check.svg" if="{{ !item.current && item.finished }}" />
-              <text class="mark-index" if="{{ !item.current && !item.finished }}">{{ item.index + 1 }}</text>
-            </div>
-            <div class="overview-copy">
-              <text class="overview-ex {{ item.finished ? 'muted' : '' }}">{{ item.name }}</text>
-            </div>
-            <text class="overview-count" style="color: {{ item.current ? accentColor : '#6E6E73' }};">{{ item.count }}</text>
+<div class="page" id="training" touch-focusable="true" vibration-effectEnabled="false" rotation-sensitivity="1" onrotation="onRotation" onkey="onKey" ontouchstart="touchStart" ontouchmove="touchMove" ontouchend="touchEnd" ontouchcancel="touchCancel">
+  <div class="topbar {{ pageIndex !== 1 && !syncWarning ? 'topbar-center' : '' }}" if="{{ pageIndex !== 3 && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !pauseRemindOn && !setMenuOn }}"><div class="top-hr" if="{{ !syncWarning && pageIndex === 1 }}"><image class="top-heart" src="/common/icons/wear-heart-red.svg" /><text class="top-hr-num {{ hrNumber === '--' || hrIsRecent ? 'top-hr-muted' : '' }}">{{ hrNumber }}</text><text class="top-hr-tag" if="{{ hrIsRecent }}">近</text></div><text class="sync-pill" if="{{ syncWarning }}">{{ syncLabel }}</text><text class="clock {{ pageIndex !== 1 && !syncWarning ? 'clock-center' : '' }}">{{ clockLabel }}</text></div>
+  <div class="pager" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !pauseRemindOn && !setMenuOn }}">
+    <swiper class="pager-swiper" id="pager" index="{{ pageIndex }}" indicator="false" loop="false" onchange="onPagerChange">
+    <div class="screen overview-screen" >
+      <div class="ctrl-screen">
+        <div class="ctrl-row">
+          <div class="ctrl-btn ctrl-end" onclick="askEnd">
+            <div class="ctrl-icon ctrl-icon-end"><image class="ctrl-icon-img" src="/common/icons/wear-flag.svg" /></div>
+            <text class="ctrl-label ctrl-label-end">结束训练</text>
+            <text class="ctrl-sub">保存 / 放弃</text>
           </div>
-          <div class="overview-sets" if="{{ item.expanded }}">
-            <div class="overview-set-row {{ setRow.current ? 'overview-set-current' : '' }}" style="border-color: {{ setRow.current ? accentColor : '#242428' }};" for="{{ setRow in item.sets }}" tid="key" onclick="jumpOverviewSet(setRow)">
-              <text class="overview-set-no {{ setRow.done ? 'overview-set-done' : '' }}" style="color: {{ setRow.done ? '#8D8D93' : accentColor }};">{{ setRow.no }}</text>
-              <text class="overview-set-txt {{ setRow.done ? 'muted' : '' }}">{{ setRow.txt }}</text>
-              <image class="overview-set-check" src="/common/icons/wear-check.svg" if="{{ setRow.done }}" />
+          <div class="ctrl-btn {{ paused ? 'ctrl-resume' : 'ctrl-pause' }}" onclick="onPause">
+            <div class="ctrl-icon {{ paused ? 'ctrl-icon-resume' : 'ctrl-icon-pause' }}">
+              <image class="ctrl-icon-img" src="{{ paused ? '/common/icons/play.svg' : '/common/icons/pause.svg' }}" />
             </div>
+            <text class="ctrl-label {{ paused ? 'ctrl-label-resume' : 'ctrl-label-pause' }}">{{ pauseLabel }}</text>
+            <text class="ctrl-sub">{{ paused ? '已暂停' : '计时进行中' }}</text>
           </div>
-        </list-item>
-        <list-item type="overview-actions" class="overview-actions"><text class="quiet sync-line" if="{{ closeError || syncLabel }}">{{ closeError || syncLabel }}</text><input class="finish-button" style="border-color: {{ accentColor }}; color: {{ accentColor }};" type="button" value="结束训练" onclick="askEnd" /><input class="row-button danger" type="button" value="放弃训练" onclick="askAbandon" /></list-item>
-      </list>
+        </div>
+        <div class="ctrl-row">
+          <div class="ctrl-btn ctrl-add" onclick="onControlAddSet">
+            <div class="ctrl-icon ctrl-icon-add"><text class="ctrl-glyph-add">+</text></div>
+            <text class="ctrl-label ctrl-label-add">加一组</text>
+            <text class="ctrl-sub">{{ ctrlAddSub }}</text>
+          </div>
+          <div class="ctrl-btn ctrl-remove {{ canControlRemoveSet ? '' : 'ctrl-disabled' }}" onclick="onControlRemoveSet">
+            <div class="ctrl-icon ctrl-icon-remove"><text class="ctrl-glyph-remove">−</text></div>
+            <text class="ctrl-label ctrl-label-remove">减一组</text>
+            <text class="ctrl-sub">{{ canControlRemoveSet ? '删末组未完' : '不可删除' }}</text>
+          </div>
+        </div>
+        <div class="ctrl-footer-row">
+          <div class="ctrl-footer-bar" onclick="openExercises">
+          <div class="ctrl-footer-dot"></div>
+          <text class="ctrl-footer-text {{ controlNotice ? 'ctrl-highlight' : '' }}">{{ controlNotice || closeError || ('总进度 ' + doneTotal + ' 组') }}</text>
+            <text class="ctrl-footer-arrow" if="{{ !controlNotice }}">动作 ›</text>
+          </div>
+          <div class="ctrl-sound-btn {{ restSoundOn ? 'ctrl-sound-on' : '' }}" onclick="toggleRestSound">
+            <text class="sound-label">{{ restSoundOn ? '音开' : '静音' }}</text>
+          </div>
+        </div>
+      </div>
     </div>
-    <div class="screen live-screen" show="{{ pageIndex === 1 }}">
+    <div class="screen live-screen" >
       <div class="training-content" if="{{ !isRest }}">
-        <div class="set-lines"><div class="ex-head"><text class="ex-name" onclick="openExercises">{{ exName }}</text><div class="set-menu-btn" onclick="openSetMenu"><image class="set-menu-icon" src="/common/icons/wear-settings.svg" /></div></div><div class="place-row"><text class="place place-notice" if="{{ inputNotice }}">{{ inputNotice }}</text><div class="set-meta-left" if="{{ !inputNotice }}"><div class="set-pill {{ rowDone ? 'set-pill-done' : '' }}" style="border-color: {{ rowDone ? accentColor : '#2A2A2E' }};" onclick="openSetMenu"><text class="place" style="color: {{ rowDone ? accentColor : '#D1D1D6' }};">{{ setBadgeLabel + (rowDone ? ' · 完成' : '') }}</text></div><div class="meta-dots" if="{{ setDots.length > 1 }}"><div class="meta-dot {{ dot.current ? 'meta-dot-cur' : '' }}" style="background-color: {{ dot.current ? accentColor : dot.done ? '#4F6E1C' : '#3A3A3E' }};" for="{{ dot in setDots }}" tid="key" onclick="pickSetDot(dot)"></div></div></div><text class="rem-text" if="{{ !inputNotice }}">{{ remainingLabel }}</text></div>
-        <div class="inputs" if="{{ !holdActive }}"><div class="field {{ selectedField === 'w' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'w' ? accentColor : '#25262A' }};" onclick="editWeight"><div class="field-top"><text class="field-label" style="color: {{ selectedField === 'w' ? accentColor : '#9FA2A6' }};">{{ weightSuffix }}</text><div class="field-mode-pill" if="{{ selectedField === 'w' }}"><text class="field-mode-text" style="color: {{ accentColor }};">旋钮</text></div><text class="field-sub-label" if="{{ selectedField !== 'w' }}">重量</text></div><div class="field-number"><text class="fval {{ weightNum.length > 4 ? 'long-value' : '' }}" style="color: {{ selectedField === 'w' ? accentColor : '#FFFFFF' }};">{{ weightNum }}</text></div></div><div class="field {{ selectedField === 'r' ? 'field-selected' : '' }}" style="border-color: {{ selectedField === 'r' ? accentColor : '#25262A' }};" onclick="editReps"><div class="field-top"><text class="field-label" style="color: {{ selectedField === 'r' ? accentColor : '#9FA2A6' }};">{{ repsSuffix === '秒' ? 's' : '次' }}</text><div class="field-mode-pill" if="{{ selectedField === 'r' }}"><text class="field-mode-text" style="color: {{ accentColor }};">旋钮</text></div><text class="field-sub-label" if="{{ selectedField !== 'r' }}">{{ repsSuffix === '秒' ? '保持' : '次数' }}</text></div><div class="field-number"><text class="fval {{ repsNum.length > 4 ? 'long-value' : '' }}" style="color: {{ selectedField === 'r' ? accentColor : '#FFFFFF' }};">{{ repsNum }}</text></div></div></div>
+        <div class="set-lines"><div class="ex-head"><div class="ex-title-btn" onclick="openExercises"><text class="ex-name">{{ exName }}</text><text class="ex-chev">›</text></div><div class="set-menu-btn" onclick="openSetMenu"><image class="set-menu-icon" src="/common/icons/wear-settings.svg" /></div></div><div class="place-row"><text class="place place-notice {{ pauseBlinkOn ? 'pause-blink-dim' : '' }}" if="{{ paused }}">已暂停</text><text class="place place-notice" if="{{ !paused && inputNotice }}">{{ inputNotice }}</text><div class="set-meta-left" if="{{ !paused && !inputNotice }}"><text class="place set-badge-text" style="color: {{ accentColor }};" onclick="openSetMenu">{{ setBadgeLabel + (rowDone ? ' · 完成' : '') }}</text><div class="meta-dots" if="{{ setDots.length > 1 }}"><div class="meta-dot {{ dot.current ? 'meta-dot-cur' : '' }}" style="background-color: {{ dot.current ? accentColor : dot.done ? '#4F6E1C' : '#3A3A3E' }};" for="{{ dot in setDots }}" tid="key" onclick="pickSetDot(dot)"></div></div></div><text class="rem-text" if="{{ !inputNotice && !paused }}">{{ remainingLabel }}</text></div>
+        <div class="inputs" if="{{ !holdActive }}"><div class="field {{ selectedField === 'w' ? 'field-selected' : rowDone && !selectedField ? 'field-done' : '' }}" onclick="editWeight"><div class="field-top"><text class="field-label">重量 · {{ weightSuffix }}</text><div class="field-mode-pill" if="{{ selectedField === 'w' }}"><text class="field-mode-text">旋钮中</text></div></div><div class="field-number"><text class="fval {{ weightNum.length > 5 ? 'long-value' : weightNum.length > 4 ? 'mid-value' : '' }}">{{ weightNum }}</text></div></div><div class="field {{ selectedField === 'r' ? 'field-selected' : rowDone && !selectedField ? 'field-done' : '' }}" onclick="editReps"><div class="field-top"><text class="field-label">{{ repsSuffix === '秒' ? '保持 · s' : '次数 · 次' }}</text><div class="field-mode-pill" if="{{ selectedField === 'r' }}"><text class="field-mode-text">旋钮中</text></div></div><div class="field-number"><text class="fval {{ repsNum.length > 5 ? 'long-value' : repsNum.length > 4 ? 'mid-value' : '' }}">{{ repsNum }}</text></div></div></div>
         <div class="hold-box" if="{{ holdActive }}"><text class="hold-time {{ holdWarn ? 'rest-warning' : '' }}" style="color: {{ holdWarn ? '#FF9F0A' : '#FFFFFF' }};">{{ holdLabel }}</text><div class="hold-track"><div class="hold-fill" style="width: {{ holdPercent }}; background-color: {{ holdWarn ? '#FF9F0A' : accentColor }};"></div></div></div>
-        <div class="edit-bar" if="{{ selectedField && !holdActive }}"><div class="edit-pill edit-pill-key" onclick="openSelectedKeypad"><text class="edit-pill-text"># 键盘</text></div><div class="edit-pill edit-pill-cancel" onclick="clearFieldSelection"><text class="edit-pill-text edit-pill-muted">取消</text></div></div>
+        <div class="edit-bar" if="{{ selectedField && !holdActive }}"><div class="edit-pill edit-pill-key" onclick="openSelectedKeypad"><text class="edit-pill-text"># 数字键盘</text></div><div class="edit-pill edit-pill-cancel" onclick="clearFieldSelection"><text class="edit-pill-text edit-pill-muted">完成编辑</text></div></div>
         <text class="last-text" if="{{ !selectedField && !holdActive && lastOn }}">{{ lastLine }}</text><text class="quiet done-effort" if="{{ !selectedField && effortEntryOn && rowDone }}" onclick="openEffort">{{ effortEntryText }}</text></div>
-        <div class="navrow"><div class="arrow-button" onclick="onPrevSet"><image class="arrow-icon" src="/common/icons/wear-left.svg" /></div><div class="primary-button" style="background-color: {{ rowDone && !paused && !holdActive ? '#2C2C30' : accentColor }}; border-color: {{ rowDone && !paused && !holdActive ? '#FF9F0A' : accentColor }};" onclick="onCurrentSetAction"><image class="button-icon" src="{{ rowDone && !paused && !holdActive ? '/common/icons/wear-undo-amber.svg' : '/common/icons/wear-check-ink.svg' }}" /><text class="primary-word" style="color: {{ rowDone && !paused && !holdActive ? '#FF9F0A' : accentInk }};">{{ paused ? '继续训练' : holdActive ? '提前完成' : rowDone ? '撤回' : holdTimed ? '开始计时' : '完成' }}</text></div><div class="arrow-button" onclick="onNextSet"><image class="arrow-icon" src="/common/icons/wear-right.svg" /></div></div>
+        <div class="navrow"><div class="arrow-button" onclick="onPrevSet"><image class="arrow-icon" src="/common/icons/wear-left.svg" /></div><div class="primary-button" style="background-color: {{ rowDone && !paused && !holdActive ? '#2C2C30' : accentColor }}; border-color: {{ rowDone && !paused && !holdActive ? '#FF9F0A' : accentColor }};" onclick="onCurrentSetAction"><image class="button-icon" src="{{ rowDone && !paused && !holdActive ? '/common/icons/wear-undo-amber.svg' : '/common/icons/wear-check-ink.svg' }}" /><text class="primary-word" style="color: {{ rowDone && !paused && !holdActive ? '#FF9F0A' : accentInk }};">{{ paused ? '继续训练' : holdActive ? '提前完成' : rowDone ? '撤回' : holdTimed ? '开始计时' : '完成本组' }}</text></div><div class="arrow-button" onclick="onNextSet"><image class="arrow-icon" src="/common/icons/wear-right.svg" /></div></div>
       </div>
-      <div class="rest-content" if="{{ isRest }}"><div class="countdown-row"><div class="rest-meta-pill"><text class="rest-eyebrow" style="color: {{ restWarn ? '#FF9F0A' : '#E5E5EA' }};">{{ restWarn ? '即将结束 · ' : '' }}已休 {{ restElapsedLabel }} · 共 {{ restTotalLabel }}</text></div><text class="rest {{ restWarn ? 'rest-warning' : '' }}" style="color: {{ restWarn ? '#FF9F0A' : '#FFFFFF' }};">{{ restLabel }}</text></div><div class="time-track"><div class="time-fill" style="width: {{ restPercent }}; background-color: {{ restWarn ? '#FF9F0A' : accentColor }};"></div></div>
-        <div class="rrow"><input class="edge-button" type="button" value="−15" onclick="onRestMinus" /><div class="skip-button" onclick="onSkipRest"><image class="button-icon" src="/common/icons/wear-next.svg" /><text class="button-word">跳过</text></div><input class="edge-button" type="button" value="+15" onclick="onRestPlus" /></div>
-        <div class="up-next" onclick="openNextExercise"><div class="next-accent-bar" style="background-color: {{ accentColor }};"></div><text class="next-badge" style="color: {{ accentColor }};">下组</text><text class="next-name">{{ nextExerciseName }}</text><text class="next-compact">{{ nextCompactMeta }}</text></div>
-        <div class="effort-slot"><div class="rest-util-pill {{ effortEntryOn ? 'rest-util-half' : 'rest-util-full' }}" onclick="onUndoLastSet"><image class="util-icon" src="/common/icons/wear-undo-amber.svg" /><text class="util-undo-text">撤回上组</text></div><div class="rest-util-pill rest-util-half {{ effortNumber !== '—' ? 'rest-util-rated' : '' }}" if="{{ effortEntryOn }}" onclick="openEffort"><text class="util-effort-text" style="color: {{ effortNumber !== '—' ? accentColor : '#A1A1A6' }};">{{ effortNumber !== '—' ? effortEntryText : '登记强度 ›' }}</text></div></div>
+      <div class="rest-content" if="{{ isRest }}"><div class="countdown-row {{ restWarn ? 'countdown-warn' : '' }}"><text class="rest-eyebrow" style="color: {{ restWarn ? '#FF9F0A' : '#8E8E93' }};">{{ restWarn ? '即将开始下一组' : '组间休息 · 已休 ' + restElapsedLabel + ' / ' + restTotalLabel }}</text><text class="rest {{ restWarn ? 'rest-warning' : '' }}" style="color: {{ restWarn ? '#FF9F0A' : '#FFFFFF' }};">{{ restLabel }}</text></div><div class="time-track"><div class="time-fill" style="width: {{ restPercent }}; background-color: {{ restWarn ? '#FF9F0A' : accentColor }};"></div></div>
+        <div class="rrow"><input class="edge-button" type="button" value="−15" onclick="onRestMinus" /><div class="skip-button" onclick="onSkipRest"><image class="button-icon" src="/common/icons/wear-next.svg" /><text class="button-word">跳过休息</text></div><input class="edge-button" type="button" value="+15" onclick="onRestPlus" /></div>
+        <div class="up-next {{ nextIsNewExercise ? 'up-next-new' : '' }}" onclick="openNextExercise"><div class="next-accent-bar" style="background-color: {{ nextIsNewExercise ? '#FF9F0A' : accentColor }};"></div><text class="next-badge" style="color: {{ nextIsNewExercise ? '#FF9F0A' : accentColor }};">{{ nextIsNewExercise ? '换动作' : '下组' }}</text><text class="next-name">{{ nextExerciseName }}</text><text class="next-compact">{{ nextCompactMeta }}</text></div>
+        <div class="effort-slot"><div class="rest-util-pill rest-util-undo {{ effortEntryOn ? 'rest-util-half' : 'rest-util-full' }}" onclick="onUndoLastSet"><image class="util-icon" src="/common/icons/wear-undo-amber.svg" /><text class="util-undo-text">撤回上组</text></div><div class="rest-util-pill rest-util-half {{ effortNumber !== '—' ? 'rest-util-rated' : '' }}" if="{{ effortEntryOn }}" onclick="openEffort"><text class="util-effort-text" style="color: {{ effortNumber !== '—' ? accentColor : '#A1A1A6' }};">{{ effortNumber !== '—' ? effortEntryText : '登记强度 ›' }}</text></div></div>
       </div>
     </div>
-    <div class="screen metrics-screen" show="{{ pageIndex === 2 }}"><div class="metrics-main" if="{{ metricKind === 'numbers' }}"><text class="metric-cap">训练时长</text><text class="metric-time {{ elapsedLabel.length > 5 ? 'metric-time-long' : '' }}">{{ elapsedLabel }}</text><div class="metric-divider"></div><div class="metric-line"><text class="metric-number red">{{ hrNumber }}</text><image class="metric-heart" src="/common/icons/wear-heart-red.svg" /><text class="metric-unit">BPM</text></div><div class="metric-line"><text class="metric-number orange {{ kcalLabel.length > 5 ? 'metric-number-long' : '' }}">{{ kcalLabel }}</text><text class="metric-unit">千卡</text></div><div class="metric-divider"></div><div class="metric-split"><div class="metric-col" if="{{ volumeLabel !== '0' }}"><text class="metric-cap">总容量</text><div class="metric-sub-line"><text class="metric-sub-num {{ volumeLabel.length > 7 ? 'metric-sub-long' : '' }}">{{ volumeLabel }}</text><text class="metric-sub-unit">{{ weightUnit }}</text></div></div><div class="metric-col {{ volumeLabel !== '0' ? 'metric-col-right' : '' }}"><text class="metric-cap">已完成</text><div class="metric-sub-line"><text class="metric-sub-num" style="color: {{ accentColor }};">{{ doneTotal }}</text><text class="metric-sub-unit">组</text></div></div></div></div>
-      <div class="metrics-main" if="{{ metricKind === 'pulse' }}"><div class="metric-line"><text class="metric-number red">{{ hrAverage }}</text><image class="metric-heart" src="/common/icons/wear-heart-red.svg" /><text class="metric-unit red">平均</text></div><div class="metric-line"><text class="metric-number">{{ hrMaximum }}</text><text class="metric-unit">最高</text><text class="pulse-min">{{ hrMinimum }}</text><text class="metric-unit">最低</text></div></div>
-      <div class="metric-efforts" if="{{ metricKind === 'effort' }}"><text class="quiet" if="{{ !metricEfforts.length }}">尚未评定强度</text><div class="metric-effort-row" for="{{ item in metricEfforts }}" tid="key"><text class="effort-ex">{{ item.name }}</text><text class="effort-average">{{ item.value }}</text></div></div>
+    <div class="screen metrics-screen" ><div class="metrics-main" if="{{ metricKind === 'numbers' }}"><div class="metric-hero"><text class="metric-cap">训练时长</text><text class="metric-time {{ paused && pauseBlinkOn ? 'pause-blink-dim' : '' }} {{ elapsedLabel.length > 5 ? 'metric-time-long' : '' }}">{{ elapsedLabel }}</text></div><div class="metric-tiles"><div class="metric-tile-hr"><div class="metric-tile-head"><image class="metric-heart" src="/common/icons/wear-heart-red.svg" /><text class="metric-cap">心率</text><text class="metric-zone-pill" style="color: {{ hrZoneColor }};" if="{{ hrZoneLabel }}">{{ hrZoneLabel }}</text></div><text class="metric-tile-number" style="color: {{ hrZoneColor }};">{{ hrNumber }}</text><text class="metric-tile-foot">BPM · 均 {{ hrAverage }}</text></div><div class="metric-tile-kcal"><text class="metric-kcal-head">消耗</text><text class="metric-tile-number orange {{ kcalLabel.length > 5 ? 'metric-number-long' : '' }}">{{ kcalLabel }}</text><text class="metric-tile-foot">千卡</text></div></div><div class="metric-bottom-card"><div class="metric-bottom-row"><text class="metric-cap">总容量 {{ volumeLabel }} {{ weightUnit }}</text><text class="metric-cap">已完成 <span style="color: {{ accentColor }};">{{ doneTotal }}</span> 组</text></div><div class="metric-bottom-track"><div class="metric-bottom-fill" style="width: {{ overviewProgress }}; background-color: {{ accentColor }};"></div></div></div></div>
       <div class="zone-page" if="{{ metricKind === 'zones' }}"><div class="zone-track {{ item.cls }} {{ item.current ? 'zone-current' : '' }} {{ item.dim ? 'zone-dim' : '' }} {{ !hasAge ? 'zone-no-age' : '' }}" style="border-color: {{ item.border }};" for="{{ item in zoneRows }}" tid="key"><div class="zone-fill" style="width: {{ item.fill }}; background-color: {{ item.color }};"></div><div class="zone-copy" if="{{ hasAge }}"><text class="zone-name">{{ item.zone }}</text><text class="zone-band">{{ item.band }}</text><text class="zone-time">{{ item.time }}</text></div></div><div class="no-age" if="{{ !hasAge }}"><text class="no-age-title">未设置年龄</text><text class="quiet">在手机应用中添加出生年份</text></div></div>
-      <div class="muscles-page" if="{{ metricKind === 'muscles' }}"><div class="muscle-track"></div><div class="muscle-segment" for="{{ item in muscleRows }}" tid="key" style="top: {{ item.top }}; height: {{ item.height }}; background-color: {{ item.color }};"></div><div class="muscle-list" if="{{ muscleRows.length }}"><div class="muscle-row" for="{{ item in muscleRows }}" tid="key"><div class="muscle-dot" style="background-color: {{ item.color }};"></div><text class="muscle-number">{{ item.value }}</text><text class="muscle-name">{{ item.name }}</text></div><text class="quiet more-muscles" if="{{ muscleMore > 0 }}">另有 {{ muscleMore }} 项</text></div><text class="quiet muscle-empty" if="{{ !muscleRows.length }}">{{ muscleEmpty }}</text></div>
-      <div class="vertical-dots"><div class="pager-dot {{ metricKind === item.key ? 'pager-current' : '' }}" for="{{ item in metricPages }}" tid="key"></div></div>
+      <div class="vertical-dots"><div class="{{ metricKind === item.key ? 'v-dot-current' : 'v-dot' }}" for="{{ item in metricPages }}" tid="key"></div></div>
     </div>
-    <div class="screen media-screen" show="{{ pageIndex === 3 }}">
-      <widget class="music-widget" if="{{ musicWidgetSrc }}" src="{{ musicWidgetSrc }}"></widget>
+    <div class="screen media-screen" >
+      <widget class="music-widget" src="{{ musicWidgetSrc }}"></widget>
     </div>
   </div>
-  <div class="page-dots" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !setMenuOn }}"><div class="pager-dot {{ pageIndex === 0 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 1 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 2 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 3 ? 'pager-current' : '' }}"></div></div>
+  </swiper>
+  <div class="page-dots" if="{{ !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn && !pauseRemindOn && !setMenuOn && pageIndex !== 3 }}"><div class="pager-dot {{ pageIndex === 0 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 1 ? 'pager-current' : '' }}"></div><div class="pager-dot {{ pageIndex === 2 ? 'pager-current' : '' }}"></div></div>
   <div class="overlay" if="{{ setMenuOn && !closeMode && !effortOn && !lastOpen && !diagnosticOn && !keypadOn && !idlePromptOn }}">
     <list class="modal-scroll" id="setmenu" touch-focusable="true">
       <list-item type="setmenu-head" class="setmenu-head">
@@ -2734,19 +2921,28 @@ export default pageDefinition
     </list>
   </div>
   <div class="overlay" if="{{ idlePromptOn && !closeMode && !effortOn && !keypadOn }}"><div class="idle-card"><text class="confirm-title">还在练吗？</text><text class="quiet confirm-note">已连续 {{ idleMinutes }} 分钟无记录</text><input class="primary-input" style="background-color: {{ accentColor }}; color: {{ accentInk }};" type="button" value="继续训练" onclick="dismissIdlePrompt" /><input class="row-button" type="button" value="去结束训练" onclick="finishFromIdlePrompt" /></div></div>
-  <div class="overlay" if="{{ closeMode && !effortOn }}">
-    <list class="modal-scroll">
-      <list-item type="confirm" class="modal-content">
-        <div class="done-mark" if="{{ closeMode === 'complete' }}"><image class="done-icon" src="/common/icons/wear-check-ink.svg" /></div>
-        <text class="confirm-title">{{ closeMode === 'complete' ? '所有组已完成' : closeMode === 'abandon' ? '放弃训练？' : '结束训练？' }}</text>
-        <text class="quiet confirm-note">{{ closeError || confirmRemain }}</text>
-        <input class="row-button" type="button" if="{{ closeMode === 'complete' && effortEntryOn && !closeFrozen }}" disabled="{{ closeSaving }}" value="{{ effortEntryText }}" onclick="openEffort" />
-        <input class="row-button danger" type="button" if="{{ closeMode === 'abandon' }}" value="放弃训练" onclick="abandonEnd" />
-        <input class="primary-input" type="button" if="{{ closeMode === 'complete' && !closeFrozen }}" disabled="{{ closeSaving }}" value="结束训练" onclick="askEnd" />
-        <input class="primary-input" type="button" if="{{ closeMode === 'end' || (closeMode === 'complete' && closeFrozen) }}" disabled="{{ closeSaving }}" value="{{ closeSaving ? '正在保存…' : '结束并保存' }}" onclick="confirmEnd" />
-        <input class="row-button" type="button" if="{{ !closeFrozen }}" disabled="{{ closeSaving }}" value="{{ closeMode === 'complete' ? '继续训练' : '取消' }}" onclick="cancelClose" />
-      </list-item>
-    </list>
+  <div class="overlay end-overlay" if="{{ pauseRemindOn && !closeMode && !effortOn && !keypadOn }}">
+    <div class="end-modal-content">
+      <text class="confirm-title">训练已暂停超过 5 分钟</text>
+      <text class="quiet confirm-note">是否继续本次训练？</text>
+      <input class="primary-input end-primary" type="button" value="继续训练" onclick="resumeFromPauseRemind" />
+      <input class="row-button end-btn" type="button" value="结束训练" onclick="endFromPauseRemind" />
+      <input class="row-button end-btn" type="button" value="稍后提醒" onclick="dismissPauseRemind" />
+    </div>
+  </div>
+  <div class="overlay end-overlay" if="{{ closeMode && !effortOn }}">
+    <div class="modal-content end-modal-content">
+      <div class="done-mark" if="{{ closeMode === 'complete' }}"><image class="done-icon" src="/common/icons/wear-check-ink.svg" /></div>
+      <text class="confirm-title">{{ closeMode === 'complete' ? '所有组已完成' : closeMode === 'abandon' ? '确认放弃训练？' : '结束训练？' }}</text>
+      <text class="quiet confirm-note {{ crownEndHolding ? 'confirm-note-holding' : '' }}">{{ closeError || (closeMode === 'abandon' ? '放弃后本次训练记录将不会保存' : (crownEndHolding ? ('继续按住表冠保存… ' + crownEndPct + '%') : (confirmRemain ? confirmRemain + ' · 可长按表冠保存' : '可点击或长按表冠 1.2s 保存'))) }}</text>
+      <div class="crown-track" if="{{ closeMode === 'end' }}"><div class="crown-fill" style="width: {{ crownEndWidth }};"></div></div>
+      <input class="row-button end-btn" type="button" if="{{ closeMode === 'complete' && effortEntryOn && !closeFrozen }}" disabled="{{ closeSaving }}" value="{{ effortEntryText }}" onclick="openEffort" />
+      <input class="row-button danger end-btn" type="button" if="{{ closeMode === 'abandon' }}" disabled="{{ closeSaving }}" value="确认放弃训练" onclick="abandonEnd" />
+      <input class="primary-input end-primary" type="button" if="{{ closeMode === 'complete' && !closeFrozen }}" disabled="{{ closeSaving }}" value="结束训练" onclick="askEnd" />
+      <input class="primary-input end-primary" type="button" if="{{ closeMode === 'end' || (closeMode === 'complete' && closeFrozen) }}" disabled="{{ closeSaving }}" value="{{ closeSaving ? '正在保存…' : '结束并保存' }}" onclick="confirmEnd" />
+      <input class="row-button end-btn" type="button" if="{{ !closeFrozen }}" disabled="{{ closeSaving }}" value="{{ closeMode === 'complete' ? '继续训练' : closeMode === 'abandon' ? '返回' : '取消' }}" onclick="cancelClose" />
+      <input class="row-button danger end-btn" type="button" if="{{ closeMode === 'end' && !closeFrozen }}" disabled="{{ closeSaving }}" value="放弃本次训练" onclick="askAbandon" />
+    </div>
   </div>
   <div class="overlay" if="{{ lastOpen && !closeMode }}"><list class="modal-scroll" id="history" touch-focusable="true"><list-item type="last-title" class="modal-content"><text class="confirm-title">{{ lastTitle }}</text><text class="quiet">{{ lastMeta }}</text></list-item><list-item type="last-row" class="history-row" for="{{ r in lastRows }}" tid="key"><text class="history-no">{{ r.no }}</text><text class="history-value">{{ r.label }}</text></list-item><list-item type="last-back" class="modal-content"><input class="row-button" type="button" value="继续训练" onclick="closeLast" /></list-item></list></div>
   <div class="overlay" if="{{ effortOn && !diagnosticOn }}"><list class="modal-scroll"><list-item type="effort" class="modal-content"><text class="quiet">{{ effortRestLabel }}</text><text class="confirm-title">这组有多吃力？</text><text class="quiet">{{ effortTargetLabel }}</text><text class="quiet">{{ effortScaleLabel }}</text><div class="effort-pick"><input class="edge-button" type="button" value="−" onclick="effortMinus" /><text class="effort-value">{{ effortDraftLabel }}</text><input class="edge-button" type="button" value="+" onclick="effortPlus" /></div><text class="quiet effort-description">{{ effortNotice || effortMeaning || effortHint }}</text><input class="primary-input" type="button" value="保存" onclick="confirmEffort" /><input class="row-button" type="button" value="取消" onclick="closeEffort" /><input class="row-button danger" type="button" if="{{ effortHasSaved }}" value="清除评分" onclick="clearEffort" /></list-item></list></div>
@@ -2758,77 +2954,83 @@ export default pageDefinition
 /* openGym v2.0 square Wear UI. Source dp/sp ×1.6, 390×450 design canvas. */
 .page { width: 100%; height: 100%; background-color: #000000; flex-direction: column; align-items: center; }
 .topbar { position: absolute; top: 10px; left: 58px; width: 274px; height: 28px; flex-direction: row; justify-content: space-between; align-items: center; }
+.topbar-center { justify-content: center; }
 .top-hr { flex-direction: row; align-items: center; height: 28px; padding: 0px 2px; }
 .top-heart { width: 16px; height: 16px; margin-right: 6px; }
 .top-hr-num { font-size: 21px; font-weight: bold; color: #FF504F; lines: 1; }
 .top-hr-muted { color: #8E8E93; }
 .top-hr-tag { font-size: 12px; color: #8E8E93; margin-left: 4px; lines: 1; }
 .clock { color: #AEAEB2; font-size: 19px; font-weight: bold; width: 76px; text-align: right; lines: 1; }
+.clock-center { text-align: center; }
 .sync-pill { max-width: 186px; height: 26px; padding-left: 10px; padding-right: 10px; border-radius: 13px; background-color: #2E1D02; border-width: 1px; border-color: #5C3A06; color: #FF9F0A; font-size: 17px; lines: 1; }
 /* Native flex minima differ from browsers: reserve an explicit content viewport. */
-.pager { position: absolute; left: 0px; top: 44px; width: 390px; height: 356px; }
-.screen { width: 390px; height: 356px; flex-direction: column; align-items: center; }
+.pager { position: absolute; left: 0px; top: 0px; width: 390px; height: 450px; }
+.pager-swiper { position: absolute; left: 0px; top: 0px; width: 390px; height: 450px; }
+.screen { width: 390px; height: 450px; padding-top: 44px; padding-bottom: 50px; flex-direction: column; align-items: center; }
 .page-dots { position: absolute; left: 0px; top: 414px; width: 390px; height: 12px; flex-direction: row; justify-content: center; align-items: center; }
 .pager-dot { width: 6px; height: 6px; border-radius: 3px; background-color: #3A3A3C; margin-left: 4px; margin-right: 4px; }
 .pager-current { width: 16px; background-color: #FFFFFF; }
-.overview-scroll { width: 340px; height: 356px; padding-top: 2px; padding-bottom: 16px; }
-.overview-head { width: 340px; flex-direction: column; align-items: flex-start; padding: 12px 16px; border-radius: 24px; background-color: #151619; margin-bottom: 10px; }
-.overview-head-row { width: 308px; flex-direction: row; align-items: center; justify-content: space-between; }
-.overview-head-copy { flex: 1; min-width: 0px; flex-direction: column; }
-.overview-eyebrow { font-size: 13px; font-weight: bold; color: #9FA2A6; lines: 1; margin-bottom: 2px; }
-.overview-name { font-size: 22px; line-height: 26px; font-weight: bold; color: #FFFFFF; text-align: left; lines: 2; text-overflow: ellipsis; }
-.overview-prog-pill { padding: 2px 6px; margin-left: 8px; align-items: center; justify-content: center; }
-.overview-prog-text { font-size: 19px; font-weight: bold; color: #A3E635; lines: 1; }
-.overview-prog-track { width: 308px; height: 6px; border-radius: 3px; background-color: #232429; margin-top: 10px; }
-.overview-prog-fill { height: 6px; border-radius: 3px; background-color: #A3E635; }
-.quiet { color: #8D8D93; font-size: 19px; line-height: 26px; text-align: center; lines: 2; }
-.overview-row { width: 340px; min-height: 62px; background-color: #1A1B1E; border-radius: 22px; margin-bottom: 8px; flex-direction: column; border-width: 1px; border-color: #1A1B1E; }
-.overview-current { background-color: #162209; border-width: 2px; border-color: #A3E635; }
-.overview-done { background-color: #0F1012; border-color: #0F1012; }
-.overview-top { width: 100%; min-height: 60px; padding: 10px 14px; flex-direction: row; align-items: center; }
-.overview-rail { width: 4px; height: 30px; border-radius: 2px; background-color: #A3E635; margin-right: 10px; }
-.exercise-mark { width: 30px; height: 30px; border-radius: 15px; background-color: #26272B; align-items: center; justify-content: center; margin-right: 10px; }
-.mark-current { background-color: #24360E; }
-.mark-done { background-color: #1A2410; }
-.mark-icon { width: 14px; height: 14px; }
-.mark-index { font-size: 14px; font-weight: bold; color: #8E8E93; lines: 1; }
-.overview-copy { flex: 1; min-width: 0px; flex-direction: column; }
-.overview-ex { font-size: 20px; font-weight: bold; color: #FFFFFF; lines: 2; text-overflow: ellipsis; }
-.overview-count { font-size: 16px; font-weight: bold; color: #6E6E73; margin-left: 8px; lines: 1; }
-.overview-sets { width: 314px; flex-direction: column; align-self: center; padding-top: 8px; padding-bottom: 10px; border-top-width: 1px; border-top-color: #2C2C30; }
-.overview-set-row { width: 314px; height: 42px; padding: 0px 10px; border-radius: 12px; background-color: #141416; border-width: 1px; border-color: #242428; flex-direction: row; align-items: center; margin-bottom: 5px; }
-.overview-set-current { background-color: #1D260C; }
-.overview-set-no { width: 40px; font-size: 15px; font-weight: bold; color: #A3E635; lines: 1; }
-.overview-set-done { color: #8D8D93; }
-.overview-set-txt { flex: 1; font-size: 17px; color: #FFFFFF; lines: 1; text-overflow: ellipsis; }
-.overview-set-check { width: 15px; height: 15px; margin-left: 6px; }
-.muted { color: #71717A; }
-.overview-actions { width: 340px; flex-direction: column; align-items: center; }
-.sync-line { margin-top: 10px; margin-bottom: 6px; }
+.ctrl-screen { width: 390px; height: 356px; padding-left: 24px; padding-right: 24px; padding-top: 6px; flex-direction: column; justify-content: space-between; align-items: center; }
+.ctrl-row { width: 342px; height: 132px; flex-direction: row; justify-content: space-between; }
+.ctrl-btn { width: 164px; height: 132px; border-radius: 30px; border-width: 1px; flex-direction: column; align-items: center; justify-content: center; }
+.ctrl-icon { width: 50px; height: 50px; border-radius: 25px; align-items: center; justify-content: center; }
+.ctrl-icon-img { width: 24px; height: 24px; }
+.ctrl-label { font-size: 22px; font-weight: bold; margin-top: 6px; }
+.ctrl-sub { font-size: 14px; color: #9FA2A6; margin-top: 2px; }
+.ctrl-end { background-color: #291114; border-color: #4D1D22; }
+.ctrl-icon-end { background-color: #FF453A; }
+.ctrl-label-end { color: #FF6961; }
+.ctrl-pause { background-color: #271C0B; border-color: #4C3411; }
+.ctrl-icon-pause { background-color: #FF9F0A; }
+.ctrl-label-pause { color: #FFB340; }
+.ctrl-resume { background-color: #132508; border-color: #2E5A12; }
+.ctrl-icon-resume { background-color: #A3E635; }
+.ctrl-label-resume { color: #A3E635; }
+.ctrl-add { background-color: #141F0A; border-color: #294112; }
+.ctrl-icon-add { background-color: #243C0E; }
+.ctrl-label-add { color: #D9F99D; }
+.ctrl-remove { background-color: #16171C; border-color: #252730; }
+.ctrl-icon-remove { background-color: #262832; }
+.ctrl-label-remove { color: #D1D5DB; }
+.ctrl-disabled { opacity: 0.4; }
+.ctrl-glyph-add { font-size: 30px; font-weight: bold; color: #A3E635; }
+.ctrl-glyph-remove { font-size: 30px; font-weight: bold; color: #E5E7EB; }
+.ctrl-footer-row { width: 342px; height: 52px; flex-direction: row; justify-content: space-between; align-items: center; }
+.ctrl-sound-btn { width: 70px; height: 52px; border-radius: 20px; align-items: center; justify-content: center; background-color: #1C1C1E; }
+.ctrl-sound-on { background-color: #365512; }
+.sound-label { color: #FFFFFF; font-size: 18px; }
+.pause-blink-dim { opacity: 0.55; }
+.ctrl-footer-bar { width: 264px; height: 52px; border-radius: 20px; background-color: #141519; border-width: 1px; border-color: #22242C; padding-left: 16px; padding-right: 16px; flex-direction: row; align-items: center; justify-content: space-between; }
+.ctrl-footer-dot { width: 8px; height: 8px; border-radius: 4px; background-color: #A3E635; margin-right: 8px; }
+.ctrl-footer-text { flex: 1; font-size: 18px; color: #E5E7EB; lines: 1; text-overflow: ellipsis; }
+.ctrl-highlight, .ctrl-footer-arrow { font-size: 18px; color: #A3E635; }
 .finish-button { width: 100%; height: 62px; border-radius: 31px; background-color: #1D290A; border-width: 2px; border-color: #A3E635; color: #A3E635; font-size: 22px; font-weight: bold; margin-top: 6px; margin-bottom: 6px; }
 .button-icon { width: 21px; height: 21px; margin-right: 8px; }
 .button-word { font-size: 23px; color: #FFFFFF; font-weight: bold; lines: 1; }
-.row-button { width: 100%; height: 60px; border-radius: 22px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C2E; color: #FFFFFF; font-size: 21px; margin-bottom: 6px; }
+.row-button { width: 320px; height: 60px; border-radius: 22px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C2E; color: #FFFFFF; font-size: 21px; margin-bottom: 6px; }
 .danger { background-color: #241214; border-color: #4A2326; color: #FF453A; }
 .training-content { width: 340px; height: 356px; flex-direction: column; align-items: center; }
 .set-lines { width: 340px; height: 286px; flex-direction: column; align-items: center; }
 .ex-head { width: 340px; height: 46px; flex-direction: row; align-items: center; justify-content: space-between; }
-.ex-name { flex: 1; min-width: 0px; height: 46px; line-height: 23px; font-size: 22px; font-weight: bold; color: #FFFFFF; text-align: left; lines: 2; text-overflow: ellipsis; }
-.set-menu-btn { width: 36px; height: 36px; border-radius: 18px; background-color: #1C1C1E; align-items: center; justify-content: center; margin-left: 8px; }
+.ex-title-btn { flex: 1; height: 46px; border-radius: 16px; background-color: #101216; border-width: 1px; border-color: #20232B; padding-left: 12px; padding-right: 10px; flex-direction: row; align-items: center; justify-content: space-between; margin-right: 8px; }
+.ex-chev { font-size: 24px; font-weight: bold; color: #A3E635; }
+.ex-name { flex: 1; min-width: 0px; height: 44px; line-height: 22px; font-size: 22px; font-weight: bold; color: #FFFFFF; text-align: left; lines: 2; text-overflow: ellipsis; }
+.set-menu-btn { width: 44px; height: 44px; border-radius: 22px; background-color: #1C1C1E; align-items: center; justify-content: center; }
 .set-menu-icon { width: 16px; height: 16px; }
 .place-row { width: 340px; height: 28px; flex-direction: row; align-items: center; justify-content: space-between; margin-top: 0px; margin-bottom: 6px; }
 .set-meta-left { flex-direction: row; align-items: center; }
-.set-pill { height: 26px; padding: 0px 8px; border-radius: 10px; background-color: #16171A; align-items: center; justify-content: center; }
+.set-badge-text { height: 26px; line-height: 26px; }
 .set-pill-done { background-color: #162209; }
 .place { line-height: 20px; font-size: 15px; font-weight: bold; color: #D1D1D6; text-align: left; lines: 1; margin-top: 0px; margin-bottom: 0px; text-overflow: ellipsis; }
 .place-notice { flex: 1; color: #FF9F0A; }
 .meta-dots { flex-direction: row; align-items: center; margin-left: 8px; }
 .meta-dot { width: 7px; height: 7px; border-radius: 4px; background-color: #323338; margin-right: 4px; }
-.meta-dot-cur { width: 16px; }
+.meta-dot-cur { width: 18px; }
 .rem-text { font-size: 15px; color: #8E8E93; lines: 1; }
-.inputs { width: 340px; height: 128px; flex-direction: row; justify-content: space-between; }
-.field { width: 165px; height: 128px; border-radius: 26px; background-color: #1C1C1E; border-width: 1px; border-color: #25262A; flex-direction: column; align-items: center; justify-content: space-between; padding: 11px 12px 9px; }
-.field-selected { background-color: #152208; border-width: 2px; border-color: #A3E635; }
+.inputs { width: 340px; height: 132px; flex-direction: row; justify-content: space-between; }
+.field { width: 165px; height: 132px; border-radius: 28px; background-color: #141519; border-width: 1px; border-color: #202127; flex-direction: column; align-items: center; justify-content: space-between; padding: 11px 12px 9px; }
+.field-done { background-color: #101908; border-color: #24380F; }
+.field-selected { background-color: #142207; border-width: 2px; border-color: #A3E635; }
 .field-top { width: 100%; height: 20px; flex-direction: row; align-items: center; justify-content: space-between; }
 .field-label { color: #9FA2A6; font-size: 15px; font-weight: bold; text-align: left; lines: 1; }
 .field-sub-label { color: #636366; font-size: 13px; lines: 1; }
@@ -2836,7 +3038,8 @@ export default pageDefinition
 .field-mode-text { font-size: 12px; font-weight: bold; color: #A3E635; lines: 1; }
 .field-number { width: 141px; height: 68px; flex-direction: row; align-items: center; justify-content: center; }
 .fval { height: 66px; line-height: 64px; font-size: 56px; color: #FFFFFF; font-weight: bold; max-width: 141px; lines: 1; }
-.long-value { font-size: 28px; }
+.mid-value { font-size: 44px; }
+.long-value { font-size: 32px; }
 .edit-bar { width: 340px; height: 34px; margin-top: 6px; flex-direction: row; align-items: center; justify-content: space-between; }
 .edit-pill { height: 34px; padding: 0px 14px; border-radius: 17px; background-color: #1C1C1E; align-items: center; justify-content: center; }
 .edit-pill-key { background-color: #222328; }
@@ -2853,12 +3056,12 @@ export default pageDefinition
 .primary-word { font-size: 24px; font-weight: bold; color: #0C0E12; lines: 1; }
 .rest-content { width: 340px; height: 356px; flex-direction: column; align-items: center; justify-content: space-between; }
 .countdown-row { width: 340px; min-height: 132px; padding: 6px 10px 2px; flex-direction: column; align-items: center; justify-content: center; }
-.rest-meta-pill { padding: 2px 8px; margin-bottom: 2px; }
+.countdown-warn { background-color: #1E1204; border-radius: 26px; }
 .rest-eyebrow { font-size: 15px; font-weight: bold; color: #9FA2A6; height: 20px; line-height: 20px; lines: 1; }
-.rest { width: 312px; height: 86px; line-height: 86px; font-size: 84px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 1; }
+.rest { width: 312px; height: 86px; line-height: 86px; font-size: 86px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 1; }
 .rest-warning { color: #FF9F0A; }
-.time-track { width: 336px; height: 8px; border-radius: 4px; background-color: #1E1F24; margin-top: 4px; margin-bottom: 10px; }
-.time-fill { height: 8px; border-radius: 4px; background-color: #A3E635; }
+.time-track { width: 336px; height: 10px; border-radius: 5px; background-color: #1E1F24; margin-top: 4px; margin-bottom: 10px; }
+.time-fill { height: 10px; border-radius: 5px; background-color: #A3E635; }
 .hold-fill { height: 8px; border-radius: 4px; background-color: #A3E635; }
 .hold-box { width: 340px; height: 128px; border-radius: 26px; background-color: #1C1C1E; border-width: 1px; border-color: #25262A; flex-direction: column; align-items: center; justify-content: center; padding: 8px 14px; }
 .hold-time { width: 312px; height: 74px; line-height: 72px; font-size: 64px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 1; }
@@ -2867,6 +3070,7 @@ export default pageDefinition
 .edge-button { width: 58px; height: 58px; border-radius: 29px; background-color: #1A1B1E; font-size: 18px; font-weight: bold; color: #D1D1D6; align-items: center; justify-content: center; }
 .skip-button { width: 206px; height: 64px; border-radius: 32px; background-color: #24252A; align-items: center; justify-content: center; }
 .up-next { width: 336px; height: 48px; padding: 0px 14px; border-radius: 18px; background-color: #151619; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.up-next-new { background-color: #1B150B; }
 .next-accent-bar { width: 4px; height: 20px; border-radius: 2px; background-color: #A3E635; margin-right: 9px; }
 .next-badge { height: 22px; line-height: 22px; font-size: 14px; font-weight: bold; color: #A3E635; margin-right: 6px; lines: 1; }
 .next-name { flex: 1; height: 24px; line-height: 24px; font-size: 17px; font-weight: bold; color: #FFFFFF; lines: 1; text-overflow: ellipsis; }
@@ -2876,20 +3080,32 @@ export default pageDefinition
 .rest-util-half { width: 164px; }
 .rest-util-full { width: 336px; }
 .rest-util-rated { background-color: #1B2609; }
+.rest-util-undo { background-color: #1A140C; }
 .util-icon { width: 15px; height: 15px; margin-right: 5px; }
 .util-undo-text { font-size: 15px; font-weight: bold; color: #FF9F0A; lines: 1; }
 .util-effort-text { font-size: 15px; font-weight: bold; color: #D1D1D6; lines: 1; }
 .idle-card { width: 336px; padding: 24px 16px; border-radius: 24px; background-color: #141416; border-width: 1px; border-color: #2C2C2E; flex-direction: column; align-items: center; }
 .metrics-main { width: 334px; height: 356px; flex-direction: column; justify-content: space-between; padding-top: 2px; padding-bottom: 8px; }
 .metric-cap { font-size: 14px; color: #8E8E93; lines: 1; }
+.metric-hero { width: 336px; height: 96px; flex-direction: column; align-items: center; }
+.metric-tiles { width: 336px; height: 118px; flex-direction: row; justify-content: space-between; }
+.metric-tile-hr, .metric-tile-kcal { width: 164px; height: 118px; border-radius: 24px; padding: 12px 14px; flex-direction: column; justify-content: space-between; }
+.metric-tile-hr { background-color: #1E1012; }
+.metric-tile-kcal { background-color: #1E150A; }
+.metric-tile-head { width: 136px; height: 22px; flex-direction: row; align-items: center; }
+.metric-zone-pill { padding: 1px 5px; border-radius: 7px; background-color: #382F32; font-size: 11px; margin-left: 5px; lines: 1; }
+.metric-tile-number { font-size: 44px; line-height: 48px; font-weight: bold; color: #FFFFFF; max-width: 136px; lines: 1; }
+.metric-tile-foot { font-size: 12px; color: #9FA2A6; lines: 1; }
+.metric-kcal-head { font-size: 14px; color: #FF9F0A; lines: 1; }
+.metric-bottom-card { width: 336px; height: 86px; border-radius: 24px; background-color: #141519; padding: 12px 16px; flex-direction: column; justify-content: space-between; }
+.metric-bottom-row { width: 304px; height: 24px; flex-direction: row; justify-content: space-between; }
+.metric-bottom-track { width: 304px; height: 6px; border-radius: 3px; background-color: #282A2F; }
+.metric-bottom-fill { height: 6px; border-radius: 3px; background-color: #A3E635; }
 .metric-divider { width: 334px; height: 1px; background-color: #1C1D21; }
-.metric-time { width: 334px; height: 86px; line-height: 86px; font-size: 80px; color: #FFD60A; font-weight: bold; lines: 1; }
-.metric-line { width: 334px; height: 52px; flex-direction: row; align-items: center; }
-.metric-number { font-size: 46px; line-height: 52px; color: #FFFFFF; font-weight: bold; max-width: 240px; lines: 1; }
+ .metric-time { width: 334px; height: 86px; line-height: 86px; font-size: 76px; color: #FFD60A; font-weight: bold; lines: 1; }
 .metric-number-long { font-size: 32px; }
 .metric-time-long { font-size: 60px; }
 .metric-heart { width: 24px; height: 24px; margin-left: 6px; }
-.metric-unit { font-size: 16px; font-weight: bold; color: #9FA2A6; margin-left: 6px; margin-top: 14px; lines: 1; }
 .red { color: #FF504F; }
 .orange { color: #FF9F0A; }
 .metric-split { width: 334px; height: 64px; flex-direction: row; justify-content: space-between; align-items: center; }
@@ -2899,12 +3115,8 @@ export default pageDefinition
 .metric-sub-num { font-size: 34px; line-height: 40px; color: #FFFFFF; font-weight: bold; lines: 1; }
 .metric-sub-long { font-size: 26px; }
 .metric-sub-unit { font-size: 15px; color: #8E8E93; margin-left: 4px; margin-bottom: 5px; lines: 1; }
-.media-screen { width: 390px; height: 356px; align-items: center; justify-content: center; }
-.music-widget { width: 390px; height: 356px; }
-.metric-efforts { width: 334px; height: 356px; flex-direction: column; justify-content: center; }
-.metric-effort-row { width: 334px; min-height: 60px; padding: 8px 12px; border-radius: 26px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C2E; align-items: center; margin-bottom: 8px; }
-.effort-ex { flex: 1; color: #FFFFFF; font-size: 21px; lines: 2; }
-.effort-average { min-width: 61px; height: 39px; border-radius: 20px; background-color: #A3E635; color: #0C0E12; font-size: 24px; font-weight: bold; text-align: center; }
+.media-screen { width: 390px; height: 450px; padding: 0px; align-items: center; justify-content: center; }
+.music-widget { width: 390px; height: 450px; }
 .zone-page { width: 328px; height: 340px; margin-top: 8px; flex-direction: column; justify-content: space-between; }
 .zone-track { width: 328px; height: 62px; border-radius: 19px; border-width: 3px; border-color: #000000; align-items: center; }
 .zone-dim { opacity: 0.7; }
@@ -2915,7 +3127,6 @@ export default pageDefinition
 .zone-name { color: #FFFFFF; font-size: 21px; font-weight: bold; width: 40px; }
 .zone-band { color: #FFFFFF; font-size: 19px; flex: 1; }
 .zone-time { color: #FFFFFF; font-size: 21px; font-weight: bold; }
-.pulse-min { color: #FFFFFF; font-size: 42px; font-weight: bold; margin-left: 12px; }
 .zone-red { background-color: #380F0D; }
 .zone-orange { background-color: #382302; }
 .zone-yellow { background-color: #382F02; }
@@ -2923,23 +3134,23 @@ export default pageDefinition
 .zone-teal { background-color: #0E2C31; }
 .no-age { position: absolute; top: 115px; left: 0px; width: 328px; min-height: 80px; padding: 10px 13px; background-color: #1C1C1E; border-width: 1px; border-color: #2C2C2E; border-radius: 26px; flex-direction: column; align-items: center; justify-content: center; }
 .no-age-title { font-size: 21px; font-weight: bold; color: #FFFFFF; text-align: center; }
-.muscles-page { width: 100%; height: 100%; }
-.muscle-list { position: absolute; left: 46px; top: 44px; width: 302px; flex-direction: column; }
-.muscle-row { width: 302px; min-height: 40px; margin-bottom: 3px; flex-direction: row; align-items: center; }
-.muscle-dot { width: 11px; height: 11px; border-radius: 6px; margin-right: 11px; }
-.muscle-number { width: 51px; color: #A3E635; font-size: 24px; text-align: right; font-weight: bold; margin-right: 11px; }
-.muscle-name { flex: 1; color: #FFFFFF; font-size: 21px; font-weight: bold; lines: 3; }
-.more-muscles { margin-left: 84px; text-align: left; }
-.muscle-segment { position: absolute; left: 26px; margin-top: 44px; width: 11px; border-radius: 6px; }
-.muscle-track { position: absolute; left: 26px; top: 44px; width: 11px; height: 260px; background-color: #2C2C2E; border-radius: 6px; }
-.muscle-empty { position: absolute; left: 54px; top: 109px; width: 282px; font-size: 22px; font-weight: bold; lines: 2; }
 .vertical-dots { position: absolute; top: 141px; right: 8px; width: 12px; height: 54px; flex-direction: column; align-items: center; justify-content: space-between; }
+.v-dot { width: 5px; height: 5px; border-radius: 3px; background-color: #3A3A3C; }
+.v-dot-current { width: 5px; height: 16px; border-radius: 3px; background-color: #FFFFFF; }
 .overlay { position: absolute; top: 0px; left: 0px; width: 100%; height: 100%; background-color: #000000; flex-direction: column; align-items: center; }
 .modal-scroll { width: 320px; height: 370px; margin-top: 40px; margin-bottom: 40px; padding-top: 8px; padding-bottom: 16px; }
 .modal-content { width: 320px; flex-direction: column; align-items: center; }
-.confirm-title { width: 320px; min-height: 52px; font-size: 26px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 2; }
-.confirm-note { width: 320px; margin-bottom: 10px; }
+.quiet { font-size: 18px; color: #8E8E93; text-align: center; lines: 2; line-height: 24px; }
+.end-overlay { justify-content: center; align-items: center; padding: 20px 30px; }
+.end-modal-content { width: 330px; flex-direction: column; align-items: center; justify-content: center; }
+.confirm-title { width: 330px; min-height: 40px; font-size: 26px; font-weight: bold; color: #FFFFFF; text-align: center; lines: 1; margin-bottom: 6px; }
+.confirm-note { width: 330px; min-height: 44px; font-size: 17px; color: #8E8E93; text-align: center; lines: 2; line-height: 22px; margin-bottom: 8px; }
+.confirm-note-holding { color: #A3E635; font-weight: bold; }
+.crown-track { width: 280px; height: 8px; border-radius: 4px; background-color: #1F222A; margin-bottom: 12px; flex-direction: row; align-items: center; }
+.crown-fill { height: 8px; border-radius: 4px; background-color: #A3E635; }
 .primary-input { width: 320px; height: 64px; border-radius: 32px; background-color: #A3E635; color: #0C0E12; font-size: 22px; font-weight: bold; margin-top: 6px; margin-bottom: 5px; }
+.end-primary { width: 330px; height: 58px; border-radius: 29px; margin-top: 2px; margin-bottom: 8px; }
+.end-btn { width: 330px; height: 52px; border-radius: 26px; margin-bottom: 8px; }
 .done-mark { width: 64px; height: 64px; border-radius: 32px; background-color: #A3E635; align-items: center; justify-content: center; margin-bottom: 10px; }
 .done-icon { width: 32px; height: 32px; }
 .history-row { width: 320px; min-height: 60px; flex-direction: row; align-items: center; }

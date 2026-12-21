@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { runInNewContext } from 'node:vm'
 import { loadWatchModule, stripImports, watchPersistence, watchSource } from './watch-test-harness.js'
 import { summaryDurationLabel, summaryMinutesOf, summaryNameLabel, summarySetsLabel,
-  summaryVolumeOf, summaryHeartOf, summaryCaloriesOf, summarySyncLabel } from '../../../watch-app/src/lib/summary-view.js'
+  summaryVolumeOf, summaryHeartOf, summaryRecoveryLabel, summaryEffectOf, summaryCaloriesOf, summarySyncLabel, summaryZonesOf } from '../../../watch-app/src/lib/summary-view.js'
 
 it('reads only one close-journal delivery field from a hydrated cache', () => {
   const h = watchPersistence(new Map([['watch_close_journal_v1', { schemaVersion: 1, entries: {
@@ -34,7 +34,7 @@ describe('watch summary page lifecycle', () => {
       isConnected: vi.fn(() => true), synchronizationStatus: vi.fn(() => ({ pending: 0 })), journalDelivery: vi.fn(() => delivery),
       startSession() {}, applySync() {}, setInterval, clearInterval,
       summaryDurationLabel, summaryMinutesOf, summaryNameLabel, summarySetsLabel,
-      summaryVolumeOf, summaryHeartOf, summaryCaloriesOf, summarySyncLabel,
+      summaryVolumeOf, summaryHeartOf, summaryRecoveryLabel, summaryEffectOf, summaryCaloriesOf, summarySyncLabel, summaryZonesOf,
     }
     const script = stripImports(watchSource('Summary/index.ux').match(/<script>([\s\S]*?)<\/script>/)[1])
       .replace('export default', 'globalThis.page =')
@@ -42,6 +42,7 @@ describe('watch summary page lifecycle', () => {
     Object.assign(ctx.page, ctx.page.data)
 
     ctx.page.onShow()
+    expect(ctx.page.hasZones).toBe(false)
     expect(setInterval).toHaveBeenCalledWith(expect.any(Function), 1000)
     expect(ctx.journalDelivery).toHaveBeenCalledTimes(1)
     expect(ctx.page.syncLabel).toBe('已本地保存 · 待手机确认')

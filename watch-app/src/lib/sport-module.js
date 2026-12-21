@@ -66,30 +66,40 @@ function acquireSportModule() {
   return sport || null
 }
 
-function parseReportPayload(raw) {
-  if (!raw) return null
-  let parsed = raw
-  if (typeof raw?.data === 'string') {
-    try { parsed = JSON.parse(raw.data) } catch { parsed = raw }
-  } else if (typeof raw === 'string') {
-    try { parsed = JSON.parse(raw) } catch { parsed = null }
+function parseReportPayload(raw, depth = 0) {
+  if (!raw || depth > 8) return null
+  if (typeof raw === 'string') {
+    try { return parseReportPayload(JSON.parse(raw), depth + 1) } catch { return null }
   }
-  if (parsed && typeof parsed.data === 'object' && parsed.data) return parsed.data
-  return parsed && typeof parsed === 'object' ? parsed : null
+  if (typeof raw !== 'object') return null
+  if (raw.data == null) return raw
+  const { data, ...outer } = raw
+  return { ...outer, ...parseReportPayload(data, depth + 1) }
+}
+
+export function keepSportAlive() {
+  const s = runtime().sportModule
+  if (s?.active) call(s.sport, 'jni_wdg_keeplive')
+}
+
+export function playSportRemind(code = 3) {
+  const s = runtime().sportModule
+  if (s?.active) call(s.sport, 'jni_sendSkippingRemind', code)
 }
 
 export function sportModuleActive() { return !!runtime().sportModule?.active }
 export function sportCalories() { const n = Number(runtime().sportModule?.kcal); return Number.isFinite(n) && n > 0 ? n : null }
 export function sportHeartRate() { const n = Number(runtime().sportModule?.hr); return Number.isFinite(n) && n > 0 ? n : null }
 
-runtime().readSportCalories = sportCalories
-runtime().finishSportModule = finishSportModule
-runtime().startSportModule = startSportModule
-runtime().isSportModuleActive = sportModuleActive
-runtime().readSportHeartRate = sportHeartRate
-runtime().recordSportSet = recordSportSet
-runtime().pauseSportModule = pauseSportModule
-runtime().setWorkoutScreenKeep = setWorkoutScreenKeep
+export function registerSportModule() {
+  const r = runtime()
+  r.keepSportAlive = keepSportAlive; r.playSportRemind = playSportRemind
+  r.readSportCalories = sportCalories; r.finishSportModule = finishSportModule
+  r.startSportModule = startSportModule; r.isSportModuleActive = sportModuleActive
+  r.readSportHeartRate = sportHeartRate; r.recordSportSet = recordSportSet
+  r.pauseSportModule = pauseSportModule; r.setWorkoutScreenKeep = setWorkoutScreenKeep
+}
+registerSportModule()
 
 function listen(session, eventName, fallback, receive) {
   const sport = session.sport
@@ -118,29 +128,23 @@ function removeListeners(s) {
   if (!s.listeners?.length) call(s.sport, 'removeAllListener', 'onReceive')
 }
 
-export function startSportModule(state) {
-  const shared = runtime()
-  if (shared.sportModule?.sid === state?.sid && shared.sportModule?.active) return true
-  shared.sportModuleFinal = null
+function hasReportMetrics(data) {
+  if (!data || typeof data !== 'object') return false
+  return ['average_rate', 'max_rate', 'aerobic_training', 'anaerobic_training', 'aerobic', 'anaerobic', 'aerobicEffect', 'anaerobicEffect', 'recovery_time_hh', 'recovery_time_mm', 'recovery_time', 'recoveryTime', 'recovery_time_sec', 'calorie_str', 'tmp_total_kcal', 'total_kcal', 'kcal', 'calories', 'energy', 'average_hr_str', 'avg_hr', 'avgHr', 'averageHeartRate', 'avg_heart_rate', 'max_hr_str', 'maxHr', 'maxHeartRate', 'max_heart_rate', 'duration', 'durationSec', 'sport_time'].some(k => data[k] != null && data[k] !== '')
+}
 
-  const resident = loadFeature('system.resident')
-  call(resident, 'start')
-  setWorkoutScreenKeep(true)
-  try { shared.showWatchfaceBadge?.() } catch {}
+function clearPendingTimers(pending) {
+  if (!pending?.timers) return
+  for (const id of pending.timers) clearTimeout(id)
+  pending.timers.length = 0
+}
 
-  const exchange = loadFeature('service.exchange')
-  const status = call(exchange, 'getSync', { key: 'exchange.vivo.SPORT_STATE', scope: 'vendor' })
-  if (isSportStateBusy(status)) return false
-
-  const sport = acquireSportModule()
-  if (!sport) return false
-
-  const session = {
-    sid: state.sid, sport, resident, kcal: null, hr: null,
-    active: false, listeners: [], off: [], report: null, lastHrPushAt: 0,
-  }
+function bindSportSession(session, sport) {
+  const shared = session.shared
+  if (!sport || shared.destroyed || shared.sportModulePending !== session || !session.sid) return false
+  clearPendingTimers(session)
+  session.sport = sport
   shared.sportModule = session
-
   const receive = raw => {
     if (shared.sportModule !== session || !session.active) return
     const data = raw?.data || raw || {}
@@ -161,32 +165,85 @@ export function startSportModule(state) {
     }
     if (Number.isFinite(kcal) && kcal >= 0) session.kcal = kcal
   }
-
   listen(session, 'onReceive', 'onReceive', receive)
   listen(session, 'onHeartRate', 'onHeartRate', receive)
-  listen(session, 'onReport', 'onReport', report => { session.report = parseReportPayload(report) || report })
-
+  listen(session, 'onReport', 'onReport', report => { session.report = parseReportPayload(report) || report; session.reportResolve?.(session.report) })
   call(sport, 'jni_PrepareSport', { key: SPORT_KEY })
+  call(sport, 'jni_PreSubHr', { key: SPORT_KEY })
   const begun = call(sport, 'jni_BeginSport', { key: SPORT_KEY })
-  if (begun === false) {
-    removeListeners(session)
-    shared.sportModule = null
-    nativeUnrequire('SPORT_MODULE')
-    return false
-  }
+  if (begun === false) { removeListeners(session); shared.sportModule = null; shared.sportModulePending = null; nativeUnrequire('SPORT_MODULE'); return false }
   call(sport, 'jni_setMeta', JSON.stringify({ key: SPORT_KEY, resident: true }))
   session.active = true
+  call(sport, 'jni_setSportAODState', 1)
+  call(sport, 'jni_wdg_keeplive')
+  try { shared.showWatchfaceBadge?.('com.zcode.gymtimer', { force: true }) } catch {}
+  shared.sportModulePending = null
+  try { shared.hrCapture?.stop?.() } catch {}
+  for (const set of session.pendingSets.splice(0)) recordSportSet(...set)
   return true
 }
 
+export function startSportModule(state) {
+  const shared = runtime()
+  if (shared.sportModule?.sid === state?.sid && shared.sportModule?.active) return true
+  if (shared.sportModulePending?.sid === state?.sid) return false
+  clearPendingTimers(shared.sportModulePending)
+  shared.sportModulePending = null
+  shared.sportModuleFinal = null
+
+  const resident = loadFeature('system.resident')
+  call(resident, 'start')
+  setWorkoutScreenKeep(true)
+  try { shared.showWatchfaceBadge?.() } catch {}
+
+  const exchange = loadFeature('service.exchange')
+  const status = call(exchange, 'getSync', { key: 'exchange.vivo.SPORT_STATE', scope: 'vendor' })
+  if (isSportStateBusy(status)) return false
+
+  const session = {
+    sid: state.sid, sessionStartedAt: Number(state.startedAt) || null, shared, resident, sport: null, kcal: null, hr: null,
+    active: false, listeners: [], off: [], report: null, lastHrPushAt: 0, pendingSets: [], recordedSetKeys: new Set(), timers: [],
+  }
+  shared.sportModulePending = session
+  const sport = nativeRequire('SPORT_MODULE')
+  if (sport) return bindSportSession(session, sport)
+  const appF = loadFeature('system.app')
+  call(appF, 'stopService', OFFICIAL_SPORT_PKG)
+  call(appF, 'finishApp', OFFICIAL_SPORT_PKG)
+  call(appF, 'finishApp', { package: OFFICIAL_SPORT_PKG })
+  const immediate = nativeRequire('SPORT_MODULE')
+  if (immediate) return bindSportSession(session, immediate)
+  const delays = [350, 800, 1500]
+  delays.forEach(delay => {
+    const timer = setTimeout(() => {
+      session.timers = session.timers.filter(id => id !== timer)
+      if (shared.destroyed || shared.sportModulePending !== session || (shared.sportModule?.sid === session.sid && shared.sportModule.active)) return
+      const acquired = nativeRequire('SPORT_MODULE')
+      if (acquired) bindSportSession(session, acquired)
+    }, delay)
+    session.timers.push(timer)
+  })
+  return false
+}
+
 export function recordSportSet(exercise, row, durationSec, groupCount, unit) {
+  const pending = runtime().sportModulePending
   const s = runtime().sportModule
-  if (!s?.active) return false
+  const key = row?.setId ? 'id:' + String(row.setId) : null
+  if (key && (s?.recordedSetKeys?.has(key) || pending?.recordedSetKeys?.has(key))) return false
+  if (key) (s?.active ? s : pending)?.recordedSetKeys?.add(key)
+  if (!s?.active) {
+    if (pending?.sid) { pending.pendingSets.push([exercise, row, durationSec, groupCount, unit]); return true }
+    return false
+  }
+  if (pending?.sid) { pending.pendingSets.push([exercise, row, durationSec, groupCount, unit]); return true }
+  const rawW = Number(row?.w)
+  const rawR = Number(row?.r)
   return call(s.sport, 'jni_sportPowerfulAction', {
     action_name: exercise?.name || '',
-    weightValue: Number(row?.w) || 0,
+    weightValue: Number.isFinite(rawW) && rawW > 0 ? Math.round(rawW * 100) : -1,
     weightType: unit === 'lb' ? 1 : 0,
-    repeat: Number(row?.r) || 0,
+    repeat: Number.isFinite(rawR) && rawR > 0 ? Math.round(rawR) : -1,
     duts: Math.max(0, Math.round(durationSec || 0)),
     groups: groupCount || 1,
   }) !== undefined
@@ -200,53 +257,122 @@ export function pauseSportModule(paused) {
 export function finishSportModule(options = {}) {
   const shared = runtime()
   const s = shared.sportModule
+  const pending = shared.sportModulePending
+  if (pending?.timers) { for (const id of pending.timers) clearTimeout(id); pending.timers.length = 0 }
+  shared.sportModulePending = null
   const resident = s?.resident || loadFeature('system.resident')
   setWorkoutScreenKeep(false)
   call(resident, 'stop')
   try { shared.hideWatchfaceBadge?.() } catch {}
 
   if (!s?.active) return shared.sportModuleFinal || null
+  call(s.sport, 'jni_setSportAODState', 0)
   const save = options.save ?? (options.disposition !== 'discarded' && options.disposition !== 'abandoned')
-  s.active = false
-
-  if (save) call(s.sport, 'jni_EndSport')
-  else call(s.sport, 'jni_AbortSport')
-
-  removeListeners(s)
-  nativeUnrequire('SPORT_MODULE')
-
-  let summary = save ? parseReportPayload(call(s.sport, 'jni_GetSportReportSummary')) : null
-  if (save && !summary) {
-    const records = nativeRequire('SPORT_RECORD_MODULE')
-    const response = call(records, 'jni_GetSportRecordList')
-    const list = Array.isArray(response) ? response : response?.list
-    const item = Array.isArray(list) ? list[0] : null
-    if (item && (item.type === SPORT_KEY || item.type == null)) {
-      const id = item.id ?? item.tag, startTime = item.rtc_start_time
-      const report = call(records, 'jni_GetSportReportByTag', id, startTime)
-      summary = parseReportPayload(report) || s.report
-    } else summary = s.report
-    nativeUnrequire('SPORT_RECORD_MODULE')
+  if (!save) {
+    s.active = false
+    call(s.sport, 'jni_AbortSport')
+    removeListeners(s)
+    nativeUnrequire('SPORT_MODULE')
+    shared.sportModule = null
+    return shared.sportModuleFinal || null
   }
 
-  const data = summary || {}
-  const num = (...keys) => {
-    for (const k of keys) {
-      const v = Number(data[k])
-      if (Number.isFinite(v) && v >= 0) return v
+  call(s.sport, 'jni_EndSport')
+  const summarize = summary => {
+    const data = parseReportPayload(summary) || {}
+    const num = (...keys) => { for (const k of keys) { const v = Number(data[k]); if (Number.isFinite(v) && v >= 0) return v } return null }
+    const positive = (...keys) => {
+      for (const key of keys) {
+        const value = Number(data[key])
+        if (Number.isFinite(value) && value > 0) return value
+      }
+      return null
     }
-    return null
+    const effect = value => {
+      if (!value || value > 50) return null
+      return Math.round(value > 5 ? value : value * 10) / 10 || null
+    }
+    const seconds = positive('recovery_time_sec')
+    const recovery = positive('recovery_time', 'recoveryTime')
+    const minutes = data.recovery_time_hh != null || data.recovery_time_mm != null
+      ? positive('recovery_time_hh') * 60 + (positive('recovery_time_mm') || 0)
+      : seconds ? seconds / 60 : recovery > 1440 ? recovery / 60 : recovery
+    const estimated = Number(s.estimatedKcal) || 0
+    const nativeKcal = num('calorie_str', 'tmp_total_kcal', 'total_kcal', 'kcal', 'calories', 'energy')
+    const result = { kcal: nativeKcal > 0 ? nativeKcal : (s.kcal > 0 ? s.kcal : (estimated > 0 ? estimated : nativeKcal)),
+      aerobicEffect: effect(positive('aerobic_training', 'aerobic', 'aerobicEffect')),
+      anaerobicEffect: effect(positive('anaerobic_training', 'anaerobic', 'anaerobicEffect')),
+      recoveryMinutes: Math.round(minutes) || null,
+      avgHr: positive('average_hr_str', 'average_rate', 'avg_hr', 'avgHr', 'averageHeartRate', 'avg_heart_rate'),
+      maxHr: positive('max_hr_str', 'max_rate', 'maxHr', 'maxHeartRate', 'max_heart_rate'), duration: num('duration', 'durationSec', 'sport_time') }
+    if (result.kcal == null) result.kcal = s.kcal
+    return result
   }
-  const estimated = Number(s.estimatedKcal) || 0
-  const nativeKcal = num('calorie_str', 'tmp_total_kcal', 'total_kcal', 'kcal', 'calories', 'energy')
-  const result = {
-    kcal: nativeKcal > 0 ? nativeKcal : (s.kcal > 0 ? s.kcal : (estimated > 0 ? estimated : nativeKcal)),
-    avgHr: num('average_hr_str', 'avg_hr', 'avgHr', 'averageHeartRate', 'avg_heart_rate'),
-    maxHr: num('max_hr_str', 'maxHr', 'maxHeartRate', 'max_heart_rate'),
-    duration: num('duration', 'durationSec', 'sport_time'),
+  const immediateSummary = parseReportPayload(call(s.sport, 'jni_GetSportReportSummary'))
+  const finalize = summary => {
+    s.active = false
+    s.reportResolve = null
+    let result
+    try {
+      result = summarize(summary)
+    } finally {
+      removeListeners(s)
+      nativeUnrequire('SPORT_MODULE')
+      shared.sportModule = null
+    }
+    shared.sportModuleFinal = result
+    return result
   }
-  if (result.kcal == null) result.kcal = s.kcal
-  shared.sportModule = null
-  shared.sportModuleFinal = result
-  return result
+  const readLatestRecord = () => {
+    const records = nativeRequire('SPORT_RECORD_MODULE')
+    if (!records) return s.report
+    try {
+      const response = call(records, 'jni_GetSportRecordList')
+      const list = Array.isArray(response) ? response : response?.list
+      const item = Array.isArray(list) ? list[0] : null
+      if (item && (item.type === SPORT_KEY || item.type == null)) {
+        const start = Number(item.rtc_start_time)
+        const startMs = Number.isFinite(start) ? (start < 1e12 ? start * 1000 : start) : null
+        const matchesSession = !s.sessionStartedAt || item.rtc_start_time == null || (startMs != null && startMs >= s.sessionStartedAt - 60000)
+        if (matchesSession) {
+          return parseReportPayload(call(records, 'jni_GetSportReportByTag', item.id ?? item.tag, item.rtc_start_time)) || s.report
+        }
+      }
+    } finally { nativeUnrequire('SPORT_RECORD_MODULE') }
+    return s.report
+  }
+  const resolveReport = raw => {
+    const report = parseReportPayload(raw)
+    const id = report?.id ?? report?.tag ?? (typeof raw === 'number' ? raw : null)
+    const start = report?.startTime ?? report?.rtc_start_time ?? Math.floor(s.sessionStartedAt / 1000)
+    if (id != null) {
+      for (const name of ['SPORT_REPORT_MODULE', 'SPORT_RECORD_MODULE']) {
+        const api = nativeRequire(name)
+        if (!api) continue
+        try {
+          const full = parseReportPayload(call(api, 'jni_GetSportReportByTag', id, start))
+          if (hasReportMetrics(full)) return { ...immediateSummary, ...report, ...full }
+        } finally { nativeUnrequire(name) }
+      }
+    }
+    if (hasReportMetrics(report)) return { ...immediateSummary, ...report }
+    return hasReportMetrics(immediateSummary) ? immediateSummary : readLatestRecord()
+  }
+  if (s.report) return finalize(resolveReport(s.report))
+  const canReport = typeof s.sport.on === 'function' || typeof s.sport.onReport === 'function'
+  if (!canReport && hasReportMetrics(immediateSummary)) return finalize(immediateSummary)
+  const waitMs = options.reportWaitMs ?? 850
+  if (waitMs <= 0) return finalize(resolveReport(null))
+  return new Promise(resolve => {
+    let settled = false
+    const complete = report => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(finalize(resolveReport(report)))
+    }
+    s.reportResolve = complete
+    const timer = setTimeout(() => complete(null), waitMs)
+    if (s.report) complete(s.report)
+  })
 }

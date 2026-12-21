@@ -1,3 +1,4 @@
+import { zoneView } from './official-metrics.js'
 import { wireHash, expandWireDelta } from './sync-wire.js'
 import { compactStartEvent } from './event-wire.js'
 import { dependenciesFor } from './event-dependencies.js'
@@ -279,6 +280,58 @@ export function stageSessionEvent(state, event) {
   return pending[pending.length - 1]
 }
 
+const CJK_RE = /[\u4e00-\u9fff]/
+const ZH_NAME_CACHE_KEY = 'exercise_zh_names'
+// Numeric catalogue keys enumerate by value, so persist recency separately.
+const ZH_NAME_ORDER_KEY = 'exercise_zh_order'
+
+function readZhNameCache() {
+  try { return readStored(ZH_NAME_CACHE_KEY) || {} } catch { return {} }
+}
+
+function rememberZhNames(exercises, cache) {
+  const ids = Object.keys(cache)
+  let before
+  try { before = readStored(ZH_NAME_ORDER_KEY) } catch {}
+  if (!Array.isArray(before)) before = []
+  const recent = new Set(before.filter(id => CJK_RE.test(cache[id])))
+  for (const id of ids) recent.add(id)
+  let changed = false
+  for (const ex of exercises) {
+    const id = String(ex.id || ex.exerciseId || '')
+    if (!id || !CJK_RE.test(ex.name)) continue
+    recent.delete(id)
+    recent.add(id)
+    if (cache[id] !== ex.name) changed = true
+    cache[id] = ex.name
+  }
+  const keys = Array.from(recent).slice(-200)
+  if (changed || ids.length !== keys.length) {
+    writeStored(ZH_NAME_CACHE_KEY, Object.fromEntries(keys.map(key => [key, cache[key]])))
+  }
+  if (before.length !== keys.length || keys.some((key, i) => key !== before[i])) writeStored(ZH_NAME_ORDER_KEY, keys)
+}
+
+function preferLocalizedName(incoming, prevName, exerciseId, cache) {
+  if (CJK_RE.test(incoming)) return incoming
+  if (CJK_RE.test(prevName)) return prevName
+  if (exerciseId && CJK_RE.test(cache[exerciseId])) return cache[exerciseId]
+  return incoming || prevName || ''
+}
+
+function localizedExercises(exercises, previous = []) {
+  const cache = readZhNameCache()
+  const result = exercises.map(ex => {
+    const id = ex.id || ex.exerciseId
+    const old = (ex.entryInstanceId && previous.find(p => p.entryInstanceId === ex.entryInstanceId &&
+      (!id || !(p.id || p.exerciseId) || (p.id || p.exerciseId) === id))) ||
+      (id && previous.find(p => (p.id || p.exerciseId) === id))
+    return { ...ex, name: preferLocalizedName(ex.name, old?.name, id, cache) }
+  })
+  rememberZhNames(result, cache)
+  return result
+}
+
 export function startSession(workout, profile) {
   const s = blankState()
   s.active = true
@@ -291,7 +344,7 @@ export function startSession(workout, profile) {
   s.effortScale = workout.effortScale === 'rpe' || workout.effortScale === 'rir' ? workout.effortScale : 'none'
   if (typeof workout.accent === 'string' && /^#[0-9a-f]{6}$/i.test(workout.accent)) s.accent = workout.accent
   if (typeof workout.accentInk === 'string' && /^#[0-9a-f]{6}$/i.test(workout.accentInk)) s.accentInk = workout.accentInk
-  s.workout = { name: workout.name, exercises: JSON.parse(JSON.stringify(workout.exercises || [])), rows: JSON.parse(JSON.stringify(workout.rows || [])) }
+  s.workout = { name: workout.name, exercises: localizedExercises(JSON.parse(JSON.stringify(workout.exercises || [])), readStored(K_STATE, { workout: ['exercises'] })?.workout?.exercises), rows: JSON.parse(JSON.stringify(workout.rows || [])) }
   ensureRows(s)
   if (!runtime().buildingSession) save(s)
   return s
@@ -363,7 +416,7 @@ export async function commitPhoneSyncV4(msg, isCurrent = () => true) {
     next.phoneSession = { sid: msg.sid, generation: msg.sessionGeneration ?? msg.phoneSessionGeneration ?? next.phoneSession?.generation ?? msg.sid }
     next.pendingStart = false
     delete next.closeIntent
-    next.workout = { name: msg.workout ?? next.workout?.name ?? '', exercises, rows }
+    next.workout = { name: msg.workout ?? next.workout?.name ?? '', exercises: localizedExercises(exercises, next.workout?.exercises), rows }
     if (msg.weightUnit) next.weightUnit = msg.weightUnit
     if (msg.effortScale === 'rpe' || msg.effortScale === 'rir' || msg.effortScale === 'none') next.effortScale = msg.effortScale
     if (typeof msg.accent === 'string' && /^#[0-9a-f]{6}$/i.test(msg.accent)) next.accent = msg.accent
@@ -485,7 +538,7 @@ export function replacePlan(state, workout) {
   const old = state.workout
   const focused = old && old.exercises[state.exIdx]
   const oldRows = (old && old.rows) || []
-  state.workout = { name: workout.name || (old && old.name) || '', exercises: workout.exercises }
+  state.workout = { name: workout.name || (old && old.name) || '', exercises: localizedExercises(workout.exercises, old?.exercises) }
   state.workout.rows = state.workout.exercises.map((ex, i) => {
     const prevIdx = old.exercises ? old.exercises.findIndex(e => ex.entryInstanceId ? e.entryInstanceId === ex.entryInstanceId : e.name === ex.name) : -1
     const src = prevIdx >= 0 ? oldRows[prevIdx] : ex.entryInstanceId ? [] : (oldRows[i] || [])
@@ -540,7 +593,7 @@ export function applySync(state, snapshot, options) {
   if (state.segmentStartedAt !== previousSegment) state.hr = { sum: 0, count: 0, max: 0 }
   state.workout = {
     name: snapshot.workout || snapshot.name || (state.workout && state.workout.name) || '',
-    exercises: snapshot.exercises,
+    exercises: localizedExercises(snapshot.exercises, state.workout?.exercises),
   }
   const srcRows = Array.isArray(snapshot.rows) ? snapshot.rows : []
   state.workout.rows = state.workout.exercises.map((ex, i) => {
@@ -787,6 +840,14 @@ export function calories(state, profile, minutes) {
 // 纯结算：只计算本段结果，不写存储、不关闭会话、不碰 outbox。
 // 关闭流程（RPC 的 session_close/ended、训练页主动结束、动作列表保存）都从这里取同一份
 // 数据，避免“有的入口结了算、有的入口结了算还顺手清空”。
+function localReportFields(report) {
+  const fields = {}
+  for (const key of ['aerobicEffect', 'anaerobicEffect', 'recoveryMinutes']) {
+    if (Number.isFinite(report?.[key]) && report[key] > 0) fields[key] = report[key]
+  }
+  return fields
+}
+
 export function buildSessionSummary(state, profile, endedAt = now()) {
   state = { ...state, hr: latestHr(state) }
   const nativeSummary = state.sportSummary || null
@@ -805,8 +866,8 @@ export function buildSessionSummary(state, profile, endedAt = now()) {
     startedAt: state.startedAt,
     endedAt: end,
     minutes,
-    avgHr: nativeSummary?.avgHr || (state.hr?.count ? Math.round(state.hr.sum / state.hr.count) : 0),
-    maxHr: nativeSummary?.maxHr || state.hr?.max || 0,
+    avgHr: (state.hr?.count ? Math.round(state.hr.sum / state.hr.count) : 0) || nativeSummary?.avgHr || 0,
+    maxHr: state.hr?.max || nativeSummary?.maxHr || 0,
     calories: nativeSummary?.kcal ?? runtime().readSportCalories?.() ?? state.sportKcal ?? calories(state, profile, minutes),
     weightUnit: state.weightUnit || 'kg', algorithmVersion: 1, sampleCount: state.hr?.count || 0,
     sampledDurationMs: state.hr?.sampledDurationMs || 0,
@@ -835,13 +896,20 @@ export function summaryEventOf(session, identity, state, final = true) {
   }
 }
 
+function frozenZones(hr, birthYear) {
+  const zones = zoneView(hr, birthYear)
+  if (zones.max == null || !zones.rows.some(r => r.time !== '0:00')) return []
+  return zones.rows.map(({ key, zone, band, time, fill, color, cls }) => ({ key, zone, band, time, fill, color, cls }))
+}
+
 // 结束会话（主动保存）：结算 → 写 summary_last → 清空当前状态。
 // 注意：这里没有可靠的待上传队列。需要手机确认的最终汇总走 close-journal.js（rpc 负责），
 // 不能只看这个函数的返回值就以为“已经传到手机”。
 export function endSession(state, profile, endedAt = now()) {
   const session = buildSessionSummary(state, profile, endedAt)
+  const hrZones = frozenZones(latestHr(state), state.profile?.birthYear ?? profile?.birthYear)
   closeSession(state.sid)
-  writeStored('summary_last', { ...session, totalMinutes: Math.max(0, ((state.pausedAt || session.endedAt) - state.startedAt - (state.pausedMs || 0)) / 60000), totalCalories: (state.baseCalories || 0) + session.calories, sets: session.sets.length })
+  writeStored('summary_last', { ...session, hrZones, ...localReportFields(state.sportSummary), totalMinutes: Math.max(0, ((state.pausedAt || session.endedAt) - state.startedAt - (state.pausedMs || 0)) / 60000), totalCalories: (state.baseCalories || 0) + session.calories, sets: session.sets.length })
   return session
 }
 
@@ -863,7 +931,7 @@ export function eventIdentity(s, ex, set) {
 export async function commitLocalClose(sid, disposition, closedAt = now(), options = {}) {
   if (runtime().closingSid) return { ok: false, error: 'close_busy' }
   runtime().closingSid = sid
-  const nativeSummary = runtime().finishSportModule?.({ save: disposition === 'saved' }) || null
+  const nativeSummary = (await runtime().finishSportModule?.({ save: disposition === 'saved' })) || null
   runtime().hideWatchfaceBadge?.()
   const epoch = options.remote ? '' : liveEpochOf(sid)
   try {
@@ -890,7 +958,7 @@ export async function commitLocalClose(sid, disposition, closedAt = now(), optio
       summaryEvent.protocolVersion = 3; summaryEvent.dependencyEvents = true; summaryEvent.dependsOn = [closeEvent.eventId]
       latest.pendingEdits = (latest.pendingEdits || []).filter(e => e.eventId !== closeEvent.eventId)
       latest.closeIntent = { close: { sid, disposition, closedAt, eventId: closeEvent.eventId, closeEvent,
-        pendingEvents: phoneLed ? [] : pendingBeforeClose, parkedEvents: phoneLed ? pendingBeforeClose : [] }, summaryEvent, session, summaryLast: { ...session, ...(latest.protocolVersion === 4 ? { executionProtocol: 4 } : {}), totalMinutes: Math.max(0, ((latest.pausedAt || session.endedAt) - latest.startedAt - (latest.pausedMs || 0)) / 60000), totalCalories: (latest.baseCalories || 0) + session.calories, sets: session.sets.length } }
+        pendingEvents: phoneLed ? [] : pendingBeforeClose, parkedEvents: phoneLed ? pendingBeforeClose : [] }, summaryEvent, session, summaryLast: { ...session, hrZones: frozenZones(latest.hr, latest.profile?.birthYear), ...localReportFields(latest.sportSummary), ...(latest.protocolVersion === 4 ? { executionProtocol: 4 } : {}), totalMinutes: Math.max(0, ((latest.pausedAt || session.endedAt) - latest.startedAt - (latest.pausedMs || 0)) / 60000), totalCalories: (latest.baseCalories || 0) + session.calories, sets: session.sets.length } }
       return latest
     })
     if (!frozen.ok) return frozen

@@ -1,6 +1,10 @@
 import { expect, it } from 'vitest'
 import { mergeNativeWatch } from './watch-native-merge.js'
-import { commitWatchEvent } from './watch-native-reducer.js'
+import { _setLangState } from './i18n-core.js'
+import { EXDB } from './exercises.js'
+import { watchExercisesOf, watchCheckpointOf } from './watch-workout.js'
+import { wireHash } from '../../../watch-app/src/lib/sync-wire.js'
+import { commitWatchEvent, syncFrames } from './watch-native-reducer.js'
 
 const base = {
   _ts: 1, unit: 'kg', workouts: [], accent: '#a3e635',
@@ -65,4 +69,26 @@ it('confines a committed event to workout A when the phone has already begun wor
   const closed = { ...event, t: 'session_close', eventId: 'close1', rev: 3, disposition: 'saved', closedAt: 3000 }
   const saved = commitWatchEvent(rested, closed, 3000, 'local', 'write3').state
   expect(merge(local, saved)).toMatchObject({ active: local.active, watchRest: local.watchRest, workouts: [{ id: 'w1' }] })
+})
+
+it('persists foreground titles on a detached mirror and restores both native frame types without a dictionary', () => {
+  const state = structuredClone(base)
+  const id = state.active.entries[0].id = EXDB[0].id
+  try {
+    _setLangState('zh', {}, null, { [id]: '中文动作' })
+    const mirror = watchCheckpointOf(state)
+    expect(state.active.watchExerciseNames).toBeUndefined()
+    expect(mirror.active.watchExerciseNames).toEqual({ entry1: '中文动作', [id]: '中文动作' })
+    _setLangState('en')
+    expect(watchCheckpointOf(mirror).active.watchExerciseNames).toEqual(mirror.active.watchExerciseNames)
+    expect(watchExercisesOf(mirror, mirror.active.entries)[0].name).toBe('中文动作')
+    for (const active of [true, false]) {
+      const remote = { protocolVersion: 4, requestId: 'q', active, sid: active ? 's1' : '' }
+      const frames = JSON.parse(syncFrames(JSON.stringify(mirror), JSON.stringify({ ...remote, wireHash: wireHash(remote) }), 2000))
+      expect(frames[0].t).toBe(active ? 'SYNC_STATE' : 'START_SESSION')
+      expect(frames[0].exercises[0].name).toBe('中文动作')
+    }
+    _setLangState('zh', {}, null, { [id]: '更新译名' })
+    expect(watchExercisesOf(mirror, mirror.active.entries)[0].name).toBe('更新译名')
+  } finally { _setLangState('en') }
 })

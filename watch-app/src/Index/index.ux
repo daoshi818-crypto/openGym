@@ -2,8 +2,7 @@
 import { bindRuntime } from '../lib/runtime.js'
 import router from '@blueos.app.appmanager.router'
 import storage from '@blueos.storage.storage'
-import { commitLocalClose, loadState, startSession, applySync, replacePlan, phoneConflict, recoverLocalClose } from '../lib/session.js'
-import { startServer, sendEvent, replayPendingEvents, resumePhoneConflict, canResolvePhoneConflict, isPhoneConnected } from '../lib/rpc.js'
+import { commitLocalClose, loadState, startSession, applySync, replacePlan, phoneConflict, recoverLocalClose, startServer, sendEvent, replayPendingEvents, resumePhoneConflict, canResolvePhoneConflict, isPhoneConnected } from '../lib/app-api.js'
 import { WATCH_VERSION } from '../lib/version.js'
 
 export default {

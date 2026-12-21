@@ -62,7 +62,7 @@ it('binds separate buttons for opening, confirming and cancelling the end dialog
   const nodes = n => [n, ...(n.children || []).flatMap(nodes)]
   const workout = nodes(sourceTemplate(watchSource('Workout/index.ux')))
   expect(workout.filter(n => n.action === 'askEnd')).toHaveLength(2)
-  const dialog = nodes(workout.find(n => n.class === 'modal-content'))
+  const dialog = nodes(workout.find(n => n.class === 'modal-content end-modal-content'))
   expect(dialog.filter(n => n.action === 'confirmEnd')).toHaveLength(1)
   expect(dialog.filter(n => n.action === 'cancelClose')).toHaveLength(1)
 })
@@ -399,4 +399,91 @@ it('a failed local save releases the lock, retains an error and lets the user ab
   p.askAbandon(); await p.abandonEnd()
   expect(c.loadState().active).toBe(false)
   expect(router.replace).toHaveBeenCalledExactlyOnceWith({ uri: '/Index' })
+})
+
+it('requires a continuous 1200 ms hold even with repeat events and cancels on palm cover', async () => {
+  const { p, c } = setup()
+  const keep = c.runtime().setWorkoutScreenKeep = vi.fn()
+  await openEndConfirmation(p)
+  const down = { keyCode: 0, keyAction: 0, repeatCount: 30 }
+  p.onKey(down)
+  vi.advanceTimersByTime(600)
+  p.onKey(down)
+  expect(p.crownEndWidth).toBe('50%')
+  p.onKey({ keyCode: 0, keyAction: 1 })
+  expect(p.crownEndPct).toBe(0)
+  p.onKey(down)
+  expect(p.onPalmOver()).toBe(true)
+  expect(keep).toHaveBeenCalledWith(false)
+  vi.advanceTimersByTime(1300)
+  expect(p.closeSaving).toBe(false)
+  p.onKey(down)
+  vi.advanceTimersByTime(1199)
+  expect(p.closeSaving).toBe(false)
+  vi.advanceTimersByTime(1)
+  expect(p.closeSaving).toBe(true)
+})
+
+it('passes through unsupported crowns, distinguishes double taps and clears a pending home action', async () => {
+  const { p, c } = setup()
+  const up = { keyCode: 0, keyAction: 1 }
+  expect(p.onKey(up)).toBe(false)
+  const startService = vi.fn()
+  c.requireModule = name => name === 'system.app' ? { startService } : null
+  p.onKey(up)
+  await vi.advanceTimersByTimeAsync(300)
+  expect(startService).toHaveBeenCalledWith({ package: 'com.vivo.launcher', method: 'backHomeAndCloseAll' })
+  p.onKey(up); p.onKey(up)
+  await vi.advanceTimersByTimeAsync(310)
+  expect(p.stateOf().pausedAt).toBeTruthy()
+  p.onKey(up); p.onPalmOver()
+  await vi.advanceTimersByTimeAsync(310)
+  expect(startService).toHaveBeenCalledOnce()
+  vi.setSystemTime(Date.now() + 300000)
+  p.tickClock(true)
+  expect(p.pauseRemindOn).toBe(true)
+  p.dismissPauseRemind()
+  p.tickClock(true)
+  expect(p.pauseRemindOn).toBe(false)
+  await p.onPause()
+  expect(p.pauseBlinkOn).toBe(false)
+})
+
+it('plays the opt-in rest sound once and writes report fields to the local summary', async () => {
+  const { p, c, storage } = setup({ rest: true })
+  const sound = c.runtime().playSportRemind = vi.fn()
+  expect(p.restSoundOn).toBe(false)
+  p.toggleRestSound()
+  expect(storage.getSync({ key: 'rest_sound_on' })).toBe(true)
+  vi.setSystemTime(Date.now() + 91000)
+  p.tickClock(true); p.tickClock(true)
+  expect(sound).toHaveBeenCalledExactlyOnceWith(3)
+  const report = { avgHr: 123, maxHr: 141, aerobicEffect: 3.6, anaerobicEffect: 2, recoveryMinutes: 95 }
+  c.runtime().finishSportModule = () => report
+  // Let the rest-to-set focus guard expire before simulating a separate end tap.
+  await vi.advanceTimersByTimeAsync(1000)
+  await openEndConfirmation(p)
+  expect(p.closeMode).toBe('end')
+  await p.confirmEnd()
+  expect(storage.getSync({ key: 'summary_last' })).toMatchObject(report)
+})
+
+it.each(['SHUTDOWN', 'OTA_INSTALL'])('stops the clock, wakes immediately and saves on %s', async event => {
+  const { p, c, storage } = setup()
+  const handlers = {}
+  const events = { subscribe({ eventName, callback }) { handlers[eventName] = callback; return eventName }, unsubscribe() {} }
+  c.requireModule = name => name === 'system.event' ? events : null
+  const keep = c.runtime().keepSportAlive = vi.fn()
+  p.subscribeScreenEvents()
+  await openEndConfirmation(p)
+  p.onKey({ keyAction: 0 })
+  handlers['usual.event.SCREEN_OFF']()
+  expect(p.timer).toBeNull()
+  expect(p.crownEndHolding).toBe(false)
+  handlers['usual.event.SCREEN_PRE_ON_C']()
+  expect(p.timer).toBeTruthy()
+  expect(keep).toHaveBeenCalledOnce()
+  handlers['usual.event.' + event]()
+  await vi.advanceTimersByTimeAsync(10)
+  expect(storage.getSync({ key: 'summary_last' })).toMatchObject({ sid: 'finish' })
 })

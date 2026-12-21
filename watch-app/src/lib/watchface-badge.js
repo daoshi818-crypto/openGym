@@ -1,6 +1,7 @@
 import { runtime } from './runtime.js'
 
 const LAUNCHER_PERM = ['com.vivo.launcher']
+const BADGE_APP_NAME = 'com.vivo.sportcoach'
 
 function eventFeature() {
   const shared = runtime()
@@ -15,31 +16,94 @@ function publish(eventName, options) {
   try { eventFeature()?.publish?.({ eventName, options }) } catch {}
 }
 
-export function showWatchfaceBadge(pkg = 'com.zcode.gymtimer') {
+function clearTimer(r, key) {
+  if (r[key] != null) clearTimeout(r[key])
+  r[key] = null
+}
+
+function ensureBadgeGuard() {
   const r = runtime()
-  if (r.watchfaceBadgeShown) return
+  if (r.watchfaceBadgeGuardId) return
+  const evt = eventFeature()
+  if (!evt || typeof evt.subscribe !== 'function') return
+  const ids = []
+  try {
+    ids.push(evt.subscribe({ eventName: 'usual.event.SCREEN_PRE_ON_C', callback: () => {
+      if (!r.badgeDesired || r.destroyed) return
+      clearTimer(r, 'watchfaceBadgeGuardTimer')
+      r.watchfaceBadgeGuardTimer = setTimeout(() => {
+        r.watchfaceBadgeGuardTimer = null
+        if (r.badgeDesired && !r.destroyed) showWatchfaceBadge(r.badgePkg, { force: true })
+      }, 150)
+    } }))
+    ids.push(evt.subscribe({ eventName: 'common.event.TEMPSTATUS_CLOSE', callback: ev => {
+      if (ev?.params?.appName !== BADGE_APP_NAME || !r.badgeDesired || r.destroyed) return
+      clearTimer(r, 'watchfaceBadgeGuardTimer')
+      r.watchfaceBadgeGuardTimer = setTimeout(() => {
+        r.watchfaceBadgeGuardTimer = null
+        if (r.badgeDesired && !r.destroyed) showWatchfaceBadge(r.badgePkg, { force: true })
+      }, 150)
+    } }))
+  } catch {}
+  r.watchfaceBadgeGuardIds = ids.filter(Boolean)
+  r.watchfaceBadgeGuardId = r.watchfaceBadgeGuardIds[0] || null
+}
+
+function removeBadgeGuard() {
+  const r = runtime()
+  const evt = eventFeature()
+  if (evt && typeof evt.unsubscribe === 'function') {
+    for (const id of r.watchfaceBadgeGuardIds || []) { try { evt.unsubscribe({ id }) } catch {} }
+  }
+  r.watchfaceBadgeGuardIds = []
+  r.watchfaceBadgeGuardId = null
+}
+
+export function showWatchfaceBadge(pkg = 'com.zcode.gymtimer', options = {}) {
+  const r = runtime()
+  const now = Date.now()
+  r.badgeDesired = true
+  r.badgePkg = pkg
+  ensureBadgeGuard()
+  if (!options.force && r.watchfaceBadgeShown && now - (r.watchfaceBadgeAt || 0) < 1000) return
   r.watchfaceBadgeShown = true
+  r.watchfaceBadgeAt = now
   publish('common.event.TEMPSTATUS_OPEN', {
     permissions: LAUNCHER_PERM,
     params: {
-      appName: 'com.vivo.sport',
+      appName: BADGE_APP_NAME,
       src: 'local://' + pkg + '/assets/images/logo.png',
       sports: 202,
       type: 'APP',
       app: { package: pkg, param: { from: 'tempStatus' } },
     },
   })
+  if (Number(options.retryMs) > 0) {
+    clearTimer(r, 'watchfaceBadgeRetryTimer')
+    r.watchfaceBadgeRetryTimer = setTimeout(() => {
+      r.watchfaceBadgeRetryTimer = null
+      if (r.badgeDesired && !r.destroyed) showWatchfaceBadge(r.badgePkg, { force: true })
+    }, Number(options.retryMs))
+  }
 }
 
-export function hideWatchfaceBadge() {
+export function hideWatchfaceBadge(options = {}) {
   const r = runtime()
-  if (!r.watchfaceBadgeShown) return
+  r.badgeDesired = false
+  clearTimer(r, 'watchfaceBadgeRetryTimer')
+  clearTimer(r, 'watchfaceBadgeGuardTimer')
+  removeBadgeGuard()
+  if (!options.force && !r.watchfaceBadgeShown) return
   r.watchfaceBadgeShown = false
+  r.watchfaceBadgeAt = 0
   publish('common.event.TEMPSTATUS_CLOSE', {
     permissions: LAUNCHER_PERM,
-    params: { appName: 'com.vivo.sport' },
+    params: { appName: BADGE_APP_NAME },
   })
 }
 
-runtime().showWatchfaceBadge = showWatchfaceBadge
-runtime().hideWatchfaceBadge = hideWatchfaceBadge
+export function registerWatchfaceBadge() {
+  runtime().showWatchfaceBadge = showWatchfaceBadge
+  runtime().hideWatchfaceBadge = hideWatchfaceBadge
+}
+registerWatchfaceBadge()

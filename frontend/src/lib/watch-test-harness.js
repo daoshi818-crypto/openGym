@@ -59,6 +59,7 @@ export function loadWatchModule(name, ctx, names) {
   if (name === 'close-journal') names = [...new Set([...names, 'pendingCloseEvents', 'markEntry'])]
   if (name === 'rpc' && !ctx.pendingCloseEvents) ctx.pendingCloseEvents = () => [] // Legacy isolated transport fixtures.
   if (name === 'session' && !ctx.wireHash) loadWatchModule('sync-wire', ctx, ['wireHash', 'expandWireDelta'])
+  if (name === 'session') ctx.zoneView ||= zoneView
   if (name === 'session') names = [...new Set([...names, 'readSessionHr', 'commitSessionAction', 'stageSessionEvent', 'commitLocalClose', 'commitPhoneStart', 'commitPhoneSyncV4', 'commitWireSnapshot', 'commitSessionStart', 'recoverLocalClose', 'reconcileCommittedSnapshot', 'phoneConflict', 'recordPhoneConflict', 'completePhoneConflict'])]
   const body = stripImports(watchSource('lib/' + name + '.js'))
   // Each module gets its own function scope, like a real ES module: the flattened global
@@ -72,10 +73,15 @@ export function loadWatchModule(name, ctx, names) {
 /** A synchronous fake disk plus the shipped persistence layer on top of it. */
 export function watchPersistence(disk = new Map(), shared = {}) {
   const storage = {
+    setSync: ({ key, value }) => { disk.set(key, structuredClone(value)) },
     getSync: ({ key }) => disk.has(key) ? JSON.parse(JSON.stringify(disk.get(key))) : null,
     set: ({ key, value, success }) => { disk.set(key, JSON.parse(JSON.stringify(value))); if (success) success() },
   }
-  const ctx = { storage, runtime: () => shared, Date, setTimeout, clearTimeout, setInterval, clearInterval }
+  const ctx = {
+    // Namespace imports used by app.ux are stripped in the isolated lifecycle fixtures.
+    sessionApi: {}, rpcApi: {}, sensorApi: {}, persistenceApi: {}, diagnosticApi: {}, closeJournalApi: {},
+    registerSportModule() {}, registerWatchfaceBadge() {},
+    storage, runtime: () => shared, Date, setTimeout, clearTimeout, setInterval, clearInterval }
   loadWatchModule('persistence', ctx, ['readStored', 'writeStored', 'writeStoredConfirmed', 'retryStorage', 'storageStatus', 'writeStoredAtomic'])
   return { disk, shared, storage, ctx }
 }
@@ -116,7 +122,9 @@ export function startWatchApp(shared) {
     createTrainingRuntime: () => ({ start() {}, dispose() {} }),
     brightness: {}, schedule: {},
     recordDiagnostic() {}, flushDiagnosticLog() {},
-    bindRuntime: owner => { if (owner !== definition) throw new Error('wrong runtime owner') } }
+    bindRuntime: owner => { if (owner !== definition) throw new Error('wrong runtime owner') },
+    sessionApi: {}, rpcApi: {}, sensorApi: {}, persistenceApi: {}, diagnosticApi: {}, closeJournalApi: {},
+    registerSportModule() {}, registerWatchfaceBadge() {} }
   const source = watchSource('app.ux').match(/<script>([\s\S]*?)<\/script>/)[1]
   runInNewContext(stripImports(source).replace('export default', 'this.app ='), ctx)
   ctx.app.onCreate.call({ $def: definition })

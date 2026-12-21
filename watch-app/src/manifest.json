@@ -2,10 +2,14 @@
   "package": "com.zcode.gymtimer",
   "name": "opengym",
   "icon": "/assets/images/logo.png",
-  "versionName": "0.6.51",
-  "versionCode": 70,
-  "appCategory": ["health"],
-  "deviceTypeList": ["watch"],
+  "versionName": "0.6.57",
+  "versionCode": 76,
+  "appCategory": [
+    "health"
+  ],
+  "deviceTypeList": [
+    "watch"
+  ],
   "config": {
     "designWidth": 390
   },
@@ -13,30 +17,76 @@
     "backgroundColor": "#000000"
   },
   "features": [
-    { "name": "blueos.storage.storage" },
-    { "name": "blueos.app.appmanager.schedule" },
-    { "name": "blueos.network.fetch" },
-    { "name": "blueos.hardware.vibrator.vibrator" },
-    { "name": "blueos.hardware.display.brightness" },
-    { "name": "blueos.health.health" },
-    { "name": "blueos.bluexlink.connectionManager" },
-    { "name": "system.resident" },
-    { "name": "service.exchange" },
-    { "name": "system.event" },
-    { "name": "system.package" },
-    { "name": "system.app" },
-    { "name": "system.am" }
+    {
+      "name": "blueos.storage.storage"
+    },
+    {
+      "name": "blueos.app.appmanager.schedule"
+    },
+    {
+      "name": "blueos.network.fetch"
+    },
+    {
+      "name": "blueos.hardware.vibrator.vibrator"
+    },
+    {
+      "name": "blueos.hardware.display.brightness"
+    },
+    {
+      "name": "blueos.health.health"
+    },
+    {
+      "name": "blueos.bluexlink.connectionManager"
+    },
+    {
+      "name": "system.resident"
+    },
+    {
+      "name": "service.exchange"
+    },
+    {
+      "name": "system.event"
+    },
+    {
+      "name": "system.package"
+    },
+    {
+      "name": "system.app"
+    },
+    {
+      "name": "system.am"
+    },
+    {
+      "name": "system.widget"
+    },
+    {
+      "name": "system.subview"
+    }
   ],
   "permissions": [
-    { "name": "watch.permission.READ_HEALTH_DATA" }
+    {
+      "name": "watch.permission.READ_HEALTH_DATA"
+    }
   ],
   "router": {
     "entry": "Index",
     "pages": {
-      "Index": { "component": "index" },
-      "Workout": { "component": "index", "followHand": "disable" },
-      "ExerciseList": { "component": "index", "followHand": "disable" },
-      "Summary": { "component": "index" }
+      "Index": {
+        "component": "index",
+        "launchMode": "singleTask"
+      },
+      "Workout": {
+        "component": "index",
+        "followHand": "disable",
+        "launchMode": "singleTask"
+      },
+      "ExerciseList": {
+        "component": "index",
+        "followHand": "disable"
+      },
+      "Summary": {
+        "component": "index"
+      }
     },
     "widgets": {
       "widgets/TrainingCard": {
@@ -45,22 +95,35 @@
         "description": "快捷查看当前训练进度、休息倒计时与最近训练摘要",
         "component": "index",
         "features": [
-          { "name": "blueos.storage.storage" }
+          {
+            "name": "blueos.storage.storage"
+          }
         ],
         "minCardPlatformVersion": 2000,
         "versionCode": 1,
         "versionName": "1.0",
-        "targetManufacturers": ["vivo"],
-        "sizes": ["2x2", "2x1"],
-        "deviceTypeList": ["watch"],
+        "targetManufacturers": [
+          "vivo"
+        ],
+        "sizes": [
+          "2x2",
+          "2x1"
+        ],
+        "deviceTypeList": [
+          "watch"
+        ],
         "previewImages": [
           {
             "size": "2x2",
-            "images": ["/widgets/TrainingCard/assets/preview-2x2.png"]
+            "images": [
+              "/widgets/TrainingCard/assets/preview-2x2.png"
+            ]
           },
           {
             "size": "2x1",
-            "images": ["/widgets/TrainingCard/assets/preview-2x1.png"]
+            "images": [
+              "/widgets/TrainingCard/assets/preview-2x1.png"
+            ]
           }
         ]
       }

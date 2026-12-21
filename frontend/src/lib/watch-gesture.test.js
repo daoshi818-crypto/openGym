@@ -47,16 +47,18 @@ const swipe = (page, dx, dy = 0) => {
 describe('choosing a set in the watch action list (W07)', () => {
   it('projects only expanded sets as native list rows and locks a vertical drag to scrolling', () => {
     const { page } = listPage()
-    expect(page.list.map(item => item.rows.length)).toEqual([0, 0])
-    page.toggleEx(0)
+    expect(page.expanded).toBe(0)
+    expect(page.totalProgressLabel).toBe('1 / 5 组')
     expect(page.list.map(item => item.rows.length)).toEqual([3, 0])
     const firstRows = page.list[0].rows
     page.toggleEx(1)
     expect(page.list.map(item => item.rows.length)).toEqual([3, 2])
     page.toggleEx(0)
     expect(page.list[0].rows).toBe(firstRows)
-    expect(page.listRows.map(item => item.kind)).toEqual(['exercise', 'name', 'set', 'set', 'set', 'exercise'])
-    expect(page.listRows.filter(item => item.kind === 'set').map(item => item.setId)).toEqual(['a1', 'a2', 'a3'])
+    expect(page.listRows.map(item => item.kind)).toEqual(['exercise', 'set-chunk', 'exercise'])
+    const { c0, c1, c2, c3 } = page.listRows[1]
+    expect([c0.setId, c1.setId, c2.setId, c3]).toEqual(['a1', 'a2', 'a3', null])
+    expect(c0).toMatchObject({ active: true, label: '第1组' })
     const swipeCheck = vi.spyOn(page, 'handleSwipe')
     page.touchStart({ touches: [{ clientX: 100, clientY: 100 }] })
     const gesture = page.gestureOf(), rows = page.listRows
@@ -90,54 +92,38 @@ describe('choosing a set in the watch action list (W07)', () => {
 
   it('does not need the previous swipe’s trailing tap window to expire', async () => {
     const { page, router, state } = listPage()
-    page.toggleEx(0)
-    swipe(page, 120)                       // right swipe: opens the end panel
-    expect(page.endOn).toBe(true)
-    page.onBackPress()                     // trailing system back is consumed
-    expect(page.endOn).toBe(true)
-    page.backToExercises()                 // still inside the protection window
-    expect(page.endOn).toBe(true)
-
-    // A new, deliberate touch closes the panel at once — no waiting out the old window.
-    page.touchStart({ touches: [{ clientX: 100, clientY: 200 }] })
-    page.touchEnd({ changedTouches: [{ clientX: 100, clientY: 200 }] })
-    page.backToExercises()
-    expect(page.endOn).toBe(false)
-
-    // And the tap right after that enters the set on the first try.
+    swipe(page, -120)
+    expect(router.back).not.toHaveBeenCalled()
+    expect(page.interactionBlocked()).toBe(true)
     await tap(page, { exIdx: 0, setIdx: 2, setId: 'a3' })
     expect(state.setIdx).toBe(2)
     expect(router.back).toHaveBeenCalledOnce()
   })
 
   it('keeps expanded sets visible during a diagonal drag', () => {
-    const { page } = listPage()
-    page.toggleEx(0)
+    const { page, router } = listPage()
     page.touchStart({ touches: [{ clientX: 100, clientY: 200 }] })
     page.touchMove({ touches: [{ clientX: 160, clientY: 151 }] })
     page.touchEnd({ changedTouches: [{ clientX: 202, clientY: 130 }] })
     expect(page.expanded).toBe(0)
-    expect(page.endOn).toBe(false)
+    expect(router.back).not.toHaveBeenCalled()
     swipe(page, 120, 12)
-    expect(page.endOn).toBe(true)
+    expect(router.back).toHaveBeenCalledOnce()
   })
 
-  it('protects the end-panel buttons from the swipe that opened them', async () => {
-    const { page, router } = listPage()
-    swipe(page, 130)
-    expect(page.endOn).toBe(true)
-    page.saveWorkout()                     // the click the swipe drags onto "保存结束"
-    expect(router.replace).not.toHaveBeenCalled()
-    expect(page.interactionBlocked()).toBe(true)
-    // ...and a clean touch the user makes on purpose arms the buttons again.
-    page.touchStart({ touches: [{ clientX: 100, clientY: 200 }] })
-    page.touchEnd({ changedTouches: [{ clientX: 100, clientY: 200 }] })
-    expect(page.interactionBlocked()).toBe(false)
+  it('picks the fifth set from a second chunk with three empty slots', async () => {
+    const { page, router, state } = listPage()
+    state.workout.rows[0].push({setId:'a4'}, {setId:'a5'})
+    page.rebuild()
+    const chunk = page.listRows[2]
+    expect(chunk).toMatchObject({kind:'set-chunk', c1:null, c2:null, c3:null})
+    await tap(page, chunk.c0)
+    expect(state.setIdx).toBe(4)
+    expect(router.back).toHaveBeenCalledOnce()
   })
 
   it('leaves vertical scrolling to the list: no pick, no end panel', async () => {
     const { page, router, sendEvent } = listPage()
-    page.toggleEx(0)
     page.touchStart({ touches: [{ clientX: 100, clientY: 200 }] })
     page.touchMove({ touches: [{ clientX: 108, clientY: 260 }] })
     page.touchEnd({ changedTouches: [{ clientX: 110, clientY: 320 }] })
@@ -189,6 +175,7 @@ describe('choosing a set in the watch action list (W07)', () => {
     try {
       const { page, router, state, sendEvent } = listPage()
       state.setIdx = 2
+      page.toggleEx(0)
       await page.tapExercise(page.list[0])
       expect(page.expanded).toBe(0)
       expect(router.back).not.toHaveBeenCalled()

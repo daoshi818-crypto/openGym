@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { summaryDurationLabel, summaryMinutesOf, summaryNameLabel, summarySetsLabel,
-  summaryVolumeOf, summaryHeartOf, summaryCaloriesOf, summarySyncLabel } from '../../../watch-app/src/lib/summary-view.js'
+  summaryVolumeOf, summaryHeartOf, summaryRecoveryLabel, summaryEffectOf, summaryCaloriesOf, summarySyncLabel, summaryZonesOf } from '../../../watch-app/src/lib/summary-view.js'
 
 describe('summary duration', () => {
   it('reads whole minutes, never a fake stopwatch', () => {
@@ -89,4 +89,17 @@ describe('summary sync label', () => {
     // No journal entry / no sid on an old summary: stay conservative.
     expect(summarySyncLabel({})).toBe('已本地保存 · 离线待同步')
   })
+})
+
+it('formats positive recovery minutes and hides missing training effects', () => {
+  expect([0, 42, 120, 125].map(recoveryMinutes => summaryRecoveryLabel({ recoveryMinutes }))).toEqual(['', '42 分钟', '2 小时', '2 小时 5 分'])
+  expect(summaryEffectOf({ aerobicEffect: 0 })).toBeNull()
+  expect(summaryEffectOf({ anaerobicEffect: 3 })).toEqual({ aerobic: '--', anaerobic: '3.0' })
+})
+
+it('hides missing or empty zones and preserves zero rows alongside a recorded interval', () => {
+  expect(summaryZonesOf(null)).toEqual([])
+  expect(summaryZonesOf({ hrZones: [null, { zone: 'Z5', time: '0:00' }] })).toEqual([])
+  const rows = [5,4,3,2,1].map(z => ({ zone: 'Z' + z, time: z === 3 ? '3:20' : '0:00', fill: z === 3 ? '100%' : '0%' }))
+  expect(summaryZonesOf({ hrZones: rows })).toMatchObject(rows)
 })

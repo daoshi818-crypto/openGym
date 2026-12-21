@@ -126,8 +126,8 @@ describe('watch refresh and long-name behavior', () => {
     p.onReady()
     expect(scrollTo).toHaveBeenCalledWith({ index: 1, behavior: 'instant' })
     expect(ctx.loadState().exIdx).toBe(0)
-    p.onInit({ detailEx: 'NaN' }); expect(p.expanded).toBe(-1)
-    expect(watchSource('ExerciseList/index.ux')).toMatch(/\.full-name\s*\{[^}]*lines: 0/)
+    p.onInit({ detailEx: 'NaN' }); expect(p.expanded).toBe(0)
+    expect(watchSource('ExerciseList/index.ux')).toMatch(/\.exname\s*\{[^}]*lines: 0/)
   })
   it('opens the displayed next exercise when revisiting a completed exercise during rest', () => {
     const { p, router } = setup()

@@ -4,17 +4,17 @@ import { bindRuntime } from '../lib/runtime.js'
 // Official v1.4.5 SummaryScreen / SumStat / HrStat. Business receipt remains sid-specific.
 import storage from '@blueos.storage.storage'
 import router from '@blueos.app.appmanager.router'
-import { startServer, synchronizationStatus, isConnected } from '../lib/rpc.js'
-import { startSession, applySync } from '../lib/session.js'
-import { journalDelivery } from '../lib/close-journal.js'
+import { startServer, synchronizationStatus, isConnected, startSession, applySync, journalDelivery } from '../lib/app-api.js'
 import {
   summaryDurationLabel, summaryMinutesOf, summaryNameLabel, summarySetsLabel,
-  summaryVolumeOf, summaryHeartOf, summaryCaloriesOf, summarySyncLabel,
+  summaryVolumeOf, summaryHeartOf, summaryRecoveryLabel, summaryEffectOf, summaryCaloriesOf, summarySyncLabel, summaryZonesOf,
 } from '../lib/summary-view.js'
 
 export default {
   staticData: { rpcModel: { detach: null } },
   data: {
+    summaryZones: [], hasZones: false,
+    recoveryText: '', aerobicText: '', anaerobicText: '', hasEffect: false,
     blocks: [], summaryName: '', durationLabel: '', setsLabel: '', volumeText: '', volumeUnit: '', heartText: '', caloriesText: '',
     syncLabel: '',
     clockLabel: '',
@@ -45,6 +45,13 @@ export default {
     const volume = summaryVolumeOf(this.summary), heart = summaryHeartOf(this.summary)
     this.volumeText = volume && volume.text !== '0' ? volume.text : ''
     this.volumeUnit = volume ? volume.unit : ''
+    this.summaryZones = summaryZonesOf(this.summary)
+    this.hasZones = this.summaryZones.length > 0
+    this.recoveryText = summaryRecoveryLabel(this.summary)
+    const effect = summaryEffectOf(this.summary)
+    this.hasEffect = !!effect
+    this.aerobicText = effect?.aerobic || ''
+    this.anaerobicText = effect?.anaerobic || ''
     this.heartText = heart ? heart.text : ''
     this.caloriesText = summaryCaloriesOf(this.summary) || ''
     this.accentColor = typeof this.summary?.accent === 'string' && /^#[0-9a-f]{6}$/i.test(this.summary.accent) ? this.summary.accent : '#A3E635'
@@ -116,7 +123,47 @@ export default {
   },
 }
 </script>
-<template><div class="page"><list class="scroll" id="summary" touch-focusable="true"><list-item type="summary" class="summary-content"><div class="saved"><div class="check"><image class="saved-icon" src="/common/icons/wear-check-ink.svg" /></div><text class="saved-text">训练已保存</text></div><text class="workoutname">{{ summaryName }}</text><text class="label">时间</text><text class="duration">{{ durationLabel }}</text><div class="stats"><div class="stat pair-stat"><text class="label">组数</text><text class="stat-value">{{ setsLabel }}</text></div><div class="stat pair-stat" if="{{ volumeText }}"><text class="label">总量</text><text class="stat-value {{ volumeText.length + volumeUnit.length > 8 ? 'stat-compact' : '' }}">{{ volumeText }} {{ volumeUnit }}</text></div></div><div class="heart" if="{{ heartText }}"><text class="label">心率</text><text class="heart-value">{{ heartText }}</text></div><div class="stat" if="{{ caloriesText }}"><text class="label">估算热量</text><text class="stat-value">{{ caloriesText }} kcal</text></div><text class="sync">{{ syncLabel }}</text><input class="done" style="background-color: {{ accentColor }}; color: {{ accentInk }};" type="button" value="完成" onclick="onBack" /></list-item></list></div></template>
+<template><div class="page"><list class="scroll" id="summary" touch-focusable="true"><list-item type="summary" class="summary-content"><div class="saved"><div class="check"><image class="saved-icon" src="/common/icons/wear-check-ink.svg" /></div><text class="saved-text">训练已保存</text></div><text class="workoutname">{{ summaryName }}</text><text class="label">时间</text><text class="duration">{{ durationLabel }}</text><div class="stats"><div class="stat pair-stat"><text class="label">组数</text><text class="stat-value">{{ setsLabel }}</text></div><div class="stat pair-stat" if="{{ volumeText }}"><text class="label">总量</text><text class="stat-value {{ volumeText.length + volumeUnit.length > 8 ? 'stat-compact' : '' }}">{{ volumeText }} {{ volumeUnit }}</text></div></div><div class="heart" if="{{ heartText }}"><text class="label">心率</text><text class="heart-value">{{ heartText }}</text></div>
+<div class="effect-row" if="{{ hasEffect }}">
+  <div class="effect aerobic"><text class="label">有氧效果</text><text class="effect-value green">{{ aerobicText }}</text></div>
+  <div class="effect anaerobic"><text class="label">无氧效果</text><text class="effect-value orange">{{ anaerobicText }}</text></div>
+</div>
+<div class="recovery-card" if="{{ recoveryText }}"><text class="label">预计恢复</text><text class="effect-value">{{ recoveryText }}</text></div>
+<div class="stat" if="{{ caloriesText }}"><text class="label">估算热量</text><text class="stat-value">{{ caloriesText }} kcal</text></div>
+<div class="sum-zones" if="{{ hasZones }}">
+  <text class="zones-title">心率区间</text>
+  <div class="sum-zone {{ summaryZones[0].cls }}" if="{{ summaryZones.length > 0 }}">
+    <div class="sum-zone-fill" style="width: {{ summaryZones[0].fill }}; background-color: {{ summaryZones[0].color }};"></div>
+    <text class="sum-zone-name">{{ summaryZones[0].zone }}</text>
+    <text class="sum-zone-band">{{ summaryZones[0].band }}</text>
+    <text class="sum-zone-time">{{ summaryZones[0].time }}</text>
+  </div>
+  <div class="sum-zone {{ summaryZones[1].cls }}" if="{{ summaryZones.length > 1 }}">
+    <div class="sum-zone-fill" style="width: {{ summaryZones[1].fill }}; background-color: {{ summaryZones[1].color }};"></div>
+    <text class="sum-zone-name">{{ summaryZones[1].zone }}</text>
+    <text class="sum-zone-band">{{ summaryZones[1].band }}</text>
+    <text class="sum-zone-time">{{ summaryZones[1].time }}</text>
+  </div>
+  <div class="sum-zone {{ summaryZones[2].cls }}" if="{{ summaryZones.length > 2 }}">
+    <div class="sum-zone-fill" style="width: {{ summaryZones[2].fill }}; background-color: {{ summaryZones[2].color }};"></div>
+    <text class="sum-zone-name">{{ summaryZones[2].zone }}</text>
+    <text class="sum-zone-band">{{ summaryZones[2].band }}</text>
+    <text class="sum-zone-time">{{ summaryZones[2].time }}</text>
+  </div>
+  <div class="sum-zone {{ summaryZones[3].cls }}" if="{{ summaryZones.length > 3 }}">
+    <div class="sum-zone-fill" style="width: {{ summaryZones[3].fill }}; background-color: {{ summaryZones[3].color }};"></div>
+    <text class="sum-zone-name">{{ summaryZones[3].zone }}</text>
+    <text class="sum-zone-band">{{ summaryZones[3].band }}</text>
+    <text class="sum-zone-time">{{ summaryZones[3].time }}</text>
+  </div>
+  <div class="sum-zone {{ summaryZones[4].cls }}" if="{{ summaryZones.length > 4 }}">
+    <div class="sum-zone-fill" style="width: {{ summaryZones[4].fill }}; background-color: {{ summaryZones[4].color }};"></div>
+    <text class="sum-zone-name">{{ summaryZones[4].zone }}</text>
+    <text class="sum-zone-band">{{ summaryZones[4].band }}</text>
+    <text class="sum-zone-time">{{ summaryZones[4].time }}</text>
+  </div>
+</div>
+<text class="sync">{{ syncLabel }}</text><input class="done" style="background-color: {{ accentColor }}; color: {{ accentInk }};" type="button" value="完成" onclick="onBack" /></list-item></list></div></template>
 <style>
 /* Screens.kt SummaryScreen. Source dp/sp ×1.6; local estimated kcal is labelled honestly. */
 .page { width: 100%; height: 100%; background-color: #000000; flex-direction: column; align-items: center; }
@@ -134,8 +181,28 @@ export default {
 .stat-value { font-size: 26px; color: #FFFFFF; font-weight: bold; text-align: center; lines: 1; line-height: 38px; }
 .heart { width: 326px; flex-direction: column; align-items: center; margin-top: 4px; margin-bottom: 6px; padding-top: 6px; padding-bottom: 6px; border-radius: 16px; background-color: #1A1010; border-width: 1px; border-color: #381A1A; }
 .heart-value { width: 326px; font-size: 21px; color: #FF453A; text-align: center; lines: 2; line-height: 26px; }
+.sum-zones { width: 326px; flex-direction: column; margin-top: 8px; }
+.zones-title { color: #FFFFFF; font-size: 21px; font-weight: bold; margin-bottom: 8px; text-align: center; }
+.sum-zone { width: 326px; height: 44px; border-radius: 14px; flex-direction: row; align-items: center; margin-bottom: 5px; }
+.sum-zone-fill { position: absolute; left: 0px; top: 0px; height: 44px; border-radius: 14px; opacity: 0.5; }
+.sum-zone-name { width: 46px; margin-left: 14px; font-size: 20px; font-weight: bold; color: #FFFFFF; }
+.sum-zone-band { flex: 1; font-size: 19px; color: #FFFFFF; }
+.sum-zone-time { margin-right: 14px; font-size: 20px; font-weight: bold; color: #FFFFFF; }
+.zone-red { background-color: #380F0D; }
+.zone-orange { background-color: #382302; }
+.zone-yellow { background-color: #382F02; }
+.zone-green { background-color: #24330C; }
+.zone-teal { background-color: #0E2C31; }
 .sync { width: 326px; min-height: 38px; font-size: 19px; color: #8D8D93; text-align: center; lines: 3; margin-top: 6px; margin-bottom: 6px; line-height: 24px; }
 .done { width: 314px; height: 64px; border-radius: 32px; background-color: #A3E635; color: #0C0E12; font-size: 22px; font-weight: bold; margin-top: 6px; }
 .pair-stat { width: 148px; min-width: 148px; max-width: 148px; margin-left: 6px; margin-right: 6px; padding-top: 6px; padding-bottom: 6px; border-radius: 16px; background-color: #141416; border-width: 1px; border-color: #262629; }
 .stat-compact { font-size: 19px; }
+.effect-row { width: 326px; flex-direction: row; justify-content: space-between; margin-bottom: 8px; }
+.effect { width: 159px; height: 78px; border-radius: 16px; flex-direction: column; align-items: center; justify-content: center; }
+.aerobic { background-color: #132508; }
+.anaerobic { background-color: #271C0B; }
+.effect-value { font-size: 22px; font-weight: bold; color: #FFFFFF; }
+.green { color: #A3E635; }
+.orange { color: #FFB340; }
+.recovery-card { width: 326px; padding: 12px 16px; border-radius: 16px; background-color: #16171C; flex-direction: row; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 </style>

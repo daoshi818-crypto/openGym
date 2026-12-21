@@ -1,12 +1,40 @@
 import { isWarmupRow, isSideSet } from './workout-model.js'
 import { exOr } from './exercises.js'
-import { exerciseNameFor } from './i18n-core.js'
+import { exerciseNameFor, getLang } from './i18n-core.js'
 import { watchSidOf, elapsedMsOf } from './session-resume.js'
 import { effortOf, entryRoutineId } from './history.js'
 import { EFFORT_CAPABILITY } from '../../../watch-app/src/lib/effort-scale.js'
 import { watchLastTimeOf } from './watch-last-time.js'
 import { loadOf, MUSCLES } from './muscles.js'
 import { accentValue, accentPair, readableIn, cleanHex } from './accent.js'
+
+const CJK = /[\u4e00-\u9fff]/
+
+// Keep the mirror independent of store diffs. Rhino has no foreground dictionary.
+export function watchCheckpointOf(S, previousNames) {
+  const active = S?.active
+  if (!active?.entries?.length) return S
+  const names = { ...active.watchExerciseNames, ...previousNames }
+  for (const e of active.entries) {
+    const ex = S.customEx?.find(x => x.id === e.id) || exOr(e.id)
+    const localized = e.id ? exerciseNameFor(ex, false) : e.name
+    const old = [names[e.entryInstanceId], names[e.id]].find(name => CJK.test(name))
+    const name = old && !CJK.test(localized) ? old : localized
+    if (!name) continue
+    if (e.entryInstanceId) names[e.entryInstanceId] = name
+    if (e.id) names[e.id] = name
+  }
+  return { ...S, active: { ...active, watchExerciseNames: names } }
+}
+
+function resolveWatchExerciseName(S, e, ex, sourceWorkout) {
+  const live = e.id ? exerciseNameFor(ex, false) : (e.name || '')
+  const map = sourceWorkout?.watchExerciseNames || S?.active?.watchExerciseNames || S?.watchExerciseNames
+  const cached = (e.entryInstanceId && map?.[e.entryInstanceId]) || (e.id && map?.[e.id]) || ''
+  if (cached && (!live || (!CJK.test(live) && CJK.test(cached)) ||
+    (getLang() !== 'en' && live === ex?.n && cached !== ex?.n))) return cached
+  return live || cached || ''
+}
 
 /**
  * 活动条目只存 id；计划与重连快照必须和手机界面解析出相同名称。
@@ -22,7 +50,7 @@ export function watchExercisesOf(S, entries, { routineId = null, sourceWorkout =
     const muscles = Object.fromEntries(Object.entries(loadOf([{ id: e.id, ex, sets: 1 }]))
       .filter(([key, weight]) => MUSCLES.includes(key) && weight > 0)
       .map(([key, weight]) => [key, Math.round(weight * 100) / 100]))
-    return { id: e.id, entryInstanceId: e.entryInstanceId, weightUnit: S.unit || 'kg', setIds: rows.map(r => r.setId), name: e.id ? exerciseNameFor(ex, false) : e.name || '', sets: rows.length,
+    return { id: e.id, entryInstanceId: e.entryInstanceId, weightUnit: S.unit || 'kg', setIds: rows.map(r => r.setId), name: resolveWatchExerciseName(S, e, ex, sourceWorkout), sets: rows.length,
       reps: rows[0]?.sec != null ? rows[0].sec + '秒' : rows[0]?.r ?? rows[0]?.reps ?? '',
       restSec: e.target?.restSec > 0 ? e.target.restSec : S.restSec || 60, weight: rows[0]?.w ?? '',
       ...(e.sg ? { sg: String(e.sg).slice(0, 64) } : {}),

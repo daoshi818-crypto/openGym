@@ -13,7 +13,7 @@ function training(scale) {
   const { ctx } = watchPersistence()
   Object.assign(ctx, { ...protocol, console, Date })
   loadWatchModule('event-id', ctx, ['allocateEventIdentity', 'rememberEventAt'])
-  loadWatchModule('session', ctx, ['loadState', 'save', 'startSession', 'toggleSet', 'addRestTime', 'nextUndone', 'calories', 'setEffort'])
+  loadWatchModule('session', ctx, ['loadState', 'save', 'startSession', 'toggleSet', 'addSet', 'removeSet', 'addRestTime', 'nextUndone', 'calories', 'setEffort'])
   const s = ctx.startSession({ sid: 'gt1', name: '推日', exercises: [{ entryInstanceId: 'e', name: '卧推', sets: 4, reps: '8', weight: '62.5' }] })
   s.effortScale = scale; ctx.save(s)
   Object.assign(ctx, watchInteractionDeps, effort, { lastTimeView,
@@ -45,7 +45,7 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     const c = css('Workout')
     for (const token of ['#A3E635','#0C0E12','#1C1C1E','#2C2C2E','#162209','#FFD60A','#FF453A']) expect(c).toContain(token)
     expect(c).toContain('.primary-button { width: 216px; height: 64px') // Fit 390×450; retain official capsule.
-    expect(c).toContain('.rest-meta-pill')
+    expect(c).toContain('.countdown-warn')
     expect(c).toContain('.edit-bar')
   })
   it('binds both number cards and keeps keypad/cancel actions without a cascade switch', () => {
@@ -64,11 +64,13 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     expect(nav.children[1].action).toBe('onCurrentSetAction')
     expect(watchSource('Workout/index.ux')).not.toContain('class="set-dots"')
   })
-  it('keeps training and rest on one fixed page and lets Overview scroll natively', () => {
+  it('keeps training, rest and controls free of nested scrolling', () => {
     const all = nodes(tree('Workout'))
     const live = all.find(n => n.class === 'screen live-screen')
     expect(nodes(live).some(n => n.type === 'list')).toBe(false)
-    expect(all.some(n => n.class === 'overview-scroll' && n.type === 'list')).toBe(true)
+    const controls = nodes(all.find(n => n.class === 'screen overview-screen'))
+    expect(controls.some(n => n.type === 'list')).toBe(false)
+    expect(controls.filter(n => n.action).map(n => n.action)).toEqual(['askEnd','onPause','onControlAddSet','onControlRemoveSet','openExercises','toggleRestSound'])
   })
   it('has the official twelve-key layout, backspace, cancel arrow and save glyph', () => {
     const all = nodes(nodes(tree('Workout')).find(n => n.class === 'number-keypad'))
@@ -118,13 +120,11 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     swipe(-100); expect(p.pageIndex).toBe(0); expect(JSON.stringify(s.workout)).toBe(before)
     p.showCurrent(); expect(p.pageIndex).toBe(1)
   })
-  it('conditionally exposes Pulse/Zones and returns to numbers when HR becomes available', () => {
+  it('keeps exactly two metric pages even without HR and clamps both ends', () => {
     const {p}=training('none')
-    expect(p.metricPages.map(x=>x.key)).toEqual(['numbers','effort','muscles'])
-    p.stepMetrics(1); expect(p.metricKind).toBe('effort')
-    p.updateMetricPages(true)
-    expect(p.metricPages.map(x=>x.key)).toEqual(['numbers','pulse','effort','zones','muscles'])
-    expect(p.metricKind).toBe('numbers')
+    expect(p.metricPages.map(x=>x.key)).toEqual(['numbers','zones'])
+    p.stepMetrics(1); p.stepMetrics(1); expect(p.metricKind).toBe('zones')
+    p.stepMetrics(-1); p.stepMetrics(-1); expect(p.metricKind).toBe('numbers')
   })
   it('defers persisted downlinks behind another page instead of rebuilding hidden UI', () => {
     const {p}=training('none'); p.visible=false; p.refresh=vi.fn(); p.adoptSession=vi.fn()
@@ -135,7 +135,7 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     const {p}=training('none'); p.pageIndex=2; p.visible=false
     p.onRotation({delta:1}); expect(p.metricIndex).toBe(0)
     p.visible=true; p.onRotation({delta:1,state:3}); expect(p.metricIndex).toBe(0)
-    p.onRotation({delta:1}); expect(p.metricKind).toBe('effort')
+    p.onRotation({delta:1}); expect(p.metricKind).toBe('zones')
   })
   it('resumes from the paused primary without completing or undoing a row', () => {
     const {p}=training('none'); p.paused=true; p.onPause=vi.fn(); p.onComplete=vi.fn(); p.onUndo=vi.fn()
@@ -163,18 +163,13 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     p.confirmEnd()
     expect(p.saveEnd).toHaveBeenCalledOnce()
   })
-  it('opens the first group on a double tap of an Overview card', async () => {
-    const {p,ctx}=training('none'); ctx.replayPendingEvents=()=>{}
-    const s=ctx.loadState(); s.workout.exercises.push({entryInstanceId:'row',name:'划船',sets:2,reps:'10'})
-    s.workout.rows.push([{setId:'row-1',w:'30',r:'10',done:true}, {setId:'row-2',w:'30',r:'10',done:false}]);ctx.save(s);p.state=ctx.loadState();p.refresh()
+  it('opens the current exercise from controls without moving the cursor', () => {
+    const { p, ctx } = training('none')
+    ctx.router.push = vi.fn()
     p.setPageIndex(0)
-    p.tapOverviewExercise(p.overviewRows[1])
-    expect(p.pageIndex).toBe(0)
-    expect(p.overviewRows[1].expanded).toBe(true)
-    await p.tapOverviewExercise(p.overviewRows[1])
-    expect(ctx.loadState()).toMatchObject({ exIdx: 1, setIdx: 0 })
-    expect(p.pageIndex).toBe(1)
-    expect(ctx.loadState().pendingEdits.at(-1)).toMatchObject({t:'focus',entryInstanceId:'row',setId:'row-1'})
+    p.openExercises()
+    expect(ctx.router.push).toHaveBeenCalledWith({ uri: '/ExerciseList', params: { detailEx: '0' } })
+    expect(ctx.loadState()).toMatchObject({ exIdx: 0, setIdx: 0 })
   })
   it('bundles source-derived vectors without image scripts, fonts or external links', () => {
     const names=readdirSync(new URL('../../../watch-app/src/common/icons/',import.meta.url)).filter(n=>n.startsWith('wear-'))
@@ -186,7 +181,7 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     const src=watchSource('Workout/index.ux')
     for(const action of ['askAbandon','abandonEnd','openExercises','openEffort','confirmEffort','clearEffort']) expect(src).toContain('onclick="'+action+'"')
     expect(src).toContain("closeMode === 'abandon'")
-    for (const action of ['openLastEffort','onPause','openLast']) expect(src).not.toContain('onclick="'+action+'"')
+    for (const action of ['openLastEffort','openLast']) expect(src).not.toContain('onclick="'+action+'"')
     for (const action of ['openSetMenu','closeSetMenu','onMenuAddSet']) expect(src).toContain('onclick="'+action+'"')
     expect(src).toContain('onclick="onMenuRemoveSet(item)"')
     expect(src).not.toContain('class="flag"')
@@ -329,24 +324,28 @@ describe('v1.4.5 official square Wear UI contracts', () => {
     s.exIdx = 1; s.setIdx = 1; ctx.toggleSet(s, true)
     expect(ctx.nextUndone(s)).toEqual({ exIdx: 2, setIdx: 0 })
   })
-  it('expands sets inline on Overview screen and jumps directly to any tapped set', async () => {
-    const { p, ctx } = training('none')
+  it('removes the last unfinished set, preserves completed sets and reports committed additions', async () => {
+    const { p, ctx, s } = training('none')
     ctx.replayPendingEvents = () => {}
-    p.pageIndex = 0
-    expect(p.overviewRows[0].expanded).toBe(false)
-    expect(p.overviewRows[0].sets).toEqual([])
-    p.toggleOverviewEx(p.overviewRows[0])
-    expect(p.overviewRows[0].expanded).toBe(true)
-    expect(p.overviewRows[0].sets).toHaveLength(4)
-    expect(p.overviewRows[0].sets[2]).toMatchObject({ no: '#3', setIdx: 2 })
-    await p.jumpOverviewSet(p.overviewRows[0].sets[2])
-    expect(ctx.loadState().exIdx).toBe(0)
-    expect(ctx.loadState().setIdx).toBe(2)
-    expect(p.pageIndex).toBe(1)
-    expect(ctx.loadState().pendingEdits.at(-1)).toMatchObject({ t: 'focus', ex: 0, set: 3 })
-    p.toggleOverviewEx(p.overviewRows[0])
-    expect(p.overviewRows[0].expanded).toBe(false)
-    expect(p.overviewRows[0].sets).toEqual([])
+    ctx.crownTick = vi.fn()
+    p.visible = true
+    p.onMenuRemoveSet = vi.fn(async () => { p.setMenuNotice = '已删除第 3 组'; return true })
+    p.onMenuAddSet = vi.fn(async () => { p.setMenuNotice = '已添加第 4 组'; return true })
+    const rows = s.workout.rows[0]
+    rows[3].done = true
+    ctx.save(s)
+    p.refresh()
+    expect(p.canControlRemoveSet).toBe(true)
+    await p.onControlRemoveSet()
+    expect(p.controlNotice).toBe('已删第 3 组')
+    await p.onControlAddSet()
+    expect(p.ctrlAddSub).toMatch(/^当前 \d+ 组$/)
+    expect(p.controlNotice).toBe('已添加第 4 组')
+    expect(ctx.crownTick).toHaveBeenCalledTimes(2)
+    p.state.workout.rows[0].forEach(r => { r.done = true })
+    await p.onControlRemoveSet()
+    expect(p.controlNotice).toBe('仅剩 1 组或已全完成')
+    expect(ctx.crownTick).toHaveBeenCalledTimes(2)
   })
   it('persists RPE/RIR inside the atomic transaction and emits immediate V4 single-point effort events', async () => {
     const { p, ctx } = training('rpe')

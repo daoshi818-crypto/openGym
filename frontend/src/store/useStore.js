@@ -7,6 +7,7 @@ import { localTZ } from '../lib/format.js'
 import { rememberClose } from '../lib/watch-events.js'
 import { watchSidOf } from '../lib/session-resume.js'
 import { t } from '../lib/i18n.js'
+import { watchCheckpointOf } from '../lib/watch-workout.js'
 import { registerCustom, healCustomEx } from '../lib/exercises.js'
 import { DEMO, DEMO_SEEDED } from '../lib/demo.js'
 import { rememberDefaultLang } from '../lib/default-lang.js'
@@ -512,12 +513,17 @@ export const useStore = create((set, get) => {
       })
     }
   }
+  let mirrorNames = null
   const saveMirror = (strict = false) => {
     const write = mirrorQ.catch(() => {}).then(async () => {
       const owner = readOwner()
       for (;;) {
         const S = get().S
-        const pending = await nativeSave(S, { strict: true, owner: owner || '', cursor: nativeCursor })
+        const sid = S.active && watchSidOf(S.active)
+        const previous = sid && mirrorNames?.sid === sid && mirrorNames.owner === owner ? mirrorNames.names : null
+        const payload = watchCheckpointOf(S, previous)
+        mirrorNames = sid ? { owner, sid, names: payload.active.watchExerciseNames } : null
+        const pending = await nativeSave(payload, { strict: true, owner: owner || '', cursor: nativeCursor })
         if (owner !== readOwner()) return
         if (!pending) {
           await writeJsonFile(MIRROR_OWNER_FILE, { owner, ts: S._ts || 0 }, { strict })
