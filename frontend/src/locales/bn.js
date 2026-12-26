@@ -1,5 +1,14 @@
 // Bengali UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "মূল ব্যায়াম",
+  "Heaviest first": "সবচেয়ে ভারী আগে",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "তোমার কাছে গুরুত্বপূর্ণ সর্বোচ্চ {0}টি ব্যায়াম বাছো। কার্ডটি এগুলো দিয়েই খুলবে, আর এগুলো আগে থাকবে।",
+  "Customize": "কাস্টমাইজ করুন",
+  "Collapsed": "গুটানো",
+  "Hide": "লুকান",
+  "Totals": "মোট",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "বিভাগ",
   "Weight step": "ওজনের ধাপ",
   "Automatic": "স্বয়ংক্রিয়",
   "Each lift steps by its usual amount, a bigger one for legs.": "প্রতিটি লিফট তার স্বাভাবিক ধাপে বাড়ে, পায়ের জন্য একটু বড় ধাপে।",

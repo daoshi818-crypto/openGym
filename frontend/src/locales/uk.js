@@ -1,5 +1,14 @@
 // Ukrainian UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "Ключові вправи",
+  "Heaviest first": "Спершу найважча",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "Обери до {0} вправ, які тобі важливі. Картка відкриється на них, і вони будуть першими.",
+  "Customize": "Налаштувати",
+  "Collapsed": "Згорнута",
+  "Hide": "Сховати",
+  "Totals": "Підсумки",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "Розділи",
   "Weight step": "Крок ваги",
   "Automatic": "Автоматично",
   "Each lift steps by its usual amount, a bigger one for legs.": "Кожна вправа росте на свій звичний крок, ноги на більший.",

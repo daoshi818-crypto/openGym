@@ -63,6 +63,7 @@ import History from './views/History.jsx'
 import Library from './views/Library.jsx'
 import Muscles from './views/Muscles.jsx'
 import StructuralBalance from './views/StructuralBalance.jsx'
+import Tools from './views/Tools.jsx'
 import ProgressPhotos from './views/ProgressPhotos.jsx'
 import { SettingsRoute } from './views/Settings.jsx'
 import Admin from './views/Admin.jsx'
@@ -482,6 +483,7 @@ function Shell() {
               <Route path="/library" element={<Library />} />
               <Route path="/muscles" element={<Muscles />} />
               <Route path="/structural-balance" element={<StructuralBalance />} />
+              <Route path="/tools" element={<Tools />} />
               <Route path="/progress-photos" element={isOn(S, 'body') ? <ProgressPhotos /> : <Navigate to="/settings/modules" replace />} />
               <Route path="/measurements" element={isOn(S, 'body') ? <Measurements /> : <Navigate to="/settings/modules" replace />} />
               <Route path="/settings/modules" element={<ModulesPage />} />

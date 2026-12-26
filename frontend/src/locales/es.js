@@ -1,5 +1,14 @@
 // Spanish UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "Ejercicios clave",
+  "Heaviest first": "Primero el más pesado",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "Elige hasta {0} ejercicios que te importen. La tarjeta se abre con ellos y salen primero.",
+  "Customize": "Personalizar",
+  "Collapsed": "Plegada",
+  "Hide": "Ocultar",
+  "Totals": "Totales",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "Secciones",
   "Weight step": "Paso de peso",
   "Automatic": "Automático",
   "Each lift steps by its usual amount, a bigger one for legs.": "Cada ejercicio sube su paso habitual, las piernas uno mayor.",

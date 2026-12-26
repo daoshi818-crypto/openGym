@@ -1,5 +1,14 @@
 // Thai UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "ท่าหลัก",
+  "Heaviest first": "หนักสุดก่อน",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "เลือกท่าที่คุณสนใจได้สูงสุด {0} ท่า การ์ดจะเปิดที่ท่าเหล่านี้ และจะแสดงก่อน",
+  "Customize": "ปรับแต่ง",
+  "Collapsed": "ย่อไว้",
+  "Hide": "ซ่อน",
+  "Totals": "ยอดรวม",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "ส่วน",
   "Weight step": "ระยะเพิ่มน้ำหนัก",
   "Automatic": "อัตโนมัติ",
   "Each lift steps by its usual amount, a bigger one for legs.": "แต่ละท่าเพิ่มตามระยะปกติของมัน ท่าขาเพิ่มมากกว่า",

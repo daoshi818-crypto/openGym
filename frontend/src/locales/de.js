@@ -1,5 +1,14 @@
 // German UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "Kernübungen",
+  "Heaviest first": "Schwerste zuerst",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "Wähl bis zu {0} Übungen, die dir wichtig sind. Die Karte öffnet mit ihnen, und sie stehen oben.",
+  "Customize": "Anpassen",
+  "Collapsed": "Eingeklappt",
+  "Hide": "Ausblenden",
+  "Totals": "Summen",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "Bereiche",
   "Weight step": "Gewichtsschritt",
   "Automatic": "Automatisch",
   "Each lift steps by its usual amount, a bigger one for legs.": "Jede Übung steigt um ihren üblichen Schritt, Beine um einen größeren.",

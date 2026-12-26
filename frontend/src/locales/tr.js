@@ -1,5 +1,14 @@
 // Turkish UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "Ana hareketler",
+  "Heaviest first": "Önce en ağır",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "Önemsediğin en fazla {0} hareketi seç. Kart onlarla açılır ve önce onlar gelir.",
+  "Customize": "Özelleştir",
+  "Collapsed": "Daraltılmış",
+  "Hide": "Gizle",
+  "Totals": "Toplamlar",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "Bölümler",
   "Weight step": "Ağırlık adımı",
   "Automatic": "Otomatik",
   "Each lift steps by its usual amount, a bigger one for legs.": "Her hareket kendi olağan adımıyla artar, bacaklar daha büyük adımla.",

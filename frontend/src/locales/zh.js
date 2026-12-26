@@ -1,5 +1,14 @@
 // Simplified Chinese UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "核心动作",
+  "Heaviest first": "最重的在前",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "最多选 {0} 个你在意的动作。卡片会先显示它们，并排在最前面。",
+  "Customize": "自定义",
+  "Collapsed": "已折叠",
+  "Hide": "隐藏",
+  "Totals": "总计",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "板块",
   "Weight step": "重量步长",
   "Automatic": "自动",
   "Each lift steps by its usual amount, a bigger one for legs.": "每个动作按它惯常的步长增加，腿部动作步长更大。",

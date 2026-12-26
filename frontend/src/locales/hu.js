@@ -1,5 +1,14 @@
 // Hungarian UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "Kulcsgyakorlatok",
+  "Heaviest first": "A legnehezebb elöl",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "Válassz legfeljebb {0} gyakorlatot, ami fontos neked. A kártya ezekkel nyílik, és ezek jönnek elöl.",
+  "Customize": "Testreszabás",
+  "Collapsed": "Összecsukva",
+  "Hide": "Elrejtés",
+  "Totals": "Összesítők",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "Szakaszok",
   "Weight step": "Súlylépés",
   "Automatic": "Automatikus",
   "Each lift steps by its usual amount, a bigger one for legs.": "Minden gyakorlat a szokásos lépéssel nő, a láb nagyobbal.",

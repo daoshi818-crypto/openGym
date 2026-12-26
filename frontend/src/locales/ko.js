@@ -1,5 +1,14 @@
 // Korean UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "핵심 운동",
+  "Heaviest first": "무거운 순",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "중요한 운동을 최대 {0}개까지 고르세요. 카드가 그 운동으로 열리고, 맨 앞에 나와요.",
+  "Customize": "맞춤 설정",
+  "Collapsed": "접힘",
+  "Hide": "숨기기",
+  "Totals": "합계",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "섹션",
   "Weight step": "무게 단위",
   "Automatic": "자동",
   "Each lift steps by its usual amount, a bigger one for legs.": "운동마다 평소 단위로 올라가고, 하체는 더 크게 올라가요.",

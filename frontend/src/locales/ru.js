@@ -1,5 +1,14 @@
 // Russian UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "Ключевые упражнения",
+  "Heaviest first": "Сначала самое тяжёлое",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "Выберите до {0} упражнений, которые вам важны. Карточка откроется на них, и они будут первыми.",
+  "Customize": "Настроить",
+  "Collapsed": "Свёрнута",
+  "Hide": "Скрыть",
+  "Totals": "Итоги",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "Разделы",
   "Weight step": "Шаг веса",
   "Automatic": "Автоматически",
   "Each lift steps by its usual amount, a bigger one for legs.": "Каждое упражнение растёт на свой обычный шаг, ноги на больший.",

@@ -1,5 +1,14 @@
 // Arabic UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "التمارين الأساسية",
+  "Heaviest first": "الأثقل أولًا",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "اختر حتى {0} تمارين تهمّك. تفتح البطاقة عليها وتأتي أولًا.",
+  "Customize": "تخصيص",
+  "Collapsed": "مطوية",
+  "Hide": "إخفاء",
+  "Totals": "الإجماليات",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "الأقسام",
   "Weight step": "خطوة الوزن",
   "Automatic": "تلقائي",
   "Each lift steps by its usual amount, a bigger one for legs.": "كل تمرين يزيد بمقداره المعتاد، وبمقدار أكبر للأرجل.",

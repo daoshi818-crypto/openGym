@@ -1,5 +1,14 @@
 // Hindi UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Key lifts": "मुख्य एक्सरसाइज़",
+  "Heaviest first": "सबसे भारी पहले",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "अपनी पसंद की ज़्यादा से ज़्यादा {0} एक्सरसाइज़ चुनें। कार्ड इन्हीं पर खुलेगा, और ये सबसे ऊपर रहेंगी।",
+  "Customize": "अनुकूलित करें",
+  "Collapsed": "समेटा हुआ",
+  "Hide": "छिपाएँ",
+  "Totals": "कुल",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "सेक्शन",
   "Weight step": "वज़न का कदम",
   "Automatic": "अपने आप",
   "Each lift steps by its usual amount, a bigger one for legs.": "हर लिफ़्ट अपने सामान्य कदम से बढ़ती है, पैरों के लिए थोड़ा बड़ा।",

@@ -1,4 +1,13 @@
 export default {
+  "Key lifts": "核心動作",
+  "Heaviest first": "最重的在前",
+  "Pick up to {0} lifts you care about. The card opens on them, and they come first.": "最多選 {0} 個你在意的動作。卡片會先顯示它們，並排在最前面。",
+  "Customize": "自訂",
+  "Collapsed": "已摺疊",
+  "Hide": "隱藏",
+  "Totals": "總計",
+  "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.": "Show what you use, collapse what you rarely open and hide the rest. The arrows change the order.",
+  "Sections": "區塊",
   "Weight step": "重量級距",
   "Automatic": "自動",
   "Each lift steps by its usual amount, a bigger one for legs.": "每個動作按它慣常的級距增加，腿部動作級距更大。",
