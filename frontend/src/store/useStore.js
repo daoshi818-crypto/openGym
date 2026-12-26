@@ -36,6 +36,7 @@ import { DEFAULT_TEMPLATE_ID } from '../lib/structuralBalanceTemplates.js'
 import { WC_DEFAULT } from '../lib/workout-controls.js'
 import { sanitizeAccent } from '../lib/accent.js'
 import { registerExerciseAliases } from '../lib/exercise-aliases.js'
+import { pushSupported, disablePush } from '../lib/push.js'
 
 const KEY = 'gym_state_v1'
 // Where the saved copy stands with the server: the revision it descends from, and its own `_ts`
@@ -670,11 +671,15 @@ export const useStore = create((set, get) => {
     }
     meta.set(S, { base, owed: owed || !saved || (!!joined && storedOwed()) })
     if (!saved) saveOwed(true)
+    const prev = get()?.S
+    const workoutShape = a => !a ? '' : [a.start, a.rid || '', (a.entries || []).map(e => `${e.id}:${(e.sets || []).map(s => `${s.done ? 1 : 0}${s.sides ? (s.sides.L?.done ? 'L' : '') + (s.sides.R?.done ? 'R' : '') : ''}`).join('')}`).join('|')].join('#')
+    const workoutMoved = MOBILE && workoutShape(prev?.active) !== workoutShape(S.active)
+    const entryDeleted = MOBILE && (['workouts', 'routines', 'customEx', 'bodyweight', 'measurements', 'gymCards', 'equipProfiles', 'favEx'].some(k => (S[k]?.length || 0) < (prev?.[k]?.length || 0)) || (S.resetAt || 0) > (prev?.resetAt || 0))
     set({ S })
     // A copy that replaces the last one wholesale and keeps an older stamp — adopted from the
     // server — goes to the file at once. Until it does, the file holds the copy it replaced,
     // which looks newer, and a start in between would take that one back (restoreFromMirror).
-    if (MOBILE) nativePersist(!stamp)
+    if (MOBILE) nativePersist(!stamp || workoutMoved || entryDeleted)
     if (push && get().user) {
       // Before boot has pulled, the copy in hand may be older than the server's: a push now
       // would carry it with a stale (or no) baseRev. It waits for finishBoot.
@@ -771,6 +776,7 @@ export const useStore = create((set, get) => {
   // Take the server's copy as this device's own, timestamp and all (see persist).
   const adopt = (next, rev) => { persist(next, false, false); writeSync(rev, next._ts, next._wid); markOwed(false) }
 
+  let noGzip = false   // a gzipped push was refused this run: send plain from now on
   const doPush = async (tok, attempt = 0) => {
     const S = get().S
     const { base } = metaOf()
@@ -790,7 +796,22 @@ export const useStore = create((set, get) => {
     if (asReplace != null) { body.baseRev = asReplace.rev; if (asReplace.wid) body.baseWid = asReplace.wid }
     else if (!force && base) { body.baseRev = base.rev; if (base.wid) body.baseWid = base.wid }
     try {
-      const r = await api('/api/data', { method: 'PUT', body: JSON.stringify(body) })
+      // Gzipped only to a server that said it takes it (#1489). One that refuses the gzipped body
+      // anyway (a proxy that mangles it, a config read from a server this phone has since left)
+      // gets the same push plain right away, and plain for the rest of the run.
+      const gzip = !noGzip && !!get().config?.gzip_body
+      let r
+      try { r = await api('/api/data', { method: 'PUT', body: JSON.stringify(body), gzip }) }
+      catch (e) {
+        // An older server reads the gzip bytes as JSON and says `invalid json`; a proxy that
+        // broke them on the way gets `invalid gzip`; 415 is an encoding it does not take. A 403
+        // without openGym's JSON is a firewall that refuses the Content-Encoding header (#1947).
+        const refusedGzip = e?.status === 415 || (e?.status === 400 && /^invalid (json|gzip)$/.test(e?.data?.error || ''))
+          || (e?.status === 403 && typeof e?.data?.error !== 'string')
+        if (!gzip || !refusedGzip) throw e
+        noGzip = true
+        r = await api('/api/data', { method: 'PUT', body: JSON.stringify(body) })
+      }
       // Answered for an account or a server this device has left: none of it is this copy's.
       if (!isCurrent(tok)) return
       // A server from before revisions answers without one — then there is nothing to hold the
@@ -887,6 +908,7 @@ export const useStore = create((set, get) => {
     handedOver = true
     const user = get().user
     set({ ...(user && user.id !== owner ? { user: null } : {}), S })
+    stopTimers(true)
     // The copy in memory is no longer the one the requests in flight were made for.
     newSession()
     takeSaved()
@@ -1155,12 +1177,21 @@ export const useStore = create((set, get) => {
   // A sign-out ends the rest and the hold running on this device: the countdown must not go on
   // over the sign-in screen, or ring for an account that has left. Before the logout request,
   // while the session can still call the server push off. A hold hands back what it held first.
-  const stopTimers = async () => {
+  const stopTimers = async (discard = false) => {
     try {
       const ui = (await import('./useUI.js')).useUI.getState()
-      ui.abandonWork?.()
+      if (discard && ui.stopWork) ui.stopWork()
+      else ui.abandonWork?.()
       ui.stopRest?.()
+      ui.stopCountIn?.()
     } catch { /* no timers to stop */ }
+  }
+  // A signed-out browser must stop getting the account's reminders and rest alerts. Web only (the
+  // phones have no service worker), skipped where notifications were never allowed, and a failure
+  // never holds up the sign-out (a row whose browser side did go is pruned on the server's next send).
+  const dropPush = async () => {
+    if (MOBILE || !pushSupported() || Notification.permission !== 'granted') return
+    await Promise.race([disablePush().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1500))])
   }
 
   // Back on the server and account a forced sign-out or disconnect left: the kept changes are
@@ -1286,7 +1317,7 @@ export const useStore = create((set, get) => {
       releaseAdopt()
       const S = get().S
       const { base, owed } = metaOf()
-      if (!hasData(S) || (!owed && base && !localChanged(S))) {
+      if (!owed && !localChanged(S) && (!hasData(S) || base)) {
         takeServer()
         await applyStash()
         return { adopted: true, added: false, merged: false }
@@ -1599,6 +1630,7 @@ export const useStore = create((set, get) => {
       const server = read?.state || null
       const now = Math.max(Date.now(), highestStamp(cur) + 1, highestStamp(server) + 1, highestStamp(backup) + 1)
       const next = sanitizeAccent(Object.assign(clone(DEF), backup))
+      if (next.unit) next.unitSet = { at: now, convert: true }
       // A workout running here lives on this device only: no backup and no server copy holds it,
       // so the import keeps it (in the backup's unit). Only with none running does a backup taken
       // mid-workout bring its own session back. Both the replace and "Merge them in" dropped it.
@@ -1714,6 +1746,7 @@ export const useStore = create((set, get) => {
           seenOwner = u.id
           persist(restartedState(get().S), false)
           setSync({ pending: false, lastSynced: 0, lastError: null })
+          stopTimers(true)
         }
         // The mark, with the names of what this copy holds now (`pre`) — what the question is
         // about; whatever is logged later belongs to the account (runAdopt).
@@ -1766,6 +1799,7 @@ export const useStore = create((set, get) => {
       })
       return pushing
     },
+    saveNow: () => (MOBILE ? nativePersist(true) : Promise.resolve()),
     // Ask the server for its copy and settle the difference. Coalesced, and a push still waiting
     // in the debounce goes first — the server's answer is then the one that already includes it,
     // and the push itself is what catches a conflict.
@@ -1943,6 +1977,7 @@ export const useStore = create((set, get) => {
       if (!left.owed && !(await stashActive())) return { owed: true, count: 0, stashed: false }
       // The device is signed out either way. A request that did not get through leaves the cookie
       // behind, still valid, so the logout is owed until the server answers it (see boot).
+      await dropPush()
       try { await api('/api/logout', { method: 'POST', body: '{}' }) } catch (e) { if (!MOBILE) logoutOwed(true) }
       await clearLocalSession()
       return left.owed ? owedResult(left, { stashed: true }) : { owed: false }
@@ -1997,6 +2032,7 @@ export const useStore = create((set, get) => {
       if (left.owed && !force) return owedResult(left)
       await stopTimers()
       await api('/api/logout/all', { method: 'POST', body: '{}' })
+      await dropPush()   // the server dropped every row of the account; this ends the browser's side
       if (left.owed && !(await stashOwed())) return owedResult(left, { stashed: false })
       if (!left.owed && !(await stashActive())) return { owed: true, count: 0, stashed: false }
       await clearLocalSession()
@@ -2072,10 +2108,10 @@ export const useStore = create((set, get) => {
         const localMirror = saved && (!saved._nativeMirrorOwner || saved._nativeMirrorOwner === (readOwner() || ''))
         const pending = localMirror && saved._watchNative?.owner === (readOwner() || '')
         if (pending && hasData(S)) adoptNativeWatch(saved, readOwner())
-        else if (localMirror && (!hasData(S) || (saved._ts || 0) >= (S._ts || 0))) {
+        else if (localMirror && (!(S._ts > 0) || (saved._ts || 0) >= S._ts)) {
           if (pending) nativeCursor = saved._watchNative.id
           persist(sanitizeAccent(Object.assign(clone(DEF), stripNativeWatchMetadata(saved))), false, false)
-        } else if (hasData(S)) {
+        } else if (hasData(S) || S._ts > 0) {
           nativePersist(true)   // first run after an update from a file-less version: seed the mirror
         }
         if (get().user) {
@@ -2123,6 +2159,7 @@ export const useStore = create((set, get) => {
         if (logoutOwed()) { finishBoot(); return }
       }
       try {
+        if (cfg?.signed_in === false) throw Object.assign(new Error('not signed in'), { status: 401 })
         const me = await api('/api/me')
         if (!me.user?.id) throw Object.assign(new Error('no user'), { status: 200, code: 'bad-response' })
         get().setUser(me.user)

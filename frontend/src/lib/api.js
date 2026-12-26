@@ -83,8 +83,20 @@ async function request(url, init, ms) {
 // auth proxy's login page, a proxy that sends /api/* to the app's index.html. Reading it as {}
 // made a push look accepted by a server "from before revisions" — the change was marked synced
 // and dropped from the queue. It is an error, with the status it came with.
-async function exchange(url, init) {
-  const r = await fetch(url, init)
+export async function gzipInit(init) {
+  if (typeof CompressionStream !== 'function' || typeof init.body !== 'string') return init
+  try {
+    const stream = new Blob([init.body]).stream().pipeThrough(new CompressionStream('gzip'))
+    const body = new Uint8Array(await new Response(stream).arrayBuffer())
+    const headers = { ...init.headers, 'Content-Encoding': 'gzip' }
+    return { ...init, body, headers }
+  } catch { return init }
+}
+
+async function exchange(url, opts) {
+  const { gzip, ...init } = opts || {}
+  const sent = gzip ? await gzipInit(init) : init
+  const r = await fetch(url, sent)
   let data
   let parsed = true
   try { data = await r.json() } catch { parsed = false }
@@ -182,7 +194,7 @@ export async function apiBlob(path, { expectSize, idleMs = 30000, fetchImpl = gl
  * that is not the API's JSON (nginx's client_max_body_size, Cloudflare's 100 MB); 'timeout' after
  * `idleMs` without progress; no status at all when the network failed.
  */
-export function apiUpload(path, blob, mime, { onProgress, idleMs = 60000, XHR = globalThis.XMLHttpRequest } = {}) {
+export function apiUpload(path, blob, mime, { onProgress, idleMs = 60000, XHR = globalThis.XMLHttpRequest, headers = null } = {}) {
   if (MOBILE && !remoteBase) return Promise.reject(notPaired())
   return new Promise((resolve, reject) => {
     const xhr = new XHR()
@@ -192,6 +204,8 @@ export function apiUpload(path, blob, mime, { onProgress, idleMs = 60000, XHR = 
     xhr.open('PUT', mediaUrl(path))
     xhr.setRequestHeader('Content-Type', mime)
     for (const [k, v] of Object.entries(mediaHeaders())) xhr.setRequestHeader(k, v)
+    // The account the upload is meant for (GHSA-699c-6p5r-q574), and anything else the caller adds.
+    if (headers) for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v)
     if (xhr.upload) xhr.upload.onprogress = e => { arm(); if (onProgress && e.lengthComputable) onProgress(e.loaded, e.total) }
     xhr.onprogress = arm
     xhr.onload = () => {

@@ -42,6 +42,7 @@ import { Button, Check, Switch, Section, Row, SelectRow } from '../components/ui
 import CoachDebriefPicker from '../components/CoachDebriefPicker.jsx'
 import { selectionForWorkout, selectionLabel, resolveWorkoutRef, sortedWorkouts, resolveDebriefSelection } from '../lib/debrief-selection.js'
 import { workoutDetailSheet } from '../sheets.jsx'
+import { useCoachGate } from '../lib/use-coach-gate.js'
 import '../coach.css'
 
 export default function CoachChat() {
@@ -54,7 +55,8 @@ export default function CoachChat() {
   const storeReady = useStore(s => s.ready)
   const toast = useUI(s => s.toast)
   const openSheet = useUI(s => s.openSheet)
-  const { job, pending, cap, loading, lastError, last, refresh, maxMessageLen, isStale, lastSuccessfulAt } = useCoachStatus(true)
+  const gate = useCoachGate()
+  const { job, pending, cap, loading, lastError, last, refresh, maxMessageLen, isStale, lastSuccessfulAt } = useCoachStatus(gate.ok)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [reviewCommand, setReviewCommand] = useState(null)
@@ -67,15 +69,15 @@ export default function CoachChat() {
   const coachMode = coachLocal?.mode
   const debriefIntent = useUI(s => s.coachDebriefIntent)
 
-  const ok = coachAvailable(config, user, { demo: DEMO, mobile: MOBILE, coachMode })
+  const ok = gate.ok
   const ready = ok && hasConsent(S) && !!S.coach?.profile
   // Not before the store has loaded: a cold start straight on #/coach would otherwise read an
   // empty state, decide there is no consent, and bounce a consenting user into the intake.
   useEffect(() => {
-    if (!storeReady) return
+    if (!storeReady || !gate.known) return
     if (!ok) nav(MOBILE && debriefIntent ? '/coach/setup' : '/home', { replace: true })
     else if (!ready) nav('/coach/intake', { replace: true })
-  }, [storeReady, ok, ready])
+  }, [storeReady, gate.known, ok, ready])
 
   // A job that ends is either a proposal, "nothing to change", or a failure. The server tells
   // the client none of that directly — the job simply stops appearing — so the transition is
@@ -718,7 +720,8 @@ const kfmt = n => (n >= 10000 ? Math.round(n / 1000) + 'k' : fmtNum(n))
 
 function DebriefBody({ p, S }) {
   const w = p.workout || {}, snapshot = p.evidenceSnapshot
-  const openSheet = useUI(s => s.openSheet), toast = useUI(s => s.toast)
+  const openSheet = useUI(s => s.openSheet)
+  const gate = useCoachGate(), toast = useUI(s => s.toast)
   const score = Number.isFinite(p.score) ? Math.max(1, Math.min(10, p.score)) : null
   let changed = false
   if (p.scope?.version === 2) {

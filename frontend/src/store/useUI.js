@@ -582,6 +582,18 @@ export function restoreWork(now = Date.now()) {
 useUI.subscribe((s, prev) => { if (s.work !== prev.work && (!s.work || !prev.work || s.work.owner !== prev.work.owner || s.work.endsAt !== prev.work.endsAt || s.work.alerted !== prev.work.alerted)) saveWork(s.work) })
 restoreWork()
 
+// A workout finished, discarded, or cleared on account handover takes its timers with it (#1807).
+try {
+  useStore.subscribe?.((st, prev) => {
+    const ui = useUI.getState()
+    if (!st?.S?.active && ui.countIn) ui.stopCountIn?.()
+    if (prev?.S?.active && !st?.S?.active) {
+      if (ui.timer) ui.stopRest()
+      if (ui.work) ui.stopWork()
+    }
+  })
+} catch { /* a test's stand-in store */ }
+
 // Buttons on the rest notification (pause, ±15s, skip) change the countdown in the
 // service first, then mirror that into the in-app timer. skip ends it. Seconds round up, as the
 // notification's clock does, so a pause in the last half second still holds a second here.
