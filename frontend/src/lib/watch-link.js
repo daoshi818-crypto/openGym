@@ -590,6 +590,8 @@ function onNativeWatchEvent(ev, fromInbox = false) {
   try {
     if (!ev || (disconnectRequested && ['hello', 'link_probe_ack', 'STATE_SNAPSHOT', 'SESSION_ACCEPTED'].includes(ev.t))) return
     if (ev.t === 'REQUEST_START' && ev.protocolVersion === 4 && ev.v41 === true && typeof ev.requestId === 'string') {
+      const source = ev.sourceInstallationId || ev.installationId
+      if (disconnectRequested || !peerNegotiated || !targetReady() || !source || source !== peerId || source !== devices.read().selectedId) return
       try { remoteStartRequestHandler?.(String(ev.rid || ''), ev.requestId) }
       catch (error) { listenerError = 'remote start: ' + (error?.message || 'failed') }
       return

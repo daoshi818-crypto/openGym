@@ -1,3 +1,4 @@
+import { watchFields } from './watch-metrics.js';
 const isWarmup = s => s?.phase ? ['warmup','warm-up','warm_up'].includes(String(s.phase).trim().toLowerCase()) : s?.warmup === true;
 const number = v => Number.isFinite(Number(v)) && (typeof v === 'number' || typeof v === 'string') ? Number(v) : 0;
 export function debriefEvidence(payload) {
@@ -10,7 +11,7 @@ export function debriefEvidence(payload) {
       volume += vol;
       return { id: e.id, sets: done.length, volume: Math.round(vol), bestWeight: Math.max(0, ...done.map(s => number(s.w))) };
     });
-    return { ref: w.ref, id: w.id, d: w.d, name: w.name, minutes: w.minutes, sets, volume: Math.round(volume), prs: w.prs, lifts: lifts.slice(0, 100) };
+    return { ...watchFields(w.watchMetrics), ref: w.ref, id: w.id, d: w.d, name: w.name, minutes: w.minutes, sets, volume: Math.round(volume), prs: w.prs, lifts: lifts.slice(0, 100) };
   });
   return { version: 2, unit: payload.meta.unit, scope: payload.debriefScope, sessions,
     totals: { sessions: sessions.length, sets: sessions.reduce((n,s) => n+s.sets, 0), volume: sessions.reduce((n,s) => n+s.volume, 0) },

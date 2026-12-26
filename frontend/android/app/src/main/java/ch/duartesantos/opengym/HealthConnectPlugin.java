@@ -8,6 +8,9 @@ import androidx.activity.result.contract.ActivityResultContract;
 import androidx.health.connect.client.HealthConnectClient;
 import androidx.health.connect.client.PermissionController;
 import androidx.health.connect.client.records.ExerciseSessionRecord;
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord;
+import androidx.health.connect.client.records.HeartRateRecord;
+import androidx.health.connect.client.units.Energy;
 import androidx.health.connect.client.records.Record;
 import androidx.health.connect.client.records.WeightRecord;
 import androidx.health.connect.client.records.metadata.Metadata;
@@ -67,6 +70,8 @@ public class HealthConnectPlugin extends Plugin {
     // The literal permission names, as declared in AndroidManifest.xml.
     private static final String WRITE_EXERCISE = "android.permission.health.WRITE_EXERCISE";
     private static final String WRITE_WEIGHT = "android.permission.health.WRITE_WEIGHT";
+    private static final String WRITE_CALORIES = "android.permission.health.WRITE_ACTIVE_CALORIES_BURNED";
+    private static final String WRITE_HEART_RATE = "android.permission.health.WRITE_HEART_RATE";
     // Health Connect takes at most this many records in one insert.
     private static final int CHUNK = 500;
 
@@ -134,7 +139,11 @@ public class HealthConnectPlugin extends Plugin {
             return;
         }
         ActivityResultContract<Set<String>, Set<String>> contract = PermissionController.createRequestPermissionResultContract(PROVIDER);
-        Intent intent = contract.createIntent(getContext(), permissions());
+        // Optional grants must never gate ordinary exercise and weight sync.
+        Set<String> requested = permissions();
+        requested.add(WRITE_CALORIES);
+        requested.add(WRITE_HEART_RATE);
+        Intent intent = contract.createIntent(getContext(), requested);
         startActivityForResult(call, intent, "permissionsResult");
     }
 
@@ -185,6 +194,7 @@ public class HealthConnectPlugin extends Plugin {
                         Record record = session(value, version);
                         BuildersKt.runBlocking(EmptyCoroutineContext.INSTANCE,
                                 (scope, cont) -> client().insertRecords(Collections.singletonList(record), cont));
+                        writeWatchRecords(value, id, start, end, version);
                     } catch (SecurityException e) {
                         throw e;
                     } catch (Exception e) {
@@ -238,7 +248,10 @@ public class HealthConnectPlugin extends Plugin {
         JSArray weights = call.getArray("weights", new JSArray());
         worker.execute(() -> {
             try {
-                delete(ExerciseSessionRecord.class, ids(sessions));
+                List<String> sessionIds = ids(sessions);
+                delete(ExerciseSessionRecord.class, sessionIds);
+                deleteOptional(ActiveCaloriesBurnedRecord.class, "opengym:cal:", sessionIds);
+                deleteOptional(HeartRateRecord.class, "opengym:hr:", sessionIds);
                 delete(WeightRecord.class, ids(weights));
                 call.resolve();
             } catch (SecurityException e) {
@@ -268,6 +281,47 @@ public class HealthConnectPlugin extends Plugin {
         } catch (Exception e) {
             call.reject(e.getMessage(), "failed");
         }
+    }
+
+    private void writeWatchRecords(JSONObject value, String id, long from, long to, long version) {
+        if (!value.has("activeCaloriesKcal") && !value.has("heartRateSamples")) return;
+        Instant start = Instant.ofEpochMilli(from), end = Instant.ofEpochMilli(to);
+        try {
+            double kcal = value.optDouble("activeCaloriesKcal", Double.NaN);
+            if (kcal >= 0 && kcal <= 100000) {
+                Record calories = new ActiveCaloriesBurnedRecord(start, offsetAt(start), end, offsetAt(end),
+                        Energy.kilocalories(kcal), Metadata.manualEntry("opengym:cal:" + id, version));
+                BuildersKt.runBlocking(EmptyCoroutineContext.INSTANCE,
+                        (scope, cont) -> client().insertRecords(Collections.singletonList(calories), cont));
+            }
+        } catch (Exception | LinkageError ignored) { /* Optional grant or unsupported SDK. */ }
+        try {
+            org.json.JSONArray curve = value.optJSONArray("heartRateSamples");
+            if (curve == null) return;
+            List<HeartRateRecord.Sample> samples = new ArrayList<>();
+            long last = from - 1;
+            for (int i = 0; i < Math.min(120, curve.length()); i++) {
+                JSONObject point = curve.optJSONObject(i);
+                if (point == null) continue;
+                long time = point.optLong("time"), bpm = point.optLong("bpm");
+                if (time <= last || time > to || bpm < 1 || bpm > 300) continue;
+                samples.add(new HeartRateRecord.Sample(Instant.ofEpochMilli(time), bpm));
+                last = time;
+            }
+            if (samples.isEmpty()) return;
+            Record heart = new HeartRateRecord(start, offsetAt(start), end, offsetAt(end),
+                    samples, Metadata.manualEntry("opengym:hr:" + id, version));
+            BuildersKt.runBlocking(EmptyCoroutineContext.INSTANCE,
+                    (scope, cont) -> client().insertRecords(Collections.singletonList(heart), cont));
+        } catch (Exception | LinkageError ignored) { /* Independent of calories and exercise. */ }
+    }
+
+    private void deleteOptional(Class<? extends Record> type, String prefix, List<String> ids) {
+        try {
+            List<String> keys = new ArrayList<>();
+            for (String id : ids) keys.add(prefix + id);
+            delete(type, keys);
+        } catch (Exception | LinkageError ignored) { /* Optional permission may be revoked. */ }
     }
 
     private void delete(Class<? extends Record> type, List<String> clientIds) throws InterruptedException {

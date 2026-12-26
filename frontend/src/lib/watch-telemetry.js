@@ -68,7 +68,7 @@ export function applyWatchTelemetryToWorkout(workout, sid, rawReport) {
 export function applyWatchReportToState(S, sid, rawReport) {
   try {
     const candidates = [S?.active, ...(Array.isArray(S?.workouts) ? S.workouts : [])].filter(Boolean)
-    const workout = candidates.find(w => String(w.watchSid || w.sid || '') === String(sid) ||
+    const workout = candidates.find(w => String(w.watchSid || w.sid || w.start || '') === String(sid) ||
       (Array.isArray(w.watchSids) && w.watchSids.some(id => String(id) === String(sid))) ||
       !!w.watchSegments?.[sid])
     if (!workout) return { matched: false, workoutId: null }

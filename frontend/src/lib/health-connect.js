@@ -54,6 +54,7 @@ export function sessionRecord(w, { unit, nameOf, speedUnit }) {
   return {
     id: 'opengym-w-' + w.id,
     start, end,
+    ...watchRecords(w.watchTelemetry, start, end),
     type: sessionType(w),
     title: clip(String(w.name || '').trim()),
     notes: sessionNotes(w, { unit, nameOf, speedUnit }),
@@ -143,4 +144,22 @@ export function writtenIds(written = {}) {
     else if (was?.k === 'weight') out.weights.push(id)
   }
   return out
+}
+
+// Include measurements before planSync fingerprints the session so a late report
+// changes an already-exported workout. Keep sample times unique and ordered.
+function watchRecords(raw, start, end) {
+  if (!raw || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return {}
+  const fields = {}
+  if (Number.isFinite(raw.kcal) && raw.kcal >= 0 && raw.kcal <= 100000) fields.activeCaloriesKcal = raw.kcal
+  if (Array.isArray(raw.hrCurve)) {
+    const curve = raw.hrCurve.slice(0, Math.min(120, end - start + 1))
+    const samples = curve.flatMap((bpm, i) => {
+      if (!Number.isFinite(bpm) || bpm < 1 || bpm > 300) return []
+      const time = start + Math.round((end - start) * i / Math.max(1, curve.length - 1))
+      return [{ time, bpm: Math.round(bpm) }]
+    })
+    if (samples.length) fields.heartRateSamples = samples
+  }
+  return fields
 }

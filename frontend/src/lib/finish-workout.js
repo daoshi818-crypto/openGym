@@ -20,9 +20,10 @@ import { elapsedMsOf } from './session-resume.js'
 // it always was.
 function finishedRow(set) {
   if (!set) return set
-  const sideMarked = isSideSet(set) && (set.sides.L.weightOrigin != null || set.sides.R.weightOrigin != null)
-  if (set.planSec == null && set.weightOrigin == null && !sideMarked) return set
-  const { planSec, weightOrigin, ...rest } = set
+  const cleaned = Number.isFinite(set.hr) && set.hr > 0 && set.hr <= 300 ? { ...set, hr: Math.round(set.hr) } : set
+  const sideMarked = isSideSet(cleaned) && (cleaned.sides.L.weightOrigin != null || cleaned.sides.R.weightOrigin != null)
+  if (cleaned.planSec == null && cleaned.weightOrigin == null && !sideMarked) return cleaned
+  const { planSec, weightOrigin, ...rest } = cleaned
   if (sideMarked) {
     const side = ({ weightOrigin: _, ...kept }) => kept
     rest.sides = { ...rest.sides, L: side(rest.sides.L), R: side(rest.sides.R) }
@@ -189,6 +190,7 @@ export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snap
     } : {}),
     ...(active.watchSid ? { watchSid: active.watchSid,
       watchSids: [...new Set([...(active.watchSids || []), String(active.start), active.watchSid])] } : {}),
+    ...(active.watchTelemetry ? { watchTelemetry: active.watchTelemetry } : {}),
     ...(active.watchSegments ? { watchSegments: active.watchSegments,
       ...(workoutCaloriesOf(active).kcal != null ? { calories: workoutCaloriesOf(active).kcal, calorieSource: 'watch_estimate' } : {}) } : {}),
     routineIds,

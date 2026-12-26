@@ -1,5 +1,16 @@
 // Simplified Chinese UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  'Heart rate': '心率',
+  'Watch calories': '手表热量',
+  'Avg HR': '平均心率',
+  'Max HR': '最高心率',
+  'Min HR': '最低心率',
+  'Aerobic effect': '有氧效果',
+  'Anaerobic effect': '无氧效果',
+  'Training load': '训练负荷',
+  'Recovery time': '恢复时间',
+  'Fat burn': '燃脂占比',
+  '{0} h': '{0}小时',
   'Training calendar': '训练日历',
   'Trends': '趋势统计',
   'Training days': '训练天数',

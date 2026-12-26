@@ -2527,10 +2527,14 @@ function WorkoutDetail({ w, close }) {
   // curve it sits on, which is the question a past workout raises most often.
   const entryRow = (e, i) => {
     const ex = EXIDX[e.id]
+    const completed = (savedWorkout.entries?.[i] || e).sets.filter(hasCompletedWork)
     return <div key={i} className="row wd-ex" style={{ alignItems: 'flex-start' }} {...tappable(() => exerciseHistorySheet(e.id))}>
       {ex && <Thumb ex={ex} />}
       <div className="grow"><div className={`tt ${exerciseNameClass(ex)}`} style={{ fontWeight: 600 }}>{nameOf(e)} {w.prs && w.prs.includes(e.id) && <span className="pr"><Icon name="trophy" />PR</span>}</div>
-        <div className="ss">{e.sets.filter(hasCompletedWork).map(s => setLabel(e.id, s, e.target, speedUnitOf(st))).join('  ·  ') || t('no sets')}</div>
+        <div className="ss">{completed.length ? completed.map((set, index) =>
+          <span key={index}>{index > 0 && '  ·  '}{setLabel(e.id, set, e.target, speedUnitOf(st))}
+            {set.done && Number.isFinite(set.hr) && set.hr > 0 && <span className="set-hr">♥ {Math.round(set.hr)}</span>}
+          </span>) : t('no sets')}</div>
         {/* A note on one set (lib/set-notes.js) reads back here, under the session it belongs to:
             the workout screen edits it, the history has to show it again or it was never kept. */}
         {e.sets.some(s => setNoteOf(s)) && <div className="small dim" style={{ marginTop: 3 }}>
@@ -3395,10 +3399,11 @@ function CardioDone({ st, w }) {
   </div>
 }
 
-function FinishSummary({ w, prs, e1prs = [], close }) {
+function FinishSummary({ w, prs = [], e1prs = [], close }) {
   const coachEntry = useStore(s => MOBILE || coachAvailable(s.config, s.user, { demo: DEMO }))
   const st = useStore(s => s.S)
-  const saved = st.workouts.find(x => sameWorkout(x, w)) || w
+  const saved = useStore(s => w?.id != null ? s.S?.workouts?.find(x => x?.id === w.id) : null) || w
+  if (!saved) return <Button onClick={close}>{t('Close')}</Button>
   return <div style={{ textAlign: 'center', padding: '8px 0' }}>
     <div style={{ fontSize: 44, display: 'flex', justifyContent: 'center', color: 'var(--acc)', position: 'relative' }}><Icon name="trophy" /><SeasonDeco spot="finish" workout /></div>
 

@@ -139,3 +139,17 @@ describe('writtenIds', () => {
       .toEqual({ sessions: ['a'], weights: ['b'] })
   })
 })
+
+it('exports bounded watch samples and fingerprints late reports', () => {
+  const w = workout([strength])
+  const before = sessionRecord(w, { nameOf })
+  expect(before).not.toHaveProperty('activeCaloriesKcal')
+  expect(before).not.toHaveProperty('heartRateSamples')
+  w.watchTelemetry = { kcal: 210, hrCurve: [100, 110, 120] }
+  const after = sessionRecord(w, { nameOf })
+  expect(after.activeCaloriesKcal).toBe(210)
+  expect(after.heartRateSamples).toEqual([{ time: w.start, bpm: 100 }, { time: w.start + Math.round((w.end - w.start) / 2), bpm: 110 }, { time: w.end, bpm: 120 }])
+  expect(recordKey(after)).not.toBe(recordKey(before))
+  w.watchTelemetry.hrCurve = Array(500).fill(119)
+  expect(sessionRecord(w, { nameOf }).heartRateSamples).toHaveLength(120)
+})

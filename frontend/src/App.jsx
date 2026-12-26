@@ -9,7 +9,7 @@ import { HashRouter, Routes, Route, Navigate, useNavigate, useLocation, useNavig
 import { useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
 import { bindUI } from './components/ui.jsx'
-import { setWeightDecimals } from './lib/format.js'
+import { setWeightDecimals, todayISO } from './lib/format.js'
 import { accentValue, applyAccent } from './lib/accent.js'
 import { seasonAccent } from './lib/seasonal.js'
 import { setLang, useLang, baseLang } from './lib/i18n.js'
@@ -24,14 +24,14 @@ import { installViewportGuard } from './lib/viewport-guard.js'
 import { installChipDrag } from './lib/hchips.js'
 import { syncPushSubscription } from './lib/push.js'
 import { MOBILE, onAppActive, onAppForegroundChange } from './lib/mobile.js'
-import { bindWatchLifecycle, pushEndedToWatch, pushSyncToWatch, reconcileWatchEdits, pushAckToWatch, watchAvailable, connectWatch, onWatchConnection, watchConnection, discoverWatchDevices, probeWatchConnection, watchSessionPresenceReady, pushPhoneSessionPresence, preparePhoneWatchPresence } from './lib/watch-link.js'
-import { bindCurrentWorkoutWatchHandoff } from './lib/watch-current-workout.js'
+import { onRemoteStartRequest, bindWatchLifecycle, pushEndedToWatch, pushSyncToWatch, reconcileWatchEdits, pushAckToWatch, watchAvailable, connectWatch, onWatchConnection, watchConnection, discoverWatchDevices, probeWatchConnection, watchSessionPresenceReady, pushPhoneSessionPresence, preparePhoneWatchPresence } from './lib/watch-link.js'
+import { bindCurrentWorkoutWatchHandoff, startRemoteWatchHandoff } from './lib/watch-current-workout.js'
 import { createPhoneWatchPresence } from './lib/watch-phone-presence.js'
 import { sendToWatch, pushRestToWatch } from './lib/watch-link.js'
 import { restContextOf, restContextWire } from './lib/rest-context.js'
 import { watchSnapshotOf } from './lib/watch-workout.js'
 import { watchSidOf } from './lib/session-resume.js'
-import { effortOf } from './lib/history.js'
+import { effortOf, effectiveRoutines } from './lib/history.js'
 import { isWarmupRow } from './lib/workout-model.js'
 import { rememberClose } from './lib/watch-events.js'
 import { createDurableWatchLifecycle } from './lib/watch-commit.js'
@@ -202,7 +202,31 @@ function Shell() {
       void configureLiveWatch(config).catch(() => {})
       if (config.active) void refreshNative()
     }
-    const unbind = bindWatchLifecycle(receive, { getState: () => useStore.getState().S,
+    const todayRoutine = () => {
+      const routine = effectiveRoutines(useStore.getState().S, todayISO())[0]
+      if (!routine?.id || !Array.isArray(routine.ex)) return null
+      const rid = String(routine.id)
+      if (rid.length > 100) return null
+      const summary = { rid, name: String(routine.name || '').slice(0, 48), exCount: routine.ex.length,
+        setCount: routine.ex.reduce((n, ex) => n + Math.max(0, parseInt(ex?.sets, 10) || 0), 0) }
+      const encoder = new TextEncoder()
+      while (encoder.encode(JSON.stringify(summary)).length >= 300) {
+        if (!summary.name) return null
+        summary.name = summary.name.slice(0, -1)
+      }
+      return summary
+    }
+    const seen = new Set()
+    const offRemote = onRemoteStartRequest((rid, requestId) => {
+      if (!requestId || seen.has(requestId) || !watchConnection().canStartWorkout) return
+      seen.add(requestId)
+      if (seen.size > 64) seen.delete(seen.values().next().value)
+      if (useStore.getState().S.active || !rid || rid !== todayRoutine()?.rid) return
+      // The current-workout handoff observes the new phone session and owns START_SESSION.
+      startFlow([rid])
+      startRemoteWatchHandoff()
+    })
+    const unbind = bindWatchLifecycle(receive, { todayRoutine, getState: () => useStore.getState().S,
       update: fn => useStore.getState().update(fn), getTimer: () => useUI.getState().timer,
       checkpoint: () => useStore.getState().checkpointWatchState(), liveConfig, refreshNative, currentWorkoutOnly: true })
     const offStore = useStore.subscribe(updateRoute)
@@ -222,7 +246,7 @@ function Shell() {
       })
     })
     watchAvailable().then(result => { if (result.available) connectWatch() })
-    return () => { offStore(); offActive?.(); unbind(); receive.dispose(); void configureLiveWatch({ owner: liveConfig().owner, enabled: false }).catch(() => {}) }
+    return () => { offRemote(); offStore(); offActive?.(); unbind(); receive.dispose(); void configureLiveWatch({ owner: liveConfig().owner, enabled: false }).catch(() => {}) }
   }, [ready, watchOn])
   useEffect(() => {
     if (!MOBILE || !ready || !watchOn) return
