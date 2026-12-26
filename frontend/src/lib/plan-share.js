@@ -21,7 +21,8 @@ import { dbLoadOf } from './dumbbells.js'
 import { MAX_TRIPLE_SETS } from './progression.js'
 import { uid, todayISO, DAYN, weekOrder, weekStartOf, exCount } from './format.js'
 import { t, exerciseNameFor, exerciseNameClass, getLang, RTL_LANGS } from './i18n-core.js'
-import { convertWeight } from './units.js'
+import { convertStep, convertWeight } from './units.js'
+import { exUnitPin, withExUnit, viewTarget, exUnitOf } from './ex-unit.js'
 import { fmtSpeed, speedUnitOf } from './speed.js'
 import { MUSCLES, inMuscleOrder } from './muscles.js'
 import { normalizeAliases } from './exercise-aliases.js'
@@ -54,7 +55,7 @@ function convertedExercise(e, sourceUnit, destinationUnit) {
   const out = { ...e }
   if (out.weight != null) out.weight = convertWeight(out.weight, sourceUnit, destinationUnit)
   // A timed increment is seconds, not a load. Rep-mode increments are load overrides.
-  if (modeOf(out) === 'reps' && out.inc > 0) out.inc = convertWeight(out.inc, sourceUnit, destinationUnit)
+  if (modeOf(out) === 'reps' && out.inc > 0) out.inc = convertStep(out.inc, sourceUnit, destinationUnit, 2)
   if (Array.isArray(out.pyramidWeight)) out.pyramidWeight = out.pyramidWeight.map(w => (w > 0 ? convertWeight(w, sourceUnit, destinationUnit) : w))
   if (out.tm > 0) {
     out.tm = convertWeight(out.tm, sourceUnit, destinationUnit)
@@ -270,7 +271,10 @@ export function buildPlanBundle(S, name) {
   // written after are read the same way at the other end.
   const week = {}
   WEEK_DAYS.forEach(d => { if (S.week?.[d]?.length) week[d] = [].concat(S.week[d]) })
-  return { opengym_plan: PLAN_FMT, exported: todayISO(), name: name || '', unit, week, routines, customEx }
+  // The plan's exercises that are shown in a weight unit of their own (#657), so a shared lb
+  // machine arrives as one. The numbers stay in the file's `unit`; an older app skips the map.
+  const exUnit = Object.fromEntries([...usedIds].map(id => [id, exUnitPin(S, id)]).filter(([, u]) => u))
+  return { opengym_plan: PLAN_FMT, exported: todayISO(), name: name || '', unit, week, routines, customEx, ...(Object.keys(exUnit).length ? { exUnit } : {}) }
 }
 
 /**
@@ -319,10 +323,16 @@ export function parsePlan(raw, destinationUnit = 'kg') {
       return convertedExercise({ ...passthrough, ...engine, ...(sgGap ? { sgGap } : {}), ...(pyramid.length ? { pyramid } : {}), ...(pyramidRest.length ? { pyramidRest } : {}), ...(pyramidWeight.length ? { pyramidWeight } : {}), ...(warm ? { warmupSets: warm } : {}), ...warmChoice, ...(intens ? { intensifier: intens } : {}), ...(rest ? { restSec: rest } : {}), ...(warmRest ? { warmupRestSec: warmRest } : {}) }, sourceUnit || destination, destination)
     })
   }))
+  // Exercise units (#657): only kg or lb, and only for exercises the plan still holds.
+  const inPlan = new Set(routines.flatMap(r => r.ex.map(e => e.id)))
+  const exUnit = Object.fromEntries(Object.entries(data.exUnit && typeof data.exUnit === 'object' && !Array.isArray(data.exUnit) ? data.exUnit : {})
+    .map(([id, u]) => [known.has(id) ? id : canonicalExId(id), u])
+    .filter(([id, u]) => (u === 'kg' || u === 'lb') && inPlan.has(id)))
   return {
     name: (data.name || '').trim(),
     routines,
     week: data.week || {},
+    exUnit,
     customEx,
     dropped,
     routineCount: routines.length,
@@ -383,6 +393,13 @@ export function mergePlan(s, bundle, { schedule, idFor } = {}) {
       const ids = [].concat(val).map(oldId => ridMap[oldId]).filter(Boolean)
       if (ids.length) s.week[d] = ids
     })
+  }
+  // An exercise the plan shows in a unit of its own (#657) is pinned the same here, unless this
+  // profile already made its own choice for it.
+  for (const [id, u] of Object.entries(source.exUnit || {})) {
+    const nid = exIdMap[id] || canonicalExId(id)
+    if (s.exUnit && typeof s.exUnit === 'object' && s.exUnit[nid]) continue
+    s.exUnit = withExUnit(s.exUnit, nid, u)
   }
   // `ids`: the new routines' ids in the plan's order, for a caller that puts them in a rotation.
   return { routines: source.routines.length, ids: source.routines.map(r => ridMap[r.id]) }
@@ -450,16 +467,19 @@ function units(ex) {
 // The routine's own note (#1742), under its heading, as written.
 const noteHTML = r => (routineNoteOf(r) ? `<div class="r-note">${esc(routineNoteOf(r))}</div>` : '')
 
-function routineHTML(r, unit, { bare = false, speedUnit } = {}) {
+function routineHTML(r, unit, { bare = false, speedUnit, state } = {}) {
   const rows = units(r.ex).map(u => {
-    const items = u.map(e => {
+    const items = u.map(stored => {
+      // In the exercise's own weight unit when it has one (#657).
+      const e = state ? viewTarget(state, stored.id, stored) : stored
+      const exUnit = state ? exUnitOf(state, stored.id) : unit
       const ex = EXIDX[e.id]
       const name = ex ? exerciseNameFor(ex) : t('Unknown exercise')
       // Translated, and set apart by a real space: glued to the name, "capitalize" read the two as
       // one word and printed "Curlupper Legs".
       const part = ex && ex.bp && ex.bp !== 'cardio' ? ` <span class="part">${esc(t(ex.bp))}</span>` : ''
       const note = e.note ? `<div class="ex-note">${esc(e.note)}</div>` : ''
-      return `<div class="ex"><div class="ex-row"><div class="ex-n ${ex ? exerciseNameClass(ex) : ''}">${esc(name)}${part}</div><div class="ex-s">${esc(scheme(e, unit, speedUnit))}</div></div>${note}</div>`
+      return `<div class="ex"><div class="ex-row"><div class="ex-n ${ex ? exerciseNameClass(ex) : ''}">${esc(name)}${part}</div><div class="ex-s">${esc(scheme(e, exUnit, speedUnit))}</div></div>${note}</div>`
     }).join('')
     return u.length > 1
       ? `<div class="ss"><div class="ss-tag">${esc(t('Superset'))}</div><div class="ss-items">${items}</div></div>`
@@ -494,7 +514,7 @@ export function planPrintHTML(S, owner, { routineId } = {}) {
   const single = routineId ? (S.routines || []).find(r => r.id === routineId) || null : null
   const routines = routineId ? [single].filter(Boolean) : (S.routines || []).filter(r => r.ex && r.ex.length)
   const body = routines.length
-    ? routines.map(r => routineHTML(r, unit, { bare: !!single, speedUnit: speedUnitOf(S) })).join('')
+    ? routines.map(r => routineHTML(r, unit, { bare: !!single, speedUnit: speedUnitOf(S), state: S })).join('')
     : `<p class="none">${esc(t('No routines yet.'))}</p>`
   const title = single ? single.name : t('Weekly Training Plan')
   const sub = [single ? exCount(single.ex.length) : null, owner, todayISO()].filter(Boolean).map(esc).join(' · ')

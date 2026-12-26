@@ -14,9 +14,7 @@ const printedName = (ex, fallback) => ({ name: ex ? exerciseNameFor(ex) : fallba
 const countsWarmups = () => false
 import { esc, printShell, printDocument, probeMarks, paperDate } from './print-doc.js'
 import { reportData, workSetsOf } from './report.js'
-// This fork stores and displays all logged loads in the profile unit.
-const viewEntry = (_S, entry) => entry
-const exUnitTag = () => ''
+import { viewEntry, exUnitTag } from './ex-unit.js'
 
 /* ----------------------------------- pieces ----------------------------------- */
 
