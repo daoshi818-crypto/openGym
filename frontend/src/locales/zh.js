@@ -11,6 +11,8 @@ export default {
   'Recovery time': '恢复时间',
   'Fat burn': '燃脂占比',
   '{0} h': '{0}小时',
+  'Light up the screen at rest end': '休息结束时亮屏',
+  'Off keeps a locked phone dark. The buzz and the sound still come.': '关闭后锁屏手机保持黑屏，震动和声音照常。',
   'Training calendar': '训练日历',
   'Trends': '趋势统计',
   'Training days': '训练天数',

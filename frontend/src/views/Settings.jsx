@@ -656,6 +656,13 @@ export default function Settings({ page = null, find = null, via = null }) {
           <Row icon="sun" iconTint="var(--yellow)" title={t('Flash the screen')}>
             <Switch checked={!!S.timerFlash} onChange={v => update(s => { s.timerFlash = v })} />
           </Row>
+          {/* Android app (#1475): optionally keep a locked phone dark in a pocket when rest ends. */}
+          {MOBILE && android && (
+            <Row icon="sun" iconTint="var(--yellow)" title={t('Light up the screen at rest end')}
+              subtitle={t('Off keeps a locked phone dark. The buzz and the sound still come.')}>
+              <Switch aria-label={t('Light up the screen at rest end')} checked={S.restLightScreen !== false} onChange={v => update(s => { s.restLightScreen = v })} />
+            </Row>
+          )}
         </Section>
       </>
     },

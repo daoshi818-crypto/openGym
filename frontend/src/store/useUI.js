@@ -37,7 +37,7 @@ const bookRestEnd = (endsAt, totalSec, kind) => {
   const context = restContextWire(restContextOf(S, tm))
   // 进程重启后原生默认是卡片样式：每次开始休息前把用户选择的样式重新下发一次。
   setOverlayStyle(S.overlayStyle === 'ring' ? 'ring' : 'card')
-  armRestAlert(endsAt, { title: switching ? t('Switch sides') : t('Rest’s over. Next set!'), countdownTitle: switching ? t('Switch sides') : t('Rest'), totalSec, accent: accentValue(S), sound: !!S.sound, classic: restSoundOf(S) === 'classic', tone: restSoundOf(S), vibrate: S.vibrate !== false, alarmBuzz: S.vibrate !== false && !!S.vibrateOnSilent, restId: tm?.restId || '', context })
+  armRestAlert(endsAt, { title: switching ? t('Switch sides') : t('Rest’s over. Next set!'), countdownTitle: switching ? t('Switch sides') : t('Rest'), totalSec, accent: accentValue(S), sound: !!S.sound, classic: restSoundOf(S) === 'classic', tone: restSoundOf(S), vibrate: S.vibrate !== false, alarmBuzz: S.vibrate !== false && !!S.vibrateOnSilent, lightScreen: S.restLightScreen !== false, restId: tm?.restId || '', context })
     .then(ok => {
       // Only for the rest that asked: one skipped or moved since then has booked its own end.
       const tm = useUI.getState().timer
@@ -443,7 +443,13 @@ export const useUI = create((set, get) => ({
     const endsAt = Date.now() + total * 1000
     workDone = onDone
     pageHiddenAt = document.hidden ? Date.now() : null   // see startRest: a stale hide is not a catch-up
-    set({ work: { left: total, total, endsAt, label, overtime: useStore.getState().S.timedSetOvertime === true, ...(owner ? { owner } : {}) } })
+    // A hold started by hand books its end with the phone (#1824) so a locked phone rings when done.
+    const booked = MOBILE
+    set({ work: { left: total, total, endsAt, label, overtime: useStore.getState().S.timedSetOvertime === true, ...(owner ? { owner } : {}), ...(booked ? { booked: true } : {}) } })
+    if (booked) {
+      const S = useStore.getState().S
+      armRestAlert(endsAt, { title: label ? `${label} — ${t('Done')}` : t('Done'), countdownTitle: label || t('Hold'), totalSec: total, countdown: false, accent: accentValue(S), sound: !!S.sound, classic: restSoundOf(S) === 'classic', tone: restSoundOf(S), vibrate: S.vibrate !== false, alarmBuzz: S.vibrate !== false && !!S.vibrateOnSilent, lightScreen: S.restLightScreen !== false })
+    }
     runWork(set, get)
   },
   // The workout screen, back on a hold restored after a reload: `make(work)` gives it the handler
@@ -484,9 +490,11 @@ export const useUI = create((set, get) => ({
   },
   // Abandon without logging anything.
   stopWork() {
+    const wk = get().work
     stopWorkTicking()
     workDone = null
     set({ work: null })
+    if (wk?.booked && MOBILE) disarmRestAlert()
   }
 }))
 

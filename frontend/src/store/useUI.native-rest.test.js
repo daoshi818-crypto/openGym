@@ -232,3 +232,19 @@ describe('the notification’s own buttons', () => {
     expect(useUI.getState().timer).toBe(null)
   })
 })
+
+describe('a hold started by hand on a locked phone (#1824)', () => {
+  afterEach(() => { useUI.getState().stopWork() })
+  it('books its end with the phone and takes it back when stopped', () => {
+    armRestAlert.mockClear(); disarmRestAlert.mockClear()
+    const before = Date.now()
+    useUI.getState().startWork(45, 'Plank', () => {})
+    expect(armRestAlert).toHaveBeenCalledTimes(1)
+    const [at, opts] = armRestAlert.mock.calls[0]
+    expect(at).toBeGreaterThanOrEqual(before + 45_000)
+    expect(opts.title).toContain('Plank')
+    expect(opts.countdown).toBe(false)
+    useUI.getState().stopWork()
+    expect(disarmRestAlert).toHaveBeenCalled()
+  })
+})

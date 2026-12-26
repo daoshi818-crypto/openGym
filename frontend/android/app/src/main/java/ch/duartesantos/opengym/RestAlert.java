@@ -229,6 +229,15 @@ public final class RestAlert {
         new Thread(() -> fire(ctx, intent), "opengym-rest").start();
     }
 
+    /** Settings -> Light up the screen at rest end (#1475). Persisted so countdown/rebooked alarms respect it. */
+    static void setLightScreen(Context ctx, boolean on) {
+        ctx.getSharedPreferences(LAST_PREFS, Context.MODE_PRIVATE).edit().putBoolean("lightScreen", on).apply();
+    }
+
+    private static boolean lightScreen(Context ctx) {
+        return ctx.getSharedPreferences(LAST_PREFS, Context.MODE_PRIVATE).getBoolean("lightScreen", true);
+    }
+
     /** One alert per end: the countdown and an exact alarm reach the same end in the same instant. */
     private static synchronized boolean claim(long at, boolean appInFront) {
         return ledger.claimNative(at, appInFront);
@@ -266,7 +275,7 @@ public final class RestAlert {
                 if (inFront) stopCountdown(ctx);
                 return;
             }
-            pokeScreen(ctx);
+            if (lightScreen(ctx)) pokeScreen(ctx);
             boolean vibrate = intent.getBooleanExtra("vibrate", true);
             boolean alarmBuzz = vibrate && intent.getBooleanExtra("alarmBuzz", false);
             boolean shown = showNotification(ctx, intent, alarmBuzz);

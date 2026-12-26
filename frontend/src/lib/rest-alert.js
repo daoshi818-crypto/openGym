@@ -29,7 +29,7 @@ export function accentColors(key) {
   return { accent: argb(accent), ink: argb(ink) }
 }
 
-export function buildRestAlert({ at, title, countdownTitle, totalSec, accent, sound = true, classic = false, tone = null, vibrate = true, alarmBuzz = false, restId = '', context = '', now = Date.now() } = {}) {
+export function buildRestAlert({ at, title, countdownTitle, totalSec, accent, sound = true, classic = false, tone = null, vibrate = true, alarmBuzz = false, lightScreen = true, countdown = true, restId = '', context = '', now = Date.now() } = {}) {
   if (typeof at !== 'number' || !(at > now)) return null
   // Settings → Sound (#306): one of lib/sound.js REST_SOUNDS; without one, `classic` decides, as before.
   const kind = Object.hasOwn(REST_SOUNDS, tone) ? tone : classic === true ? 'classic' : 'chime'
@@ -64,6 +64,9 @@ export function buildRestAlert({ at, title, countdownTitle, totalSec, accent, so
     // Settings → "Vibrate when the phone is on silent" (#375): the end buzzes as an alarm, which
     // silent mode lets through, instead of through the notification channel, which it mutes.
     alarmBuzz: !!vibrate && !!alarmBuzz,
+    // Settings → "Light up the screen at rest end" (#1475): on unless turned off.
+    lightScreen: lightScreen !== false,
+    countdown: countdown !== false,
     localOnly: false,
     visibility: 'public',
     importance: 'high',

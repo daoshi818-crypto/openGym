@@ -10,6 +10,8 @@ export default {
   'Recovery time': '恢復時間',
   'Fat burn': '燃脂占比',
   '{0} h': '{0}小時',
+  'Light up the screen at rest end': '休息結束時亮屏',
+  'Off keeps a locked phone dark. The buzz and the sound still come.': '關閉後鎖屏手機保持黑屏，震動與聲音照常。',
   "Import from Health Connect": "從 Health Connect 匯入",
   "Importing workouts…": "正在匯入運動紀錄…",
   "Imported exercise sessions are saved to your openGym account.": "匯入的運動紀錄會儲存到你的 openGym 帳號。",
