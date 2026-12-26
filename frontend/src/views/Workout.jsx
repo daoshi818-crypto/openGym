@@ -28,7 +28,7 @@ import { pinState } from '../lib/queue.js'
 import { t, tn, exerciseNameFor, exerciseNameClass } from '../lib/i18n.js'
 import { api, beacon } from '../lib/api.js'
 import { pyramidRestFor, maxRecordAt, isPyramid, pyramidLabel } from '../lib/pyramid.js'
-import { insertionIndexAfterCurrentUnit, nextUnfinishedUnit, setProgressHighWater, supersetFlowStep, restAfterSet, restOnRecheck, restSecFor, warmupRestSecFor } from '../lib/supersetFlow.js'
+import { insertionIndexAfterCurrentUnit, nextUnfinishedUnit, setProgressHighWater, supersetFlowStep, restAfterSet, restOnRecheck, restSecFor, warmupRestSecFor, sideRestFor, ownSetRest } from '../lib/supersetFlow.js'
 import Media from '../components/Media.jsx'
 import WorkoutScrollAnchor from '../components/WorkoutScrollAnchor.jsx'
 import WorkoutChips from '../components/WorkoutChips.jsx'
@@ -827,8 +827,10 @@ export function setNumberAt(sets, i) {
   return s?.side ? Math.ceil(phaseNum / 2) : phaseNum
 }
 /** Removes set `i` of active entry `idx`, with an Undo on the toast. In a live session one set
- *  always stays (removeRowAt); the editor of a saved workout may take them all. */
-export function deleteActiveSet(idx, i, { editing = false } = {}) {
+ *  always stays (removeRowAt); the editor of a saved workout may take them all.
+ *  `onExerciseDone(idx)` runs when the removed set was the last one still open, so the exercise is
+ *  finished without another tick: the caller moves on the way a tick would. */
+export function deleteActiveSet(idx, i, { editing = false, onExerciseDone } = {}) {
   const A = useStore.getState().S.active
   const e = A?.entries?.[idx]
   const row = e?.sets?.[i]
@@ -855,6 +857,12 @@ export function deleteActiveSet(idx, i, { editing = false } = {}) {
   }, true)
   const msg = warm ? t('Warm-up gone.') : stopped ? t('Set {0} gone. Its timer stopped too.', n) : t('Set {0} gone.', n)
   ui.toast(msg, { action: t('Undo'), onAction: () => undoDeleteSet(token) })
+  // Only a live session, and only when an open set went and every one left is ticked: removing a
+  // ticked set from a finished exercise finishes nothing new.
+  if (!editing && token.rows.some(r => !r.done)) {
+    const left = useStore.getState().S.active?.entries?.[idx]?.sets
+    if (left?.length && left.every(x => x.done)) onExerciseDone?.(idx)
+  }
   return true
 }
 /** Puts a removed set back exactly as it was, at its old place in the same exercise. If the
@@ -1208,7 +1216,39 @@ function ActiveWorkout() {
         : row)
     }
   })
-  const removeSet = idx => mutEntry(idx, e => { e.sets = removeLastSet(e.sets) })
+  // Taking away the last set that was still open finishes the exercise, as ticking it would have:
+  // the marker moves on (a folding list, Focus), or the workout is complete when it was the last.
+  // Nothing was logged by the removal, so no rest starts and no record is cheered.
+  const exerciseDoneByRemoval = (idx, onFocusProgress) => {
+    const fresh = useStore.getState().S.active
+    if (!fresh || editing || !fresh.entries[idx]) return
+    const all = supersetUnits(fresh.entries)
+    const unit = all.find(u => u.includes(idx))
+    if (!unit) return
+    // A superset member whose partner still has sets to do: on to that partner, as a tick would.
+    // (No "logged" toast here: it would replace the removal's Undo.)
+    if (!unit.every(ui => fresh.entries[ui].sets.every(x => x.done))) {
+      const step = supersetFlowStep(fresh.entries, unit, idx)
+      if (step?.nextIdx != null) update(s => { if (s.active) s.active.cur = step.nextIdx })
+      onFocusProgress?.({ unitDone: false })
+      return
+    }
+    const next = nextUnfinishedUnit(fresh.entries, all, idx)
+    if (!next) { workoutCompleteSheet(); return }
+    if (collapseOn && unit.includes(fresh.cur)) {
+      revealCur.current = true
+      update(s => { if (s.active) s.active.cur = next[0] })
+    }
+    onFocusProgress?.({ unitDone: true })
+  }
+  const removeSet = idx => {
+    const rows = useStore.getState().S.active?.entries?.[idx]?.sets || []
+    // A timed per-side set is an L and an R row: the span is one set, open if either half is.
+    const [start, count] = setSpanAt(rows, rows.length - 1)
+    const open = rows.length > count && rows.slice(start, start + count).some(x => !x.done)
+    mutEntry(idx, e => { e.sets = removeLastSet(e.sets) })
+    if (open && !editing && (useStore.getState().S.active?.entries?.[idx]?.sets || []).every(x => x.done)) exerciseDoneByRemoval(idx)
+  }
   const addWarmup = idx => mutEntry(idx, e => {
     const m = modeOf({ ...(e.target || {}), id: e.id })
     // A warm-up of a dumbbell lift lands on a bell you own when the profile lists them (#376).
@@ -1216,7 +1256,7 @@ function ActiveWorkout() {
     e.sets = insertWarmupRow(e.sets, m, e.target || {}, ramp, barFloor(S, e.id))
   })
   // The set-number menu's Remove and the swipe both go through deleteActiveSet, Undo and all.
-  const removeSetAt = (idx, i) => deleteActiveSet(idx, i, { editing })
+  const removeSetAt = (idx, i, onFocusProgress) => deleteActiveSet(idx, i, { editing, onExerciseDone: k => exerciseDoneByRemoval(k, onFocusProgress) })
   const pairAt = (first, second) => update(s => {
     if (focusMode) focusPointerEpoch.current++
     s.active.entries = pairAdjacent(s.active.entries, first, second)
@@ -1372,7 +1412,7 @@ function ActiveWorkout() {
       if (id) pushRemoveSetToWatch(id, idx, a.entries[idx].sets.filter(r => !isWarmupRow(r)).length)
     },
     onAddWarmup: () => addWarmup(idx),
-    onRemoveSetAt: i => removeSetAt(idx, i),
+    onRemoveSetAt: (i, onFocusProgress) => removeSetAt(idx, i, onFocusProgress),
     onCopySetAt: i => copyActiveSet(idx, i),
     onStartTimed: (i, onFocusProgress) => startTimed(idx, i, onFocusProgress),
     onProgressionSettings: editing ? null : () => openProgressionSettings(idx),
@@ -1812,6 +1852,20 @@ function ActiveWorkout() {
     else if (exJustDone && cardioEntry) useUI.getState().toast(t('Cardio logged'))
     else if (exJustDone && m === 'time') useUI.getState().toast(t('Hold logged'))
 
+    // One side of a per-side reps set ticked, the other still to go: the set's own rest when it
+    // has one ("Rest after this set", #853), else the exercise's break between sides
+    // (sideRestFor); none otherwise, as before.
+    if (side && !checked) {
+      const sets = useStore.getState().S.active?.entries?.[idx]?.sets
+      const row = sets?.[i]
+      const other = side === 'L' ? 'R' : 'L'
+      if (row?.sides?.[side]?.done && !row.sides[other]?.done) {
+        const ownSec = ownSetRest(sets[setSpanAt(sets, i)[0]])
+        const pause = sideRestFor(useStore.getState().S.active.entries[idx].target, { timed: false, ownSec })
+        if (pause > 0) startRest(pause, idx, { kind: 'switch', forSet: i })
+      }
+    }
+
     // Only progress beyond this exercise's high-water mark may navigate or change rest. This
     // prevents an uncheck/re-check of finished work from replaying the flow side effects.
     const fresh = useStore.getState().S.active
@@ -1824,9 +1878,6 @@ function ActiveWorkout() {
       const freshUnitDone = freshUnit?.every(ui => fresh.entries[ui].sets.every(x => x.done))
       const nextUnit = freshUnitDone ? nextUnfinishedUnit(fresh.entries, freshUnits, idx) : null
       const freshWorkoutDone = freshUnitDone && !nextUnit
-      const restBeforeWarmup = nextUnit?.some(ui =>
-        fresh.entries[ui].sets.some(set => isWarmupRow(set) && !set.done),
-      )
       // The rest this set has earned: the exercise's own restSec when it set one, the global
       // timer when it did not, and the longest of the group's across a superset (issue #10).
       // Resolved once here so every branch below times the same break.
@@ -1843,7 +1894,8 @@ function ActiveWorkout() {
       // still the rest you are in, held on purpose, and a re-check leaves it as it is.
       if (!progress.isNew) {
         const rest = useUI.getState().timer
-        if (!restBeforeWarmup && restOnRecheck({ timerRunning: !!(rest && !rest.ready), unitDone: freshUnitDone, lastUnit: freshWorkoutDone })) startRest(restAfter, idx, { forSet: i })
+        const roundDone = !(freshUnit?.length > 1) || !!supersetFlowStep(fresh.entries, freshUnit, idx)?.roundDone
+        if (restOnRecheck({ timerRunning: !!(rest && !rest.ready), unitDone: freshUnitDone, lastUnit: freshWorkoutDone, roundDone })) startRest(restAfter, idx, { forSet: i })
         return
       }
 
@@ -1857,24 +1909,28 @@ function ActiveWorkout() {
         update(s => { if (s.active) s.active.cur = nextUnit[0] })
       }
 
+      const rows = fresh.entries[idx].sets
       // Between the two sides of one timed per-side set (a side plank's left, then its right):
       // a short "Switch sides" pause instead of the set's whole rest, which comes once both
-      // sides are held (owner's call). A rest switched Off stays off.
-      const rows = fresh.entries[idx].sets
+      // sides are held (owner's call). The set's own rest or the exercise's side rest applies
+      // first (#853); a rest switched Off stays off.
       const sideOf = r => r && !isWarmupRow(r) ? r.side : null
       const partner = sideOf(rows[i]) === 'L' && sideOf(rows[i + 1]) === 'R' ? rows[i + 1]
         : sideOf(rows[i]) === 'R' && sideOf(rows[i - 1]) === 'L' ? rows[i - 1] : null
-      if (m === 'time' && partner && !partner.done && restAfter > 0) {
-        startRest(Math.min(SWITCH_SIDES_SEC, restAfter), idx, { kind: 'switch', forSet: i })
+      const ownSec = ownSetRest(rows[setSpanAt(rows, i)[0]])
+      const pause = sideRestFor(fresh.entries[idx].target, { timed: true, restAfter, switchSec: SWITCH_SIDES_SEC, ownSec })
+      if (m === 'time' && partner && !partner.done && pause > 0) {
+        startRest(pause, idx, { kind: 'switch', forSet: i })
         return
       }
 
       // Singleton units are ordinary exercises: they rest between sets and after the closing
-      // one unless the next unit has an unfinished warm-up, and never enter superset navigation.
+      // one (also when the next exercise starts with warm-ups, #853), and never enter superset
+      // navigation.
       // stopRest() first so a rest that belongs after this set replaces the one that was running.
       if (freshUnitDone) stopRest()
       if (!freshUnit || freshUnit.length <= 1) {
-        if (!restBeforeWarmup && restAfterSet({ unitDone: freshUnitDone, lastUnit: freshWorkoutDone })) startRest(restAfter, idx, { forSet: i })
+        if (restAfterSet({ unitDone: freshUnitDone, lastUnit: freshWorkoutDone })) startRest(restAfter, idx, { forSet: i })
         onFocusProgress?.({ unitDone: freshUnitDone })
         return
       }
@@ -1882,7 +1938,7 @@ function ActiveWorkout() {
       const step = supersetFlowStep(fresh.entries, freshUnit, idx)
       if (!step) { onFocusProgress?.({ unitDone: freshUnitDone }); return }
       if (step.unitDone) {
-        if (nextUnit?.length && !restBeforeWarmup) startRest(restAfter, idx, { forSet: i })
+        if (nextUnit?.length) startRest(restAfter, idx, { forSet: i })
       } else {
         if (step.nextIdx != null) update(s => { if (s.active) s.active.cur = step.nextIdx })
         if (step.roundDone) startRest(restAfter, idx, { forSet: i })

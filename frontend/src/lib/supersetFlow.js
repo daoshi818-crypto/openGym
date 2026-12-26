@@ -120,6 +120,33 @@ export function warmupRestSecFor(entry, setIdx, workRestSec) {
   return own > 0 ? own : workRestSec
 }
 
+/**
+ * One set's own rest, picked from its set menu for this session, or null for none (#609).
+ * 0 is a real choice ("No timer"), so only a missing or broken field means "as the exercise".
+ */
+export function ownSetRest(row) {
+  const v = row?.restSec
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : null
+}
+
+/**
+ * The break between the two sides of one per-side set, or null for none. An exercise may set its
+ * own `sideRestSec` (optional). Without it nothing changes: a timed hold pauses `switchSec`
+ * (capped at the set's rest, and none with the rest switched off), and a reps set has no break
+ * between its sides, as before the field existed. `sideRestOff` is "no timer" for a hold that
+ * wants its switch pause gone but keeps its set rest (#636).
+ * `ownSec` is the set's own rest from its menu (ownSetRest, #609): given, it is this one set's
+ * pause between its sides too (0 = none), before anything the exercise says (#853).
+ */
+export function sideRestFor(target, { timed, restAfter, switchSec, ownSec = null }) {
+  if (typeof ownSec === 'number' && Number.isFinite(ownSec) && ownSec >= 0) return ownSec > 0 ? Math.round(ownSec) : null
+  if (target?.sideRestOff === true) return null
+  const own = Math.round(Number(target?.sideRestSec)) || 0
+  if (own > 0) return own
+  if (timed && restAfter > 0) return Math.min(switchSec, restAfter)
+  return null
+}
+
 // Decide where a newly completed superset set goes next. Spent members are skipped, including
 // across the wrap. A round ends when no later member in display order has work left; this makes
 // the last *active* member the boundary rather than blindly using the group's last array index.

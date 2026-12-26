@@ -142,6 +142,9 @@ export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snap
       // The superset the exercise was done in, so the history can show the pairing. Without it
       // the workout forgot at finish what it had been all session.
       ...(entry.sg ? { sg: entry.sg } : {}),
+      // The exercise(s) this one replaced in its slot (lib/active-exercise-swap.js): a swapped-out
+      // exercise was replaced, not skipped, so "didn't get to" (lib/leftovers.js) leaves it out.
+      ...(Array.isArray(entry.swapFrom) && entry.swapFrom.length ? { swapFrom: entry.swapFrom.map(String) } : {}),
     }
     const snapshot = typeof snapshotFor === 'function' ? snapshotFor(entry) : null
     if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) && Object.keys(snapshot).length) {

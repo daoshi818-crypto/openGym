@@ -217,6 +217,7 @@ const sideOf = value => {
   // per limb, exactly like the main set, so the same {type, drops, clusters} shape rides on the
   // side. Reuses the row-level helpers below (addDrop/dropsOf/…), which read this very shape.
   if (v.type === 'dropset' || v.type === 'restpause') out.type = v.type
+  if (v.act === true && v.type === 'restpause') out.act = true
   if (Array.isArray(v.drops)) out.drops = v.drops
   if (Array.isArray(v.clusters)) out.clusters = v.clusters
   return out
