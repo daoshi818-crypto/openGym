@@ -5,6 +5,32 @@ import storage from '@blueos.storage.storage'
 import { commitLocalClose, loadState, startSession, applySync, replacePlan, phoneConflict, recoverLocalClose, startServer, sendEvent, replayPendingEvents, resumePhoneConflict, canResolvePhoneConflict, isPhoneConnected } from '../lib/app-api.js'
 import { WATCH_VERSION } from '../lib/version.js'
 
+function installMemoryTestBridge() {
+  if (typeof globalThis !== 'object' || !globalThis) return
+  if (globalThis.__opengymMemoryTest) return
+  globalThis.__opengymMemoryTest = {
+    async send(packet) {
+      const result = await runtime().api?.simulatePhonePacket?.(packet)
+      const page = runtime().memoryTestPage
+      if (result?.ok && page) { page.readLocal(); page.openAvailableWorkout() }
+      console.info('[memory-test]', result)
+      return result
+    },
+    reset() {
+      const result = runtime().api?.resetMemoryTestSession?.()
+      const page = runtime().memoryTestPage
+      if (result?.ok && page) page.readLocal()
+      console.info('[memory-test]', result)
+      return result
+    },
+    status() {
+      const s = runtime().api?.loadState?.()
+      return { active: !!s?.active, sid: s?.sid || '', sessionOrigin: s?.sessionOrigin || '',
+        exercises: s?.workout?.exercises?.length || 0 }
+    },
+  }
+}
+
 export default {
   staticData: { linkOwner: { rpcDetach: null } },
   data: { version: WATCH_VERSION, status: '', workoutName: '', exerciseCount: 0, setCount: 0, canResume: false,
@@ -12,10 +38,12 @@ export default {
     sysAppAuthorized: false, accentColor: '#A3E635', accentInk: '#0C0E12' },
   onInit() {
     if (this.$app && this.$app.$def) bindRuntime(this.$app.$def)
+    installMemoryTestBridge()
+    runtime().memoryTestPage = this
     this.visible = true
     this.bindRpc()
     this.readLocal()
-    this.startLinkStatus()
+    this.startLinkStatus(false, false)
     this.checkSysAppAuth()
   },
   onReady() { this.ready = true; this.openAvailableWorkout() },
@@ -23,20 +51,21 @@ export default {
   onHide() { this.visible = false; this.navigating = false; clearInterval(this.linkTimer); this.linkTimer = null },
   onDestroy() {
     this.onHide()
+    if (runtime().memoryTestPage === this) runtime().memoryTestPage = null
     const owner = this.linkOwner || this
     if (typeof owner.rpcDetach === 'function') owner.rpcDetach()
     owner.rpcDetach = null
   },
-  startLinkStatus(reset = false) {
+  startLinkStatus(reset = false, allowKick = true) {
     clearInterval(this.linkTimer)
-    this.updatePhoneLink(reset)
+    this.updatePhoneLink(reset, allowKick)
     this.linkTimer = setInterval(() => this.updatePhoneLink(), 1000)
   },
-  updatePhoneLink(reset = false) {
+  updatePhoneLink(reset = false, allowKick = true) {
     const connected = isPhoneConnected(), label = connected ? '手机已连接' : '手机未连接'
     const recovered = connected && this.phoneLinkLabel !== label
     if (this.phoneLinkLabel !== label) this.phoneLinkLabel = label
-    if (!this.visible || this.canResume || this.conflict || this.navigating) return
+    if (!allowKick || !this.visible || this.canResume || this.conflict || this.navigating) return
     if (!reset && !recovered && this.lastKickAt != null && Date.now() - this.lastKickAt < 5000) return
     this.lastKickAt = Date.now()
     runtime().api?.kickConnection?.({ resetBackoff: reset || recovered, requestSync: true })
@@ -68,7 +97,7 @@ export default {
     router.replace({ uri: '/Workout' })
   },
   readLocal() {
-    const s = loadState()
+    const s = loadState() || { active: false }
     this.conflict = phoneConflict()
     this.conflictWaiting = !!this.conflict && (!s.active || !!s.closeIntent)
     if (this.conflictWaiting) this.conflictHint = '正在处理手表训练，等待手机确认…'

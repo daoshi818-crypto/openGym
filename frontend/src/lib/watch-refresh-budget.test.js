@@ -124,6 +124,8 @@ describe('watch refresh and long-name behavior', () => {
     const scrollTo = vi.fn()
     p.$element = id => ({ requestFocus() {}, scrollTo })
     p.onReady()
+    expect(scrollTo).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(40)
     expect(scrollTo).toHaveBeenCalledWith({ index: 1, behavior: 'instant' })
     expect(ctx.loadState().exIdx).toBe(0)
     p.onInit({ detailEx: 'NaN' }); expect(p.expanded).toBe(0)

@@ -33,6 +33,15 @@ const tree = page => sourceTemplate(watchSource(page + '/index.ux'))
 const css = page => watchSource(page + '/index.ux').match(/<style>([\s\S]*?)<\/style>/)[1]
 afterEach(() => vi.useRealTimers())
 describe('v1.4.5 official square Wear UI contracts', () => {
+  it('mounts the native music widget only on the fourth screen and releases it on exit', () => {
+    const { p } = training('none')
+    expect(p.musicWidgetSrc).toBe('')
+    p.setPageIndex(3)
+    expect(p.musicWidgetSrc).toContain('com.vivo.atommusic')
+    p.setPageIndex(1)
+    expect(p.musicWidgetSrc).toBe('')
+    expect(watchSource('Workout/index.ux')).toMatch(/<widget class="music-widget" if="\{\{ musicWidgetSrc \}\}" src="\{\{ musicWidgetSrc \}\}"><\/widget>/)
+  })
   it('keeps crown feedback manual and rotation sensitivity low', () => {
     expect(watchSource('Workout/index.ux')).toContain('vibration-effectEnabled="false" rotation-sensitivity="1"')
   })

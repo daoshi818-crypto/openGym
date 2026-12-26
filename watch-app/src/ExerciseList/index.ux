@@ -20,6 +20,7 @@ export default {
 
   onInit(params) {
     if (this.$app && this.$app.$def) bindRuntime(this.$app.$def)
+    this.visible = true
     const s = loadState()
     if (!s.active || !s.workout) { router.back(); return }
     this.stateOf(s)
@@ -30,6 +31,7 @@ export default {
     this.trailingTapBlockedUntil = 0
     this.navPending = false
     this.rebuild()
+    this.skipNextShowRebuild = true
   },
 
   onShow() {
@@ -40,13 +42,15 @@ export default {
     owner.exerciseTap = null
     this.trailingTapBlockedUntil = 0
     if (this.navPending) { this.navPending = false; router.replace({ uri: '/Workout' }); return }
+    if (this.skipNextShowRebuild) { this.skipNextShowRebuild = false; return }
     const s = loadState()
     if (!s.active || !s.workout) { router.replace({ uri: '/Index' }); return }
     this.stateOf(s)
     this.rebuild()
   },
 
-  onHide() { this.navPending = false; this.gestureOf(null); this.abandonArmed = false },
+  onHide() { this.navPending = false; this.gestureOf(null); this.abandonArmed = false; this.clearScrollTimer() },
+  onDestroy() { this.clearScrollTimer() },
 
   rebuild() {
     const s = this.stateOf()
@@ -104,9 +108,15 @@ export default {
   onReady() {
     this.focusPanel()
     if (this.expanded >= 0) {
-      try { this.$element('exercises').scrollTo({ index: this.expanded, behavior: 'instant' }) } catch (e) {}
+      this.clearScrollTimer()
+      this.scrollTimer = setTimeout(() => {
+        this.scrollTimer = null
+        if (this.visible === false) return
+        try { this.$element('exercises').scrollTo({ index: this.expanded, behavior: 'instant' }) } catch (e) {}
+      }, 32)
     }
   },
+  clearScrollTimer() { if (this.scrollTimer != null) clearTimeout(this.scrollTimer); this.scrollTimer = null },
   focusPanel() { try { this.$element('page').requestFocus(true) } catch (e) {} },
 
   // A fresh touch clears the guard against clicks and back events from a swipe.
@@ -187,12 +197,30 @@ export default {
     if (this.endOn || this.interactionBlocked()) return
     const idx = Number(index)
     if (!this.list[idx]) return
-    const expanded = this.expanded === idx ? -1 : idx
-    if (expanded >= 0 && !this.list[expanded].rows.length && this.list[expanded].totalCount) {
-      this.list[expanded].rows = this.exerciseRows(this.stateOf(), expanded)
+    const previous = this.expanded
+    const expanded = previous === idx ? -1 : idx
+    if (previous >= 0) {
+      const previousAt = this.listRows.findIndex(row => row.kind === 'exercise' && row.idx === previous)
+      if (previousAt >= 0) {
+        let end = previousAt + 1
+        while (end < this.listRows.length && this.listRows[end].kind === 'set-chunk') end++
+        this.listRows.splice(previousAt + 1, end - previousAt - 1)
+      }
     }
     this.expanded = expanded
-    this.updateListRows()
+    if (expanded >= 0) {
+      const item = this.list[expanded]
+      if (!item.rows.length && item.totalCount) item.rows = this.exerciseRows(this.stateOf(), expanded)
+      const at = this.listRows.findIndex(row => row.kind === 'exercise' && row.idx === expanded)
+      if (at >= 0) {
+        const chunks = []
+        for (let j = 0; j < item.rows.length; j += 2) {
+          const [c0, c1 = null] = item.rows.slice(j, j + 2)
+          chunks.push({ key: item.key + ':chunk:' + j, kind: 'set-chunk', c0, c1 })
+        }
+        this.listRows.splice(at + 1, 0, ...chunks)
+      }
+    }
   },
 
   tapExercise(item) {

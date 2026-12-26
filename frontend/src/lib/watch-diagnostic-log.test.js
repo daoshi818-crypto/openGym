@@ -9,6 +9,18 @@ function watch(disk = new Map()) {
 }
 afterEach(() => vi.useRealTimers())
 describe('bounded independent watch diagnostic journal', () => {
+  it('defers historical storage parsing until the first scheduled journal flush', async () => {
+    vi.useFakeTimers()
+    const disk = new Map([['watch_diagnostic_log_v1', { version: 1, events: [{ stage: 'old_event', at: 1 }], dropped: 2 }]])
+    const d = watch(disk), get = vi.spyOn(d.storage, 'getSync'), set = vi.spyOn(d.storage, 'set')
+    d.ctx.recordDiagnostic('app_start')
+    expect(get).not.toHaveBeenCalled()
+    expect(set).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(get).toHaveBeenCalledOnce()
+    expect(set).toHaveBeenCalledOnce()
+    expect(d.disk.get('watch_diagnostic_log_v1').events.map(event => event.stage)).toEqual(['old_event', 'app_start'])
+  })
   it('does not let phone page-sync traffic consume the reserved tap evidence', () => {
     vi.useFakeTimers(); const d = watch()
     d.ctx.recordDiagnostic('dot_queued', { setId: 'second' })

@@ -2,6 +2,7 @@ import { runtime } from './runtime.js'
 
 const LAUNCHER_PERM = ['com.vivo.launcher']
 const BADGE_APP_NAME = 'com.vivo.sportcoach'
+const MIN_PUBLISH_INTERVAL = 1100
 
 function eventFeature() {
   const shared = runtime()
@@ -59,13 +60,25 @@ function removeBadgeGuard() {
   r.watchfaceBadgeGuardId = null
 }
 
+function scheduleBadgePublish(r, delay) {
+  if (r.watchfaceBadgeRetryTimer != null || !r.badgeDesired || r.destroyed) return
+  r.watchfaceBadgeRetryTimer = setTimeout(() => {
+    r.watchfaceBadgeRetryTimer = null
+    if (r.badgeDesired && !r.destroyed) showWatchfaceBadge(r.badgePkg, { force: true })
+  }, Math.max(1, delay))
+}
+
 export function showWatchfaceBadge(pkg = 'com.zcode.gymtimer', options = {}) {
   const r = runtime()
   const now = Date.now()
   r.badgeDesired = true
   r.badgePkg = pkg
   ensureBadgeGuard()
-  if (!options.force && r.watchfaceBadgeShown && now - (r.watchfaceBadgeAt || 0) < 1000) return
+  const remaining = MIN_PUBLISH_INTERVAL - (now - (r.watchfaceBadgeAt || 0))
+  if (r.watchfaceBadgeShown && remaining > 0) {
+    if (options.force || Number(options.retryMs) > 0) scheduleBadgePublish(r, Math.max(remaining, Number(options.retryMs) || 0))
+    return
+  }
   r.watchfaceBadgeShown = true
   r.watchfaceBadgeAt = now
   publish('common.event.TEMPSTATUS_OPEN', {
@@ -78,13 +91,7 @@ export function showWatchfaceBadge(pkg = 'com.zcode.gymtimer', options = {}) {
       app: { package: pkg, param: { from: 'tempStatus' } },
     },
   })
-  if (Number(options.retryMs) > 0) {
-    clearTimer(r, 'watchfaceBadgeRetryTimer')
-    r.watchfaceBadgeRetryTimer = setTimeout(() => {
-      r.watchfaceBadgeRetryTimer = null
-      if (r.badgeDesired && !r.destroyed) showWatchfaceBadge(r.badgePkg, { force: true })
-    }, Number(options.retryMs))
-  }
+  if (Number(options.retryMs) > 0) scheduleBadgePublish(r, Math.max(MIN_PUBLISH_INTERVAL, Number(options.retryMs)))
 }
 
 export function hideWatchfaceBadge(options = {}) {

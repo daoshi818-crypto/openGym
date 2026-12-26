@@ -19,7 +19,7 @@ import { wireHash, wireBytes, acceptWireChunk, expandWireDelta, v4StateHash } fr
 //    日志重建 outbox，而不是依赖打烊前是否调用过 sendEvent。
 import interconnect from '@blueos.bluexlink.connectionManager'
 import storage from '@blueos.storage.storage'
-import { commitPhoneStart, commitPhoneSyncV4, commitLocalClose, loadState, buildSessionSummary, summaryEventOf, closeSession, save, stageSessionEvent, recoverLocalClose, commitWireSnapshot, reconcileCommittedSnapshot, phoneConflict, recordPhoneConflict, completePhoneConflict } from './session.js'
+import { blankState, commitPhoneStart, commitPhoneSyncV4, commitLocalClose, loadState, buildSessionSummary, summaryEventOf, closeSession, save, stageSessionEvent, recoverLocalClose, commitWireSnapshot, reconcileCommittedSnapshot, phoneConflict, recordPhoneConflict, completePhoneConflict } from './session.js'
 import { allocateEventIdentity, rememberEventAt } from './event-id.js'
 import { confirmPhoneSession, applyPhonePresence, isPhoneSessionLive, isV4PhoneSessionLive } from './session-presence.js'
 import { pendingSummaries, pendingCloseEvents, pendingEntry, journalEntry, prepareClose, releaseCandidate, markPhase, markEntry, markDelivered } from './close-journal.js'
@@ -365,6 +365,43 @@ function handleV4(msg) {
     }); return true
   }
   return false
+}
+
+// BlueOS Studio memory profiling helper. It feeds phone-shaped packets through
+// the same V4 handler used by RPC, while keeping the simulator independent of a
+// paired phone. Test session IDs are fenced so this cannot replace a real workout.
+export async function simulatePhonePacket(message) {
+  if (!message || !['START_SESSION', 'SYNC_STATE'].includes(message.t) ||
+      typeof message.sid !== 'string' || !message.sid.startsWith('memory-test-')) {
+    return { ok: false, reason: 'invalid_memory_test_packet' }
+  }
+  const r = rpcState()
+  const current = loadState()
+  if (message.t === 'START_SESSION' && current.active && current.sid !== message.sid) {
+    if (!String(current.sid || '').startsWith('memory-test-')) return { ok: false, reason: 'real_session_active' }
+    save(blankState())
+    if (loadState().active) return { ok: false, reason: 'test_reset_failed' }
+  }
+  const previousLink = { connected: r.connected, v4Ready: r.v4Ready, peerProtocol: r.peerProtocol,
+    linkEpoch: r.linkEpoch, ackEpoch: r.ackEpoch, lastPhoneAt: r.lastPhoneAt, connect: r.connect }
+  const epoch = 'memory-test:' + Date.now().toString(36)
+  r.connected = true; r.v4Ready = true; r.peerProtocol = 4; r.linkEpoch = epoch; r.ackEpoch = epoch; r.lastPhoneAt = Date.now(); r.connect = null
+  const packet = { ...message, protocolVersion: 4, linkEpoch: epoch }
+  try {
+    if (!handleV4(packet)) return { ok: false, reason: 'packet_not_handled' }
+    await r.lifecycleQueue
+    const state = loadState()
+    return state.active && state.sid === message.sid
+      ? { ok: true, type: message.t, sid: state.sid, active: true }
+      : { ok: false, reason: 'packet_rejected', active: !!state.active, sid: state.sid || '' }
+  } finally { Object.assign(r, previousLink) }
+}
+
+export function resetMemoryTestSession() {
+  const current = loadState()
+  if (!String(current.sid || '').startsWith('memory-test-')) return { ok: false, reason: 'not_a_test_session' }
+  save(blankState())
+  return loadState().active ? { ok: false, reason: 'test_reset_failed' } : { ok: true, active: false }
 }
 
 function resumeConnection() {

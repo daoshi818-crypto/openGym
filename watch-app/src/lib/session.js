@@ -57,8 +57,8 @@ function sameHrSession(a, b) {
 }
 // Counts, unlike wall-clock timestamps, distinguish samples in the same millisecond.
 function newerHr(a, b) { return (b?.count || 0) > (a?.count || 0) ? b : a }
-function latestHr(state) {
-  const stored = readStored(K_STATE, hrFields), buffered = runtime().sessionHr
+function latestHr(state, stored = readStored(K_STATE, hrFields)) {
+  const buffered = runtime().sessionHr
   let hr = state.hr || { sum: 0, count: 0, max: 0 }
   if (sameHrSession(state, stored)) hr = newerHr(hr, stored.hr)
   if (sameHrSession(state, buffered)) hr = newerHr(hr, buffered.hr)
@@ -110,7 +110,7 @@ export function loadState(projection) {
   if (projection === 'hr') {
     const s = readStored(K_STATE, hrFields)
     if (!s) return blankState()
-    s.hr = latestHr(s)
+    s.hr = latestHr(s, s)
     return s
   }
   if (runtime().sessionDraft) return runtime().sessionDraft

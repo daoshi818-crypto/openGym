@@ -292,10 +292,11 @@ const pageDefinition = {
   },
 
   onShow() {
-    this.musicWidgetSrc = MUSIC_WIDGET_URI
+    this.navigatingToSubpage = false
     this.logInteraction('page_show')
     this.resetInteraction()
     if (this.returnFromExercises) { this.returnFromExercises = false; this.setPageIndex(1) }
+    else this.musicWidgetSrc = MUSIC_WIDGET_URI
     this.visible = true
     this.screenOff = false
     this.cancelRestWake()
@@ -495,6 +496,7 @@ const pageDefinition = {
     if (this.navPending) return
     if (fromGesture !== true && this.interactionBlocked()) return
     this.navPending = true
+    this.navigatingToSubpage = true
     this.returnFromExercises = true
     this.clearFieldSelection()
     router.push({ uri: '/ExerciseList', params: { detailEx: String(this.stateOf()?.exIdx ?? 0) } })
@@ -503,11 +505,13 @@ const pageDefinition = {
     if (this.navPending || this.interactionBlocked()) return
     const completed = this.lastCompletedFromState(this.stateOf())
     this.navPending = true
+    this.navigatingToSubpage = true
     router.push({ uri: '/ExerciseList', params: { detailEx: String(completed ? completed.exIdx : this.stateOf().exIdx) } })
   },
   openNextExercise() {
     if (this.navPending || this.interactionBlocked() || this.nextExIdx < 0) return
     this.navPending = true
+    this.navigatingToSubpage = true
     router.push({ uri: '/ExerciseList', params: { detailEx: String(this.nextExIdx) } })
   },
 
@@ -593,7 +597,7 @@ const pageDefinition = {
     this.cancelCrownTap()
     this.clearControlNotice()
     const current = this.stateOf()
-    if (current?.active && !current.closeIntent) runtime().showWatchfaceBadge?.('com.zcode.gymtimer', { force: true, retryMs: 350 })
+    if (!this.navigatingToSubpage && current?.active && !current.closeIntent) runtime().showWatchfaceBadge?.('com.zcode.gymtimer', { force: true, retryMs: 350 })
     this.cancelCrownEnd()
     if (this.crownFocusTimer != null) clearTimeout(this.crownFocusTimer)
     this.crownFocusTimer = null
@@ -1456,7 +1460,7 @@ const pageDefinition = {
     if (!row) return
     const totalDoneCount = s.workout.rows.reduce((total, rows) => total + rows.filter(item => item.done).length, 0)
     runtime().recordSportSet?.(s.workout.exercises[exIdx], row,
-      Math.max(1, Math.round((row.at - (this.lastSportSetAt || s.startedAt || row.at)) / 1000)), totalDoneCount, s.weightUnit || 'kg')
+      Math.max(1, Math.round((row.at - (this.lastSportSetAt || s.startedAt || row.at)) / 1000)), totalDoneCount - 1, s.weightUnit || 'kg')
     this.lastSportSetAt = row.at
     // 评分归属必须在焦点前进之前捕获：完成后游标会去下一组，这里记住的是刚完成的这一组。
     this.effortEntryText = '未登记'
@@ -1552,7 +1556,7 @@ const pageDefinition = {
     row.at = Number(msg.at) || Date.now()
     const totalDoneCount = s.workout.rows.reduce((total, rows) => total + rows.filter(item => item.done).length, 0)
     runtime().recordSportSet?.(s.workout.exercises[msg.ex], row,
-      Math.max(1, Math.round((row.at - (this.lastSportSetAt || s.startedAt || row.at)) / 1000)), totalDoneCount, s.weightUnit || 'kg')
+      Math.max(1, Math.round((row.at - (this.lastSportSetAt || s.startedAt || row.at)) / 1000)), totalDoneCount - 1, s.weightUnit || 'kg')
     this.lastSportSetAt = row.at
     const next = nextUndoneFrom(s, Number(msg.ex), Number(msg.set) - 1)
     if (next) {
@@ -2234,11 +2238,11 @@ const pageDefinition = {
     const rawPct = totalSets > 0 ? Math.round(doneSets * 100 / totalSets) : 0
     this.setProp('overviewPercentLabel', rawPct + '%')
     this.setProp('overviewProgress', (totalSets > 0 ? (doneSets > 0 ? Math.max(4, rawPct) : 0) : 0) + '%')
-    this.setProp('nextOfficial', next ? s.workout.exercises[next.exIdx].name + '，第 ' + (next.setIdx + 1) + ' 组' : '所有组已完成')
+    this.setProp('nextOfficial', next ? (s.workout.exercises[next.exIdx]?.name || '') + '，第 ' + (next.setIdx + 1) + ' 组' : '所有组已完成')
     this.setProp('setProgressLabel', '完成 ' + doneSets + ' / 剩余 ' + Math.max(0, totalSets - doneSets) + ' 组')
     this.setProp('volumeLabel', this.formatVolume(completedVolume))
     this.setProp('restProgLabel', '完成 ' + doneSets + '/' + totalSets + ' 组')
-    this.setProp('restExerciseName', completed ? s.workout.exercises[completed.exIdx].name : this.exName)
+    this.setProp('restExerciseName', completed ? (s.workout.exercises[completed.exIdx]?.name || '') : this.exName)
     if (next) {
       const ne = s.workout.exercises[next.exIdx]
       const nr = s.workout.rows[next.exIdx][next.setIdx]
@@ -2246,13 +2250,13 @@ const pageDefinition = {
       const timed = ne && String(ne.reps || '').indexOf('秒') >= 0
       const r = nr && nr.r !== '' && nr.r != null ? nr.r + (timed ? '秒' : '次') : ''
       const nextTag = this.rowTag(nr)
-      this.nextTargetLabel = '下一组 · ' + ne.name
-      this.nextExerciseName = ne.name
+      this.nextTargetLabel = '下一组 · ' + (ne?.name || '')
+      this.nextExerciseName = ne?.name || ''
       this.nextSetLabel = (nextTag ? nextTag + ' · ' : '') + '第 ' + (next.setIdx + 1) + ' / ' + (s.workout.rows[next.exIdx] || []).length + ' 组'
       this.nextValuesLabel = w && r ? w + ' × ' + r : (w || r || '待填写')
       const compactVal = w && r ? w + '×' + r : (w || r || '')
       this.nextCompactMeta = (nextTag ? nextTag + ' ' : '') + (next.setIdx + 1) + '/' + (s.workout.rows[next.exIdx] || []).length + (compactVal ? ' · ' + compactVal : '')
-      this.nextLabel = next.exIdx !== (completed ? completed.exIdx : s.exIdx) ? '下一动作 · ' + ne.name : '下一组'
+      this.nextLabel = next.exIdx !== (completed ? completed.exIdx : s.exIdx) ? '下一动作 · ' + (ne?.name || '') : '下一组'
       this.nextDetails = '第 ' + (next.setIdx + 1) + ' / ' + (s.workout.rows[next.exIdx] || []).length + ' 组 · ' + (w && r ? w + ' × ' + r : (w || r || '待填写'))
     } else { this.nextLabel = '本次训练已完成'; this.nextExerciseName = '所有组已完成'; this.nextDetails = this.restProgLabel; this.nextTargetLabel = this.nextLabel; this.nextSetLabel = ''; this.nextValuesLabel = this.nextDetails; this.nextCompactMeta = this.restProgLabel }
 
@@ -2395,7 +2399,7 @@ const pageDefinition = {
       next = row && !row.done ? { exIdx: s.exIdx, setIdx: s.setIdx } : nextUndone(s)
     }
     this.updateOverviewView(s)
-    this.setProp('nextOfficial', next ? s.workout.exercises[next.exIdx].name + '，第 ' + (next.setIdx + 1) + ' 组' : '所有组已完成')
+    this.setProp('nextOfficial', next ? (s.workout.exercises[next.exIdx]?.name || '') + '，第 ' + (next.setIdx + 1) + ' 组' : '所有组已完成')
     this.updateMetricsView(s)
   },
   stepMetrics(d) {

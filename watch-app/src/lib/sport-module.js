@@ -184,6 +184,7 @@ function bindSportSession(session, sport) {
 }
 
 export function startSportModule(state) {
+  if (!state?.active || !state.sid) return false
   const shared = runtime()
   if (shared.sportModule?.sid === state?.sid && shared.sportModule?.active) return true
   if (shared.sportModulePending?.sid === state?.sid) return false
@@ -226,17 +227,16 @@ export function startSportModule(state) {
   return false
 }
 
-export function recordSportSet(exercise, row, durationSec, groupCount, unit) {
+export function recordSportSet(exercise, row, durationSec, groupIndex, unit) {
   const pending = runtime().sportModulePending
   const s = runtime().sportModule
   const key = row?.setId ? 'id:' + String(row.setId) : null
   if (key && (s?.recordedSetKeys?.has(key) || pending?.recordedSetKeys?.has(key))) return false
   if (key) (s?.active ? s : pending)?.recordedSetKeys?.add(key)
   if (!s?.active) {
-    if (pending?.sid) { pending.pendingSets.push([exercise, row, durationSec, groupCount, unit]); return true }
+    if (pending?.sid) { pending.pendingSets.push([exercise, row, durationSec, groupIndex, unit]); return true }
     return false
   }
-  if (pending?.sid) { pending.pendingSets.push([exercise, row, durationSec, groupCount, unit]); return true }
   const rawW = Number(row?.w)
   const rawR = Number(row?.r)
   return call(s.sport, 'jni_sportPowerfulAction', {
@@ -245,7 +245,7 @@ export function recordSportSet(exercise, row, durationSec, groupCount, unit) {
     weightType: unit === 'lb' ? 1 : 0,
     repeat: Number.isFinite(rawR) && rawR > 0 ? Math.round(rawR) : -1,
     duts: Math.max(0, Math.round(durationSec || 0)),
-    groups: groupCount || 1,
+    groups: Number.isFinite(groupIndex) ? Math.max(0, Math.round(groupIndex)) : 0,
   }) !== undefined
 }
 
@@ -290,7 +290,10 @@ export function finishSportModule(options = {}) {
     }
     const effect = value => {
       if (!value || value > 50) return null
-      return Math.round(value > 5 ? value : value * 10) / 10 || null
+      // GT1/GT2 firmware stores aerobic/anaerobic training effect as x10 integers (e.g. 4 -> 0.4, 32 -> 3.2).
+      // Preserve explicit decimal inputs (e.g. 2.4) while scaling integer firmware values by 1/10.
+      const scaled = Number.isInteger(value) ? value / 10 : value
+      return Math.round(scaled * 10) / 10 || null
     }
     const seconds = positive('recovery_time_sec')
     const recovery = positive('recovery_time', 'recoveryTime')

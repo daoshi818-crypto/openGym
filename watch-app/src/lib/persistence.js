@@ -79,8 +79,9 @@ export function readStored(key, fields) {
 export function writeStored(key, value) {
   const state = data()
   const before = state.queues[key]?.atomic ? readStored(key) : null
-  state.values[key] = clone(value)
-  if (state.queues[key]?.atomic) state.queues[key].atomic.overlays.push({ before, value: clone(value) })
+  const snapshot = clone(value)
+  state.values[key] = snapshot
+  if (state.queues[key]?.atomic) state.queues[key].atomic.overlays.push({ before, value: snapshot })
   state.revisions[key] = (state.revisions[key] || 0) + 1
   const q = state.queues[key] ||= { busy: false, dirty: false, confirmed: 0, waiters: [] }
   q.dirty = true

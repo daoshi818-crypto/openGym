@@ -30,16 +30,26 @@ function journal() {
   const r = runtime()
   if (r.destroyed) throw new Error('app_destroyed')
   if (!r.diagnosticLog) {
-    let saved
-    try { saved = storage.getSync({ key: KEY }) } catch { /* Optional diagnostics only. */ }
-    const events = Array.isArray(saved?.events) ? saved.events.slice(-MAX_EVENTS).map(e => clean(e.stage, e, e.at)) : []
-    const sizes = events.map(e => wireBytes(JSON.stringify(e)) + 1)
-    r.diagnosticLog = { events, sizes, bytes: sizes.reduce((n, size) => n + size, 2), serial: 0, persisted: 0, timer: null, writing: false, lastWriteAt: null,
-      dropped: Number.isSafeInteger(saved?.dropped) && saved.dropped >= 0 ? saved.dropped : 0,
-      droppedInteractions: Number.isSafeInteger(saved?.droppedInteractions) && saved.droppedInteractions >= 0 ? saved.droppedInteractions : 0,
+    r.diagnosticLog = { events: [], sizes: [], bytes: 2, serial: 0, persisted: 0, timer: null, writing: false, lastWriteAt: null,
+      historyLoaded: false, dropped: 0, droppedInteractions: 0,
       failed: false, boot: Date.now().toString(36) + Math.random().toString(36).slice(2, 7) }
   }
   return r.diagnosticLog
+}
+function loadHistory(j) {
+  if (j.historyLoaded) return
+  j.historyLoaded = true
+  const dropped = j.dropped, droppedInteractions = j.droppedInteractions
+  let saved
+  try { saved = storage.getSync({ key: KEY }) } catch { return }
+  const history = Array.isArray(saved?.events) ? saved.events.slice(-MAX_EVENTS).map(e => clean(e.stage, e, e.at)) : []
+  const current = j.events
+  j.events = history.concat(current)
+  j.sizes = j.events.map(e => wireBytes(JSON.stringify(e)) + 1)
+  j.bytes = j.sizes.reduce((n, size) => n + size, 2)
+  j.dropped = dropped + (Number.isSafeInteger(saved?.dropped) && saved.dropped >= 0 ? saved.dropped : 0)
+  j.droppedInteractions = droppedInteractions + (Number.isSafeInteger(saved?.droppedInteractions) && saved.droppedInteractions >= 0 ? saved.droppedInteractions : 0)
+  trim(j)
 }
 function clean(stage, data = {}, at = Date.now()) {
   const e = { at: Number.isFinite(at) ? at : Date.now(), stage: String(stage || '').slice(0, 40) }
@@ -75,7 +85,9 @@ export function recordDiagnostic(stage, data = {}) {
 export function flushDiagnosticLog() {
   try {
     const j = journal()
-    if (j.writing || j.failed || j.persisted === j.serial) return
+    if (j.writing || j.failed) return
+    if (!j.historyLoaded) loadHistory(j)
+    if (j.persisted === j.serial) return
     if (j.lastWriteAt != null && Date.now() - j.lastWriteAt < 1000) { schedule(j); return }
     if (j.timer != null) cancelAppTimeout(j.timer)
     j.timer = null
@@ -99,6 +111,7 @@ export function flushDiagnosticLog() {
 export function diagnosticLog() {
   try {
     const j = journal()
+    loadHistory(j)
     return { version: 1, watchVersion: WATCH_VERSION, boot: j.boot, storageFailed: j.failed, dropped: j.dropped, droppedInteractions: j.droppedInteractions,
       unflushed: j.serial !== j.persisted, events: j.events.map(e => ({ ...e })) }
   } catch { return { version: 1, storageFailed: true, events: [] } }
