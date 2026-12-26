@@ -788,6 +788,28 @@ describe('active workout weight controls', () => {
   })
 })
 
+// #1166: a pyramid's planned loads are each set's own. Changing set 2 of 70/85/100/110 to 95
+// used to make it 70/95/95/95.
+describe('a weight typed into one set of a pyramid', () => {
+  it('leaves the later sets on their own loads, and flat sets still follow', async () => {
+    const pyramid = exercise('plain-squat', [false, false, false, false], {
+      sets: [70, 85, 100, 110].map(w => ({ w, r: 5, done: false })),
+    })
+    const flat = exercise('plain-bench', [false, false, false], {
+      sets: [60, 60, 60].map(w => ({ w, r: 5, done: false })),
+    })
+    await mount([pyramid, flat], 0, { workoutView: 'list' })
+    const inc = (u, set) => container.querySelectorAll('.wl-unit')[u]
+      .querySelectorAll('.setrow')[set].querySelector('.stp.w button[aria-label="Increase"]')
+    await click(inc(0, 1))
+    await rerender()
+    await click(inc(1, 0))
+    await rerender()
+    expect(mocks.S.active.entries[0].sets.map(s => s.w)).toEqual([70, 87.5, 100, 110])
+    expect(mocks.S.active.entries[1].sets.map(s => s.w)).toEqual([62.5, 62.5, 62.5])
+  })
+})
+
 // A rest that starts while a hold is running takes the hold down (useUI: the two must never run
 // together), so the hold hands back what it held on the way out and its own row keeps it. It is
 // explicitly not a finish: the row stays unticked and starts no rest of its own, because the rest
