@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { workoutVolume } from './history.js'
 import { parseWhen, parseWorkoutCSV, parseBodyweight, mergeImport } from './import-csv.js'
+import { muscleWeightsOf } from './muscles.js'
 
 const CSV = [
   'Date,Exercise,Weight,Reps,Set Type',
@@ -84,6 +85,31 @@ const EXPORT_B = [HEVY_HEAD, hevyDay('Day A', '02', 'Zorb Roller', 49, 8), hevyD
 describe('mergeImport and custom exercises', () => {
   const fresh = () => ({ workouts: [], customEx: [], exWeights: {}, bodyweight: [] })
 
+  it('keeps an unknown exercise and its sets without guessing a muscle group', () => {
+    const S = fresh()
+    mergeImport(S, parseWorkoutCSV(EXPORT_A, { unit: 'kg' }))
+
+    const [zorb] = S.customEx
+    expect(zorb.bp).toBeNull()
+    expect(muscleWeightsOf(zorb)).toEqual({})
+    expect(S.workouts[0].entries[0]).toMatchObject({
+      id: zorb.id,
+      sets: [{ w: 49, r: 8, done: true }],
+    })
+    expect(S.workouts[0].entries[1].id).toBe('0025')
+  })
+
+  it('still uses the category in the file or a recognised word in the exercise name', () => {
+    const csv = [
+      'Date,Exercise,Weight,Reps,Category',
+      '2025-03-02,Zorb Roller,49,8,Shoulders',
+      '2025-03-02,Zorb Neck Pulley,5,10,',
+    ].join('\n')
+
+    const { customEx } = parseWorkoutCSV(csv, { unit: 'kg' })
+    expect(customEx.map(ex => ex.bp)).toEqual(['shoulders', 'neck'])
+  })
+
   it('reuses the custom exercise an earlier import created for the same name', () => {
     const S = fresh()
     mergeImport(S, parseWorkoutCSV(EXPORT_A, { unit: 'kg' }))
@@ -102,7 +128,18 @@ describe('mergeImport and custom exercises', () => {
     S.customEx.push({ id: 'mine', n: 'Zorb  Roller ', bp: 'waist', custom: true })
     mergeImport(S, parseWorkoutCSV(EXPORT_A, { unit: 'kg' }))
     expect(S.customEx).toHaveLength(1)
+    expect(S.customEx[0].bp).toBe('waist')
     expect(S.workouts[0].entries.map(e => e.id)).toEqual(['mine', '0025'])
+  })
+})
+
+describe('Hevy notes and converted weights', () => {
+  it('reads distance_miles from an imperial Hevy export', () => {
+    const head = HEVY_HEAD.replace('weight_kg', 'weight_lbs').replace('distance_km', 'distance_miles')
+    const run = '"Run","25 Nov 2026, 07:05","25 Nov 2026, 08:00","","Running",,"",0,normal,,,3.1,1800,'
+    const p = parseWorkoutCSV([head, run].join('\n'), { unit: 'lb' })
+    expect(p.skipped).toBe(0)
+    expect(p.workouts[0].entries[0].sets[0]).toMatchObject({ min: 30, speed: 10 })
   })
 })
 
@@ -256,5 +293,31 @@ describe('impossible dates and numbers', () => {
   it('body weight drops future days and impossible weights', () => {
     const parsed = parseBodyweight('Date,Weight (kg)\n2026-01-01,70\n2026-01-02,-70\n2026-01-03,9000\n2099-01-01,70', { unit: 'kg' })
     expect(parsed.bodyweight.map(b => b.d)).toEqual(['2026-01-01'])
+  })
+})
+
+describe('AM/PM time parsing', () => {
+  it.each(['2025-12-27', '27 Dec 2025,', 'Dec 27, 2025,', '27/12/2025,'])('keeps seconds and AM/PM separate for %s', date => {
+    expect(parseWhen(`${date} 1:05:30 PM`)).toEqual({ d: '2025-12-27', t: 13 * 3600000 + 5 * 60000 + 30 * 1000 })
+    expect(parseWhen(`${date} 12:05:30 AM`)).toEqual({ d: '2025-12-27', t: 5 * 60000 + 30 * 1000 })
+    expect(parseWhen(`${date} 13:05:30`)).toEqual({ d: '2025-12-27', t: 13 * 3600000 + 5 * 60000 + 30 * 1000 })
+    expect(parseWhen(`${date} 11:59:99 PM`)).toBeNull()
+    expect(parseWhen(`${date} 23:59:99`)).toBeNull()
+  })
+
+  it('imports Hevy afternoon workouts with their full duration', () => {
+    const csv = [
+      HEVY_HEAD,
+      '"Push","Dec 27, 2025, 12:04 PM","Dec 27, 2025, 1:25 PM","","Chest Press (Machine)",,"",0,"normal",20,12,,,',
+      '"Legs","Dec 28, 2025, 6:10 PM","Dec 28, 2025, 7:00 PM","","Leg Press (Machine)",,"",0,"normal",60,10,,,',
+    ].join('\n')
+    const parsed = parseWorkoutCSV(csv, { unit: 'kg' })
+    expect(parsed.skipped).toBe(0)
+    expect(parsed.workouts).toHaveLength(2)
+    const [push, legs] = parsed.workouts
+    expect(push.start).toBe(new Date(2025, 11, 27, 12, 4).getTime())
+    expect((push.end - push.start) / 60000).toBe(81)
+    expect(legs.start).toBe(new Date(2025, 11, 28, 18, 10).getTime())
+    expect((legs.end - legs.start) / 60000).toBe(50)
   })
 })

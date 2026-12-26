@@ -24,7 +24,7 @@
 import { EXDB, EXIDX, canonicalExId, isCardio as isCardioEx } from './exercises.js'
 import { uid } from './format.js'
 import {
-  MEASUREMENT_FIELDS, builtinCsvColumn, parseCustomCsvColumn, fromCsvUnit, sameMeasurementKind,
+  MEASUREMENT_FIELDS, MEASUREMENT_KEYS, builtinCsvColumn, parseCustomCsvColumn, fromCsvUnit, sameMeasurementKind,
   emptyMeasurement, measurementEntryHasValues, normalizeMeasurementEntry, normalizeMeasurementsState,
 } from './measurements.js'
 import { isWarmupRow, completedVolumeOf, syncSideAggregate } from './workout-model.js'
@@ -49,7 +49,7 @@ export function parseCSV(text) {
     if (quoted) {
       if (c === '"') { if (s[i + 1] === '"') { field += '"'; i++ } else quoted = false }
       else field += c
-    } else if (c === '"') quoted = true
+    } else if (c === '"' && field === '') quoted = true // FitNotes writes `Step Ups 16"` unescaped (#1106)
     else if (c === sep) { row.push(field); field = '' }
     else if (c === '\n' || c === '\r') {
       if (c === '\r' && s[i + 1] === '\n') i++
@@ -98,6 +98,8 @@ const COLUMNS = [
   ['rir', ['rir', 'reps in reserve']],
   ['distanceKm', ['distance km']],
   ['distanceM', ['distance meters', 'distance m', 'distance metres']],
+  // Hevy writes distance_miles for an account set to imperial units.
+  ['distanceMi', ['distance miles', 'distance mi']],
   ['distance', ['distance']],
   ['distanceUnit', ['distance unit']],
   // gravl writes a treadmill's grade per set; "Incline (%)" normalises to the same name.
@@ -403,23 +405,23 @@ const monthOf = w => {
 /** "2020-12-30 18:51:52" · "2024-03-07" · "2024/03/07" · "2024.03.07" · "22 Dec 2025, 08:00" · "21 août 2024, 18:00" · "07/03/2024" -> { d, t } */
 export function parseWhen(s) {
   const v = String(s || '').trim()
-  let m = v.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ](\d{1,2}):(\d{2}))?/)
-  if (m) return calendarDay(m[1], m[2], m[3], m[4], m[5])
+  let m = v.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?)?/)
+  if (m) return calendarDay(m[1], m[2], m[3], m[4], m[5], m[6], m[7])
   // \p{L} rather than [A-Za-z]: the month word carries an accent in most languages.
-  m = v.match(/^(\d{1,2})\s+(\p{L}{3,})\.?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2}))?/u)
+  m = v.match(/^(\d{1,2})\s+(\p{L}{3,})\.?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?)?/u)
   let mon = m && monthOf(m[2])
-  if (mon) return calendarDay(m[3], mon, m[1], m[4], m[5])
-  m = v.match(/^(\p{L}{3,})\.?\s+(\d{1,2}),?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2}))?/u)
+  if (mon) return calendarDay(m[3], mon, m[1], m[4], m[5], m[6], m[7])
+  m = v.match(/^(\p{L}{3,})\.?\s+(\d{1,2}),?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?)?/u)
   mon = m && monthOf(m[1])
-  if (mon) return calendarDay(m[3], mon, m[2], m[4], m[5])
+  if (mon) return calendarDay(m[3], mon, m[2], m[4], m[5], m[6], m[7])
   // Day-first when ambiguous: FitNotes/Strong/Hevy all write unambiguous dates, so a
   // bare numeric one came through a spreadsheet, and those are usually European.
-  m = v.match(/^(\d{1,2})[/.](\d{1,2})[/.](\d{4})(?:[, ]+(\d{1,2}):(\d{2}))?/)
+  m = v.match(/^(\d{1,2})[/.](\d{1,2})[/.](\d{4})(?:[, ]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?)?/)
   if (m) {
     const [, a, b, y] = m
     const day = +a > 12 ? a : +b > 12 ? b : a
     const mon = day === a ? b : a
-    return calendarDay(y, mon, day, m[4], m[5])
+    return calendarDay(y, mon, day, m[4], m[5], m[6], m[7])
   }
   return null
 }
@@ -432,16 +434,24 @@ export const daysBetween = (a, b) => {
 // before 1900 and not in the future. A day of slack covers a file written in a time zone
 // ahead of this one. Anything else is a broken cell, and filed as a workout it would sit
 // in the history as "Invalid Date" or a session from the year 9999.
-function calendarDay(y, mo, d, h, mi) {
+function calendarDay(y, mo, d, h, mi, sec, ampm) {
   y = +y; mo = +mo; d = +d
   const at = new Date(Date.UTC(y, mo - 1, d))
   if (y < 1900 || at.getUTCFullYear() !== y || at.getUTCMonth() !== mo - 1 || at.getUTCDate() !== d) return null
-  if (h !== undefined && (+h > 23 || +mi > 59)) return null
+  if (h !== undefined && (ampm ? (+h < 1 || +h > 12 || +mi > 59 || +sec > 59) : (+h > 23 || +mi > 59 || +sec > 59))) return null
   const now = new Date()
   if (at.getTime() > Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + 1)) return null
-  return { d: `${y}-${p2(mo)}-${p2(d)}`, t: hm(h, mi) }
+  return { d: `${y}-${p2(mo)}-${p2(d)}`, t: hm(h, mi, sec, ampm) }
 }
-const hm = (h, mi) => (h === undefined ? null : (parseInt(h, 10) || 0) * 3600000 + (parseInt(mi, 10) || 0) * 60000)
+const hm = (h, mi, sec, ampm) => {
+  if (h === undefined) return null
+  let hour = parseInt(h, 10) || 0
+  if (ampm) {
+    hour %= 12
+    if (ampm.toLowerCase() === 'p') hour += 12
+  }
+  return hour * 3600000 + (parseInt(mi, 10) || 0) * 60000 + (parseInt(sec, 10) || 0) * 1000
+}
 
 /** "HH:MM:SS" · "MM:SS" · "90" -> minutes */
 function toMinutes(v) {
@@ -568,7 +578,9 @@ export function parseWorkoutCSV(text, { unit = 'kg', customEx = [] } = {}) {
       ? num(cell(r, 'distanceKm'))
       : map.distanceM !== undefined && cell(r, 'distanceM')
         ? toKm(cell(r, 'distanceM'), 'm')
-        : toKm(cell(r, 'distance'), cell(r, 'distanceUnit'))
+        : map.distanceMi !== undefined && cell(r, 'distanceMi')
+          ? toKm(cell(r, 'distanceMi'), 'mi')
+          : toKm(cell(r, 'distance'), cell(r, 'distanceUnit'))
     if (!w && !reps && !mins && !km) { skipped++; continue }
     // Nobody lifts a negative weight or 2 t, nor does 1,000 reps in a set; a cell like that is
     // broken, and kept it would show as an infinite PR or a NaN chart. Skip the row, say so.
@@ -609,7 +621,7 @@ export function parseWorkoutCSV(text, { unit = 'kg', customEx = [] } = {}) {
             // Seconds with nothing else is a hold when the name says what it is (a plank is
             // core work); a name that says nothing keeps being read as cardio, as before.
             || (mins && !reps ? (secs > 0 ? bpFromName(name.toLowerCase()) : null) || 'cardio' : null)
-            || bpFromName(name.toLowerCase()) || 'upper legs',
+            || bpFromName(name.toLowerCase()),
         }
         created.set(key, c)
         unmatched.add(name)
@@ -657,7 +669,7 @@ export function parseWorkoutCSV(text, { unit = 'kg', customEx = [] } = {}) {
       : when.d
     let day = byDate.get(sessionKey)
     if (!day) {
-      day = { d: when.d, ex: new Map(), name: cell(r, 'workoutName') || '', start: when.t, end: null, note: '', notes: new Map(), sg: new Map(), groups: new Map() }
+      day = { d: when.d, entries: [], at: new Map(), name: cell(r, 'workoutName') || '', start: when.t, end: null, note: '', groups: new Map() }
       byDate.set(sessionKey, day)
     }
     if (!day.name) day.name = cell(r, 'workoutName') || ''
@@ -671,11 +683,31 @@ export function parseWorkoutCSV(text, { unit = 'kg', customEx = [] } = {}) {
         : toMinutes(cell(r, 'workoutDuration'))
       if (len > 0) day.end = (day.start ?? 18 * 3600000) + Math.round(len * 60000)
     }
-    if (!day.ex.has(id)) day.ex.set(id, [])
-    const list = day.ex.get(id)
-    const prev = list[list.length - 1]
     const side = own ? cell(r, 'side').toUpperCase() : ''
     const setNo = cell(r, 'setNo')
+    const ss = cell(r, 'superset')
+    // One entry per exercise and superset tag, so the same lift done in two supersets stays two
+    // entries with their own sets and notes (#1689). Hevy and ours also number the sets of each
+    // entry from the start, so a number that does not go up begins the exercise again further on.
+    const entryKey = id + '|' + ss
+    const no = /^\d+$/.test(setNo) ? Number(setNo) : null
+    let entry = day.at.get(entryKey)
+    if (entry && no != null && entry.no != null && (source === 'Hevy' || own) && (
+      no < entry.no || (no === entry.no && (source === 'Hevy' || !(
+        /^drop$/i.test(cell(r, 'setType')) || ((side === 'L' || side === 'R') && !entry.sides.includes(side))
+      ))))) entry = null
+    if (!entry) {
+      entry = { id, sets: [], notes: [], sg: null, no: null, sides: [] }
+      day.at.set(entryKey, entry)
+      day.entries.push(entry)
+    }
+    if (no != null) {
+      if (no !== entry.no) entry.sides = []
+      entry.no = no
+      if (side === 'L' || side === 'R') entry.sides.push(side)
+    }
+    const list = entry.sets
+    const prev = list[list.length - 1]
     // A drop is a row of its own in our file, under the set it belongs to (and its side).
     if (own && /^drop$/i.test(cell(r, 'setType')) && prev && !isCardio && !timed) {
       const into = (side === 'L' || side === 'R') && prev.sides ? prev.sides[side] : prev
@@ -702,15 +734,10 @@ export function parseWorkoutCSV(text, { unit = 'kg', customEx = [] } = {}) {
     // back on the row it was written from, the way the workout screen keeps it (lib/set-notes.js).
     if (rowSetNote && pushed) Object.assign(pushed, withSetNote(pushed, rowSetNote))
     // A note written against a set belongs to the exercise that day; the app keeps one per entry.
-    if (setNote) {
-      const list = day.notes.get(id) || []
-      if (!list.includes(setNote)) list.push(setNote)
-      day.notes.set(id, list)
-    }
-    const ss = cell(r, 'superset')
-    if (ss && !day.sg.has(id)) {
+    if (setNote && !entry.notes.includes(setNote)) entry.notes.push(setNote)
+    if (ss && !entry.sg) {
       if (!day.groups.has(ss)) day.groups.set(ss, importId('is', sessionKey + '|' + ss))
-      day.sg.set(id, day.groups.get(ss))
+      entry.sg = day.groups.get(ss)
     }
     sets++
   }
@@ -738,7 +765,7 @@ export function parseWorkoutCSV(text, { unit = 'kg', customEx = [] } = {}) {
   const dates = days.map(day => day.d)
   const workouts = days.map(day => {
     const d = day.d
-    const entries = [...day.ex.entries()].map(([id, ss]) => {
+    const entries = day.entries.map(({ id, sets: ss, notes, sg }) => {
       // Drops and sides are in the row's unit too. Per-side rows get their summary from the sides.
       const conv2 = ss.map(({ u, _no, _sides, ...s }) => {
         if (s.w === undefined && !s.sides) return s
@@ -751,8 +778,8 @@ export function parseWorkoutCSV(text, { unit = 'kg', customEx = [] } = {}) {
         return { ...s, w: c(s.w), ...drops(s.drops) }
       })
       const mx = Math.max(0, ...conv2.filter(s => !isWarmupRow(s)).map(s => s.w || 0))
-      const note = (day.notes.get(id) || []).join(' · ').slice(0, 280)
-      return { id, sets: conv2, topW: mx || null, ...(day.sg.has(id) ? { sg: day.sg.get(id) } : {}), ...(note ? { note } : {}) }
+      const note = notes.join(' · ').slice(0, 280)
+      return { id, sets: conv2, topW: mx || null, ...(sg ? { sg } : {}), ...(note ? { note } : {}) }
     })
     // A superset is exercises next to each other; one left without a neighbour sharing its
     // tag is not a superset (the same rule history.js's cleanupSg applies).
@@ -822,11 +849,18 @@ export function parseBodyweight(text, { unit = 'kg' } = {}) {
     const rows = parseCSV(s)
     if (rows.length < 2) return { error: 'empty' }
     const map = mapHeader(rows[0])
-    // a weight-only CSV: whichever weight column it has
+    // A wide body CSV: whichever weight column it has, plus any recognised measurements.
     const wCol = map.weightKg ?? map.weightLb ?? map.weight
     const dCol = map.date ?? map.startTime
     if (wCol === undefined || dCol === undefined) return { error: 'unrecognised' }
-    measurements = bodyCsvMeasurements(rows)
+    const head = rows[0].map(h => h.trim())
+    // In pounds openGym writes weight_lb, not weight_lbs. Headers with kg can have the same
+    // column names, including custom ones. Hevy quotes every header cell; openGym's CSV writer
+    // leaves these names unquoted. Treat a header without Hevy's exact signature as native.
+    const hevy = head[0]?.toLowerCase() === 'date' && head[2] === 'fat_percent' &&
+      (head[1] === 'weight_lbs' || HEVY_KG_HEADERS.has(s.replace(/^\uFEFF/, '').split(/[\r\n]/, 1)[0]))
+    if (hevy) source = 'Hevy'
+    measurements = bodyCsvMeasurements(rows, head, hevy)
     if (map.weightKg !== undefined) fileUnit = 'kg'
     else if (map.weightLb !== undefined) fileUnit = 'lb'
     for (let i = 1; i < rows.length; i++) {
@@ -840,15 +874,29 @@ export function parseBodyweight(text, { unit = 'kg' } = {}) {
   return finishBodyweight(out, unit, source, fileUnit, measurements)
 }
 
-// Our own body CSV (lib/export-csv.js bodyCSV) carries the measurements too (#718): a column per
-// built-in field (`waist_cm`) and per custom field ("Muscle ratio (%)", lib/measurements.js). Only
-// a file with our header is read this way, so another app's Notes column never turns into a
-// measurement. Values stay in their column's unit here; mergeImport files them.
-function bodyCsvMeasurements(rows) {
-  const head = rows[0].map(h => String(h ?? '').trim())
-  if (head[0]?.toLowerCase() !== 'date' || !/^weight_(kg|lb)$/.test(head[1] || '')) return []
-  const builtin = new Map(MEASUREMENT_FIELDS.map(f => [builtinCsvColumn(f), f.key]))
-  const cols = head.slice(2).map((h, i) => builtin.has(h) ? { i: i + 2, key: builtin.get(h) } : { i: i + 2, ...parseCustomCsvColumn(h) })
+const HEVY_LENGTH_FIELDS = {
+  neck: 'neck', shoulder: 'shoulders', chest: 'chest', left_bicep: 'upperArmLeft', right_bicep: 'upperArmRight',
+  left_forearm: 'forearmLeft', right_forearm: 'forearmRight', abdomen: 'abdomen', waist: 'waist', hips: 'hips',
+  left_thigh: 'thighLeft', right_thigh: 'thighRight', left_calf: 'calfLeft', right_calf: 'calfRight',
+}
+const HEVY_KG_HEADERS = new Set(['cm', 'in'].map(unit => {
+  const columns = ['date', 'weight_kg', 'fat_percent', ...Object.keys(HEVY_LENGTH_FIELDS).map(site => `${site}_${unit}`)]
+  return columns.map(name => `"${name}"`).join(',')
+}))
+
+// The openGym and Hevy body CSVs have a column per measurement. Built-in lengths use cm in state.
+// Custom values keep their column's unit here; mergeImport converts them when storing them.
+function bodyCsvMeasurements(rows, head, hevy) {
+  if (!hevy && (head[0]?.toLowerCase() !== 'date' || !/^weight_(kg|lb)$/.test(head[1] || ''))) return []
+  const builtin = new Map(MEASUREMENT_FIELDS.map(f => [builtinCsvColumn(f), { key: f.key }]))
+  if (hevy) {
+    builtin.set('fat_percent', { key: 'bodyFat' })
+    for (const [site, key] of Object.entries(HEVY_LENGTH_FIELDS)) {
+      builtin.set(`${site}_cm`, { key })
+      builtin.set(`${site}_in`, { key, unit: 'in' })
+    }
+  }
+  const cols = head.slice(2).map((h, i) => ({ i: i + 2, ...(builtin.get(h) || parseCustomCsvColumn(h)) }))
     .filter(c => c.key || c.name)
   const days = []
   for (const r of rows.slice(1)) {
@@ -859,7 +907,7 @@ function bodyCsvMeasurements(rows) {
       const raw = String(r[c.i] ?? '').trim()
       const v = parseFloat(raw.replace(',', '.'))
       if (raw === '' || !Number.isFinite(v)) continue
-      if (c.key) values[c.key] = v; else other.push({ name: c.name, unit: c.unit, value: v })
+      if (c.key) values[c.key] = fromCsvUnit(v, c.unit); else other.push({ name: c.name, unit: c.unit, value: v })
     }
     if (Object.keys(values).length || other.length) days.push({ d: when.d, values, other })
   }
@@ -878,7 +926,7 @@ function finishBodyweight(out, unit, source, fileUnit = '', measurements = []) {
     const w = sourceUnit && sourceUnit !== unit
       ? (sourceUnit === 'lb' ? b.w * LB_TO_KG : b.w / LB_TO_KG)
       : b.w
-    return Math.round(w * 10) / 10
+    return Math.round(w * 100) / 100
   }
   const dates = [...out.keys()].sort()
   const all = [...new Set([...dates, ...measurements.map(m => m.d)])].sort()
@@ -893,41 +941,138 @@ function finishBodyweight(out, unit, source, fileUnit = '', measurements = []) {
 /** A weigh-in a person could have: above zero and below MAX_BODY_KG in the given unit. */
 const bodyOk = (w, u) => w > 0 && w <= (u === 'lb' ? MAX_BODY_KG / LB_TO_KG : MAX_BODY_KG)
 
+// The custom fields the imported days need, by lower-cased name: the profile's own first, then
+// one made for each column that has none yet (with the column's unit).
+function measurementFieldsFor(S, days) {
+  const byName = new Map((S.customMeasurements || []).map(c => [String(c.name).toLowerCase(), c]))
+  const made = []
+  for (const m of days) for (const o of m.other) {
+    if (byName.has(o.name.toLowerCase())) continue
+    const field = { id: uid(), name: o.name.slice(0, 60), enabled: true, unit: o.unit }
+    byName.set(o.name.toLowerCase(), field)
+    made.push(field)
+  }
+  return { byName, made }
+}
+
+// One record per date: rows that share one are halves of the same check-in, and the first
+// non-empty value of a field wins (the way measurements.js mergeMeasurementEntries folds them).
+function groupMeasurementDays(days) {
+  const byDay = new Map()
+  for (const m of days) {
+    const cur = byDay.get(m.d)
+    if (!cur) { byDay.set(m.d, { d: m.d, values: { ...m.values }, other: [...m.other] }); continue }
+    for (const [key, v] of Object.entries(m.values)) if (cur.values[key] == null) cur.values[key] = v
+    const seen = new Set(cur.other.map(o => o.name.toLowerCase()))
+    for (const o of m.other) if (!seen.has(o.name.toLowerCase())) { seen.add(o.name.toLowerCase()); cur.other.push(o) }
+  }
+  return [...byDay.values()]
+}
+
+// What the file's rows for one date amount to as a check-in against the given custom fields.
+// Normalizing drops what no field could hold (a 140 % or a negative).
+function measurementEntryFrom(m, custom, byName) {
+  const entry = emptyMeasurement(m.d, custom)
+  for (const [key, v] of Object.entries(m.values)) entry[key] = v
+  for (const o of m.other) {
+    const field = byName.get(o.name.toLowerCase())
+    if (!sameMeasurementKind(field.unit, o.unit)) continue
+    const item = entry.other.find(x => x.id === field.id)
+    if (item) item.value = fromCsvUnit(o.value, o.unit)
+  }
+  return normalizeMeasurementEntry(entry, custom)
+}
+
+// A check-in that is already here keeps every value it has; the file's go only where it has
+// none (#1206). The entries are normalized against the same custom fields, so `other` ids line up.
+function fillCheckIn(have, entry) {
+  const out = { ...have, other: have.other.map(o => ({ ...o })) }
+  for (const key of MEASUREMENT_KEYS) if (out[key] == null && entry[key] != null) out[key] = entry[key]
+  for (const o of entry.other) {
+    if (o.value == null) continue
+    const item = out.other.find(x => x.id === o.id)
+    if (!item) { out.other.push({ ...o }); continue }
+    if (item.value == null) { item.value = o.value; if (o.unit) item.unit = o.unit }
+  }
+  if (!out.note && entry.note) out.note = entry.note
+  return out
+}
+
+// Whether filling brought the day anything at all: same values, field by field.
+function sameCheckIn(a, b) {
+  for (const key of MEASUREMENT_KEYS) if ((a[key] ?? null) !== (b[key] ?? null)) return false
+  if ((a.note || '') !== (b.note || '')) return false
+  const vals = x => new Map((x.other || []).map(o => [o.id, o.value ?? null]))
+  const A = vals(a), B = vals(b)
+  for (const [id, v] of A) if ((B.has(id) ? B.get(id) : null) !== v) return false
+  for (const [id, v] of B) if ((A.has(id) ? A.get(id) : null) !== v) return false
+  return true
+}
+
 /**
  * Measurements read from our own body CSV (bodyCsvMeasurements), into state the way weigh-ins
- * go: a day that already has a check-in keeps it. A custom column goes to the field of the same
- * name, made with the column's unit if there is none; one whose unit is another kind than that
- * field's (kg into a % field) is left out rather than relabelled. Returns how many days came in.
+ * go: a check-in keeps the values it has, and the file fills the ones it has not (#1206) — a day
+ * with some measurements no longer swallows the rest of its row. A custom column goes to the
+ * field of the same name, made with the column's unit if there is none; one whose unit is
+ * another kind than that field's (kg into a % field) is left out rather than relabelled.
+ * Returns how many days came in or gained a value.
  */
 function mergeMeasurements(S, days) {
   normalizeMeasurementsState(S)
-  const have = new Set(S.measurements.map(e => e.d))
-  const fresh = days.filter(m => !have.has(m.d))
-  const byName = new Map(S.customMeasurements.map(c => [c.name.toLowerCase(), c]))
-  for (const m of fresh) for (const o of m.other) {
-    if (byName.has(o.name.toLowerCase())) continue
-    const field = { id: uid(), name: o.name.slice(0, 60), enabled: true, unit: o.unit }
-    S.customMeasurements.push(field)
-    byName.set(o.name.toLowerCase(), field)
-  }
+  const { byName, made } = measurementFieldsFor(S, days)
+  if (made.length) { S.customMeasurements.push(...made); normalizeMeasurementsState(S) }
   let n = 0
-  for (const m of fresh) {
-    const entry = emptyMeasurement(m.d, S.customMeasurements)
-    for (const [key, v] of Object.entries(m.values)) entry[key] = v
-    for (const o of m.other) {
-      const field = byName.get(o.name.toLowerCase())
-      if (!sameMeasurementKind(field.unit, o.unit)) continue
-      const item = entry.other.find(x => x.id === field.id)
-      if (item) item.value = fromCsvUnit(o.value, o.unit)
+  for (const m of groupMeasurementDays(days)) {
+    const entry = measurementEntryFrom(m, S.customMeasurements, byName)
+    const i = S.measurements.findIndex(e => e.d === m.d)
+    if (i < 0) {
+      if (!measurementEntryHasValues(entry)) continue
+      S.measurements.push(entry)
+      n++
+      continue
     }
-    // Normalizing drops what no field could hold (a 140 % or a negative); nothing left, no day.
-    const clean = normalizeMeasurementEntry(entry, S.customMeasurements)
-    if (!measurementEntryHasValues(clean)) continue
-    S.measurements.push(clean)
+    const filled = normalizeMeasurementEntry(fillCheckIn(S.measurements[i], entry), S.customMeasurements)
+    if (sameCheckIn(filled, S.measurements[i])) continue
+    filled.t = Date.now() // an edit of the day, stamped so the sync carries it (lib/sync-merge.js)
+    S.measurements[i] = filled
     n++
   }
   normalizeMeasurementsState(S)
   return n
+}
+
+/**
+ * What importing the measurement `days` would do to each of their dates, without touching the
+ * state: 'add' a check-in where the day has none, 'fill' one where the day's check-in is empty,
+ * or 'keep' the day as it is (the file brings it nothing). The import summary counts the days
+ * that are kept as already here (#1206).
+ */
+export function measurementImportPlan(S, days) {
+  const st = normalizeMeasurementsState({ measurements: S?.measurements || [], customMeasurements: S?.customMeasurements || [] })
+  const { byName, made } = measurementFieldsFor(st, days)
+  const custom = [...st.customMeasurements, ...made]
+  const plan = new Map()
+  for (const m of groupMeasurementDays(days)) {
+    const entry = measurementEntryFrom(m, custom, byName)
+    const have = st.measurements.find(e => e.d === m.d)
+    if (!have) { plan.set(m.d, measurementEntryHasValues(entry) ? 'add' : 'keep'); continue }
+    const filled = normalizeMeasurementEntry(fillCheckIn(have, entry), custom)
+    plan.set(m.d, sameCheckIn(filled, have) ? 'keep' : 'fill')
+  }
+  return plan
+}
+
+/**
+ * Whether the profile already has an imported weigh-in: one at the same time on its day, or —
+ * for one without a time — one of the same weight on its day. A different weight that day is
+ * another weigh-in, not a duplicate (#1206).
+ */
+export function importHasWeighIn(S, b) {
+  const day = (S?.bodyweight || []).find(x => x && x.d === b?.d)
+  if (!day) return false
+  const readings = [{ w: day.w, t: day.t, ...(day.at ? { at: day.at } : {}) }, ...(Array.isArray(day.ins) ? day.ins : [])]
+  if (!b.at) return readings.some(r => Number(r?.w) === Number(b.w))
+  return readings.some(r => r?.at === b.at)
 }
 
 /** Sniff the file and parse it as whatever it is. */
@@ -949,13 +1094,29 @@ export function parseImport(text, opts) {
  */
 export function mergeImport(S, parsed) {
   if (parsed.kind === 'bodyweight') {
-    const have = new Set(S.bodyweight.map(b => b.d))
     // Marked as imported (`src`, as lib/health-read.js marks what it reads): mostly another app's
     // or the health hub's own export, so it is never written back to Apple Health or Health
     // Connect (lib/health-connect.js healthRecords), where it would land a second time.
-    const fresh = parsed.bodyweight.filter(b => !have.has(b.d)).map(b => ({ ...b, src: b.src || 'import' }))
-    S.bodyweight = [...S.bodyweight, ...fresh].sort((a, b) => (a.d < b.d ? -1 : 1))
-    const res = { added: fresh.length, skipped: parsed.bodyweight.length - fresh.length }
+    // A different weigh-in on a day the profile already has joins the day as another reading;
+    // one of the same weight (or the same import again) is a duplicate and skipped (#1206).
+    const byDay = new Map(S.bodyweight.map(b => [b.d, b]))
+    let added = 0
+    for (const b of parsed.bodyweight) {
+      const day = byDay.get(b.d)
+      if (!day) {
+        const fresh = { ...b, src: b.src || 'import' }
+        S.bodyweight.push(fresh)
+        byDay.set(b.d, fresh)
+        added++
+        continue
+      }
+      if (importHasWeighIn({ bodyweight: [day] }, b)) continue
+      if (!Array.isArray(day.ins)) day.ins = [{ w: day.w, t: day.t, ...(day.at ? { at: day.at } : {}) }]
+      day.ins.push({ w: b.w, t: b.t, ...(b.at ? { at: b.at } : {}), src: b.src || 'import' })
+      added++
+    }
+    S.bodyweight = S.bodyweight.sort((a, b) => (a.d < b.d ? -1 : 1))
+    const res = { added, skipped: parsed.bodyweight.length - added }
     if (parsed.measurements?.length) res.measurements = mergeMeasurements(S, parsed.measurements)
     return res
   }
