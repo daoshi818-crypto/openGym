@@ -196,6 +196,15 @@ describe('completed workout boundary', () => {
       n: 'Custom lift', muscleWeights: { chest: 1 },
     })
   })
+
+  it('clamps end to at least active.start so a completed workout never has negative duration', () => {
+    const active = {
+      id: 'active-1', d: '2026-08-08', start: 5000,
+      entries: [{ id: '0025', sets: [{ done: true, w: 60, r: 8 }] }],
+    }
+    expect(buildCompletedWorkout(active, { end: 1000 }).end).toBe(5000)
+    expect(buildCompletedWorkout({ ...active, pausedAt: 4000 }, { end: 6000 }).end).toBe(5000)
+  })
 })
 
 // Notes written during a session have to survive it, or "write a note during your workout"
@@ -320,6 +329,61 @@ describe('sessionEnd: a workout finished long after its last set', () => {
     // A hold started and ticked before a 25-minute stretch is the same.
     const hold = { entries: [{ id: 'plank', sets: [{ done: true, sec: 300, at: T0 }] }] }
     expect(sessionEnd(hold, T0 + 25 * MIN)).toBe(T0 + 25 * MIN)
+  })
+
+  it('keeps the work after a long break in the middle (#1021)', () => {
+    // 7 minutes of sets, 25 minutes on an unlogged bike, sets until 105, Finish at 107.
+    const active = at(0, 3, 7, 32, 35, 40, 60, 80, 100, 105)
+    expect(sessionEnd(active, T0 + 107 * MIN)).toBe(T0 + 107 * MIN)
+    // Left open overnight, it ends at its last set, not after the first seven minutes.
+    expect(sessionEnd(active, T0 + 20 * 60 * MIN)).toBe(T0 + 105 * MIN)
+    // One more set after another 30-minute break still counts.
+    expect(sessionEnd(at(0, 7, 40, 75), T0 + 76 * MIN)).toBe(T0 + 76 * MIN)
+  })
+
+  it('still lets a burst of catch-up ticks after the workout leave the clock alone', () => {
+    // 45 minutes of work, then three sets ticked seconds apart an hour later, Finish right after.
+    const active = at(0, 15, 30, 45)
+    const s = active.entries[0].sets
+    s.push(...[0, 5, 9].map(sec => ({ done: true, w: 50, r: 8, at: T0 + 105 * MIN + sec * 1000 })))
+    expect(sessionEnd(active, T0 + 106 * MIN)).toBe(T0 + 45 * MIN)
+  })
+
+  it('does not read a pause as the workout being over (#976, #1021)', () => {
+    // Sets at 0 and 5, paused from 10 to 50, sets at 52 and 60, Finish at 62.
+    const active = { ...at(0, 5, 52, 60), pauses: [{ from: T0 + 10 * MIN, to: T0 + 50 * MIN }] }
+    expect(sessionEnd(active, T0 + 62 * MIN)).toBe(T0 + 62 * MIN)
+    // Without the pause on record, the same 47-minute gap is a break, and the work after it
+    // still counts.
+    expect(sessionEnd(at(0, 5, 52, 60), T0 + 62 * MIN)).toBe(T0 + 62 * MIN)
+    // Paused right after the last set and finished an hour later: the pause is not a forgotten
+    // session (Finish then ends it at the pause, stopAt).
+    const paused = { ...at(0, 5), pausedAt: T0 + 6 * MIN }
+    expect(sessionEnd(paused, T0 + 66 * MIN)).toBe(T0 + 66 * MIN)
+    // A completed pause after the last set shifted active.start forward, so rolling back to
+    // the last set adds that completed pause and keeps end >= start.
+    const resumedLate = {
+      id: 'w-pause', d: '2026-11-03',
+      start: T0 + 30 * MIN,
+      pauses: [{ from: T0 + 15 * MIN, to: T0 + 45 * MIN }],
+      entries: [{ id: 'x', sets: [{ done: true, w: 50, r: 8, at: T0 + 10 * MIN }] }],
+    }
+    const end = sessionEnd(resumedLate, T0 + 90 * MIN)
+    expect(end).toBe(T0 + 40 * MIN)
+    const saved = buildCompletedWorkout(resumedLate, { end })
+    expect(saved.start).toBe(T0 + 30 * MIN)
+    expect(saved.end).toBe(T0 + 40 * MIN)
+    // Only completed pauses shift the rolled-back end, not an active pausedAt after a long idle.
+    const mixedPauses = {
+      start: T0 + 50 * MIN,
+      pauses: [
+        { from: T0 + 10 * MIN, to: T0 + 40 * MIN },
+        { from: T0 + 50 * MIN, to: T0 + 70 * MIN },
+      ],
+      pausedAt: T0 + 100 * MIN,
+      entries: [{ id: 'x', sets: [{ done: true, w: 50, r: 8, at: T0 + 45 * MIN }] }],
+    }
+    expect(sessionEnd(mixedPauses, T0 + 120 * MIN)).toBe(T0 + 65 * MIN)
   })
 
   it('counts a per-side set once one side is done', () => {

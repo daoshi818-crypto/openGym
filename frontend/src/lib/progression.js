@@ -233,11 +233,20 @@ export function plannedOf(cfg) {
 // progression leads (issue #232), and from there the work is a plain pull-up or dip.
 const climbsReps = cfg => isBw(cfg) || !isLoadedEq(cfg.id) || isAssisted(cfg)
 
+const snapReps = (v, step) => Math.floor((Number(v) || 0) / step) * step
+const splitSideReps = (side, r) => (side === 'L' ? Math.ceil(r / 2) : Math.floor(r / 2))
+
 const PLAN_KEYS = ['sets', 'reps', 'repsMin', 'sec', 'setsMax']
-const samePlan = (a, b) => PLAN_KEYS.every(k => (a[k] ?? null) === (b[k] ?? null))
-/** Did the routine's sets or reps change since the session that stamped `planned`? */
-export function planChanged(planned, cfg) {
-  return !!planned && !samePlan(planned, plannedOf(cfg))
+// Double progression judges the reps reached at a weight, every set against the same range. It
+// does not read the number of sets: a set more or less leaves where the range stands where it
+// was, so under it a change of sets alone is no change of plan (#1530). Every other policy counts
+// them: linear and Greyskull grade the whole session against its rows, triple progression moves
+// its own set count.
+const SETS_FREE = new Set(['double', 'steady'])
+const samePlan = (a, b, policy) => PLAN_KEYS.every(k => (k === 'sets' && SETS_FREE.has(policy)) || (a[k] ?? null) === (b[k] ?? null))
+/** Did the routine's sets or reps change since the session that stamped `planned`? `policy`, when given, is the one the exercise progresses by: under double progression a change of sets alone is not a change. */
+export function planChanged(planned, cfg, policy) {
+  return !!planned && !samePlan(planned, plannedOf(cfg), policy)
 }
 
 /**
@@ -406,7 +415,7 @@ export function stallCount(sessions, policy) {
       if (i < sessions.length -1 && sessions[i].weight !== sessions[i+1].weight) break
     // So does an edit of the plan (issue #275): misses against the old sets × reps say nothing
     // about the new ones. Only sessions that both carry their plan can show one.
-    if (i < sessions.length - 1 && sessions[i].planned && sessions[i + 1].planned && !samePlan(sessions[i].planned, sessions[i + 1].planned)) break
+    if (i < sessions.length - 1 && sessions[i].planned && sessions[i + 1].planned && !samePlan(sessions[i].planned, sessions[i + 1].planned, policy)) break
     // Next part limits policy to double. Why? Double is the only policy that deliberately asks for less than it grades against
     // (Since it is geared towards climbing through a rep range). 
     // Specifically, `aim` (see `const aim`) climbs from the bottom of the range while `ok` needs the top. 
@@ -493,7 +502,11 @@ export function nextPrescription(S, cfg, routine) {
   // inside its new range, from what you managed).
   // A borrowed session saved before plans were stamped is taken as a different plan.
   const borrowed = !!routine?.id && last.rid !== routine.id
-  if (last.planned ? planChanged(last.planned, cfg) : borrowed) {
+  // Under double progression the sets are not part of the plan (samePlan), except for a
+  // bodyweight climb: there the sets are what progression adds, so a count edited away from the
+  // one it reached has to start again.
+  const setsPolicy = mode === 'reps' && !(last.weight <= 0 && climbsReps(cfg)) ? policy : undefined
+  if (last.planned ? planChanged(last.planned, cfg, setsPolicy) : borrowed) {
     const why = borrowed ? ['First time in this routine, so starting from its own target.'] : ['Plan changed, so starting from your new target.']
     // The weight holds at what was last lifted, unless the plan's own weight is not the one the
     // session was built from: the same edit that turned 3 × 5 @ 100 into 3 × 10 @ 70 set 70,
@@ -507,14 +520,16 @@ export function nextPrescription(S, cfg, routine) {
     if (triple) {
       // The base sets, at the reps managed (as double progression aims), or the bottom with a
       // new weight. Sets added under the old plan say nothing about the new set range.
-      const aim = set ? range3.repsMin : Math.min(range3.reps, Math.max(range3.repsMin, last.low + repStep(cfg)))
+      const step = repStep(cfg)
+      const aim = set ? range3.repsMin : Math.min(range3.reps, Math.max(range3.repsMin, snapReps(last.low, step) + step))
       return { policy, kind: 'hold', ...held, reps: aim, sets: sets3.setsMin, rowReps: startRows(aim), why }
     }
     if (policy === 'double') {
-      const range = normalizeRepRange(cfg.reps || last.goal || 10, cfg.repsMin, repStep(cfg))
+      const step = repStep(cfg)
+      const range = normalizeRepRange(cfg.reps || last.goal || 10, cfg.repsMin, step)
       // A new weight starts at the bottom of the range, the way a raise does: the reps managed
       // were managed at another load.
-      const aim = set ? range.repsMin : Math.min(range.reps, Math.max(range.repsMin, last.low + repStep(cfg)))
+      const aim = set ? range.repsMin : Math.min(range.reps, Math.max(range.repsMin, snapReps(last.low, step) + step))
       return { policy, kind: 'hold', ...held, reps: aim, why }
     }
     return { policy, kind: 'hold', ...held, reps: cfg.reps || undefined, why }
@@ -542,7 +557,9 @@ export function nextPrescription(S, cfg, routine) {
   // load to enter logged without one (climbsReps): a dip done with a belt has a load to progress
   // and belongs on the normal policies.
   if (w <= 0 && climbsReps(cfg)) {
-    const goal = last.goal || cfg.reps || 0
+    const step = repStep(cfg)
+    const rawGoal = last.goal || cfg.reps || 0
+    const goal = step > 1 && rawGoal > 0 ? Math.max(step, snapReps(rawGoal, step)) : rawGoal
     // The set count this has reached: the plan's, or more once the ceiling below added sets.
     // Read off the last session's target, or the added set lasted one session and the next
     // clean one dropped back to the plan's count (issue #33 means it to stay). Only a session
@@ -551,21 +568,22 @@ export function nextPrescription(S, cfg, routine) {
     const planSets = Math.max(1, cfg.sets || 1)
     const reached = last.planned ? Math.max(planSets, (last.target && last.target.sets) || 0) : planSets
     const keep = reached > planSets ? { sets: reached } : {}
-    if (!last.ok || goal <= 0) return { policy, kind: 'hold', weight: 0, reps: goal || undefined, ...keep, why: ['Bodyweight: same target again until every set is clean.'] }
+    if (!last.ok || rawGoal <= 0) return { policy, kind: 'hold', weight: 0, reps: goal || undefined, ...keep, why: ['Bodyweight: same target again until every set is clean.'] }
     // A ceiling turns "+1 rep forever" into a plan (issue #33). Past the top of the range the
     // reps go back to the bottom and a set is added instead, which is how bodyweight work
     // actually progresses once a set of 30 push-ups stops being a strength stimulus.
     const top = cfg.repsMax > 0 ? cfg.repsMax : 0
-    if (top > 0 && goal >= top) {
+    if (top > 0 && rawGoal >= top) {
       const sets = reached + 1
-      const bottom = Math.max(1, Math.min(cfg.reps || top, top))
-      if (sets <= MAX_BW_SETS) return { policy, kind: 'up', weight: 0, reps: bottom, sets, why: ['{0} reps in every set! Add a set and go back to {1}.', goal, bottom] }
+      const rawBottom = Math.max(1, Math.min(cfg.reps || top, top))
+      const bottom = step > 1 ? Math.max(step, snapReps(rawBottom, step)) : rawBottom
+      if (sets <= MAX_BW_SETS) return { policy, kind: 'up', weight: 0, reps: bottom, sets, why: ['{0} reps in every set! Add a set and go back to {1}.', rawGoal, bottom] }
       // Out of sets worth adding: more volume is no longer the answer, load or a harder
       // variation is — and that is a decision for a person, not a policy.
       return { policy, kind: 'hold', weight: 0, reps: goal, ...keep, why: ['{0} sets of {1}. Time to add weight or try a harder variation.', sets - 1, goal] }
     }
     // Unilateral work steps by two, so the total stays even and both sides get the rep.
-    const next = goal + repStep(cfg)
+    const next = goal + step
     return { policy, kind: 'up', weight: 0, reps: next, ...keep, why: ['Bodyweight: every rep last time, so go for {0} this time.', next] }
   }
   // A loaded lift logged at 0 had its weight never typed in — a quick-added exercise starts at
@@ -631,7 +649,7 @@ export function nextPrescription(S, cfg, routine) {
     const bottom = range3.repsMin
     const { setsMin, setsMax } = sets3
     const step = repStep(cfg)
-    const rows = tripleRowsOf(last, setsMin, setsMax, range3)
+    const rows = tripleRowsOf(last, setsMin, setsMax, range3).map(r => (step > 1 ? Math.max(bottom, Math.min(top, snapReps(r, step))) : r))
     const out = (kind, weight, next, why) => ({ policy, kind, weight, reps: next[0], sets: next.length, rowReps: next, why })
     if (stalls >= deloadAt) {
       // Back to the start of a cycle at a lighter load. Epley picks it: the estimated max from
@@ -642,7 +660,7 @@ export function nextPrescription(S, cfg, routine) {
         const perSide = isPerSide(cfg)
         const target1RM = deloadTarget1RM(w, Math.max(...rows), deloadFactorOf(cfg), perSide)
         const ideal = target1RM == null ? null : target1RM / (1 + (perSide ? bottom / 2 : bottom) / 30)
-        const grid = ideal == null ? [] : positiveGridAround(ideal, inc, w, true)
+        const grid = ideal == null ? [] : (owned ? ownedAround(ideal, owned, w, true) : positiveGridAround(ideal, inc, w, true))
         if (grid.length) dw = grid.reduce((a, b) => (Math.abs(b - ideal) < Math.abs(a - ideal) ? b : a))
       }
       if (dw == null) dw = easier(w)
@@ -657,7 +675,7 @@ export function nextPrescription(S, cfg, routine) {
       : ['Missed reps last time. Same sets and reps again ({0} of {1} to go).', deloadAt - stalls, deloadAt])
     // Hit: read on from what was lifted, capped at the top, so reps beyond the aim count.
     const got = rows.map((r, k) => Math.min(top, Math.max(r, last.reps[k] || 0)))
-    const climb = v => Math.min(top, Math.max(bottom, v + step))
+    const climb = v => Math.min(top, Math.max(bottom, snapReps(v, step) + step))
     const n = got.length
     const baseLow = Math.min(...got.slice(0, Math.min(n, setsMin)))
     if (n <= setsMin && baseLow < top) {
@@ -670,13 +688,17 @@ export function nextPrescription(S, cfg, routine) {
       return out('hold', w, [...got.slice(0, n - 1).map(() => top), aim], ['Same weight, aim for {0} reps on the last set.', aim])
     }
     if (n < setsMax) return out('up', w, [...got.map(() => top), bottom], ['{0} reps in every set! Add a set at {1} reps.', top, bottom])
-    return out('up', harder(w, inc), startRows(bottom), assisted
+    if (topped(w)) return toppedOut(w, { reps: top, sets: n, rowReps: got.map(() => top) })
+    const up = harder(w, inc)
+    const by = owned ? Math.round((up - w) * 100) / 100 : inc
+    return out('up', up, startRows(bottom), assisted
       ? ['Top of the range on all {0} sets. {1} {2} less help, back to {3} sets of {4}.', n, inc, unit, setsMin, bottom]
-      : ['Top of the range on all {0} sets. {1} {2} more, back to {3} sets of {4}.', n, inc, unit, setsMin, bottom])
+      : ['Top of the range on all {0} sets. {1} {2} more, back to {3} sets of {4}.', n, by, unit, setsMin, bottom])
   }
 
   if (policy === 'double') {
-    const range = normalizeRepRange(cfg.reps || last.goal || 10, cfg.repsMin, repStep(cfg))
+    const step = repStep(cfg)
+    const range = normalizeRepRange(cfg.reps || last.goal || 10, cfg.repsMin, step)
     const top = range.reps
     const bottom = range.repsMin
     // `last.ok` only means "matched whatever was recorded as this session's target" - and that
@@ -707,7 +729,7 @@ export function nextPrescription(S, cfg, routine) {
           : ['Stuck for {0} sessions. Deload to {1} {2}.', stalls, dw, unit]
       }
     }
-    const aim = Math.min(top, Math.max(bottom, last.low + repStep(cfg)))
+    const aim = Math.min(top, Math.max(bottom, snapReps(last.low, step) + step))
     return { policy, kind: 'hold', weight: w, reps: aim, why: ['Same weight, aim for {0} reps this time.', aim] }
   }
 
@@ -769,7 +791,7 @@ export function applyPrescription(sets, p, step = 2.5, floor = 0) {
         const row = s.sides[side]
         return [side, row.done ? row : { ...row,
           ...(p.weight != null ? { w: p.weight } : {}),
-          ...(p.reps != null ? { r: p.reps / 2 } : {}),
+          ...(p.reps != null ? { r: splitSideReps(side, p.reps) } : {}),
         }]
       }))
       return syncSideAggregate({ ...s, sides })
@@ -810,7 +832,7 @@ export function applyPrescription(sets, p, step = 2.5, floor = 0) {
       const r = p.rowReps[k]
       if (out[i].done || !(r > 0)) continue
       out[i] = isSideSet(out[i])
-        ? syncSideAggregate({ ...out[i], sides: Object.fromEntries(['L', 'R'].map(side => [side, out[i].sides[side].done ? out[i].sides[side] : { ...out[i].sides[side], r: r / 2 }])) })
+        ? syncSideAggregate({ ...out[i], sides: Object.fromEntries(['L', 'R'].map(side => [side, out[i].sides[side].done ? out[i].sides[side] : { ...out[i].sides[side], r: splitSideReps(side, r) }])) })
         : { ...out[i], r }
     }
   }

@@ -33,11 +33,47 @@ function finishedRow(set) {
 // A session left open and finished hours later (the phone went back in the bag, Finish was
 // tapped the next morning) used to be stored with that tap as its end: a 50-minute workout
 // read as 30 hours in History and Stats. Sets are stamped with `at` when ticked, so the end is
-// the last tick of the unbroken run of work — a gap longer than FORGOTTEN_GAP_MS means the
-// session was over, and ticks after it (catching up the log later) stay logged but do not
-// stretch the clock. Finishing within the gap keeps the tap, cool-down included. Sessions from
-// builds that did not stamp sets keep the old behaviour.
+// the last tick of the session's work, and Finish tapped more than FORGOTTEN_GAP_MS after it
+// means the session was over. Finishing within the gap keeps the tap, cool-down included.
+// Sessions from builds that did not stamp sets keep the old behaviour.
+//
+// A break longer than the gap in the middle is not the end, though (#1021): 25 minutes on an
+// unlogged bike, a long chat, a queue for the rack, and then more sets. That used to cut the
+// session at the first break, so a 107-minute workout was saved as 7 minutes. Work after a break
+// still counts, unless it is the log being caught up later: a break longer than LONG_BREAK_MS
+// (the leftover set ticked at home the next morning), or ticks that came in one burst, seconds
+// apart (catching up a few sets in a row after the workout, not sets with rests between them).
+// Those stay logged but do not stretch the clock. Time paused on purpose (#976) is never a break.
 export const FORGOTTEN_GAP_MS = 20 * 60 * 1000
+export const LONG_BREAK_MS = 2 * 60 * 60 * 1000
+const BURST_MS = 20 * 1000
+
+// How a paused live workout records its pauses (#976). Upstream these live in
+// lib/workout-pause.js; this fork pauses inside views/Workout.jsx (pausedAt while it stands
+// paused, pausedMs for the time already paused) and carries no `pauses` list of its own yet, so
+// the finish boundary keeps its own copies that read the same data: `pauses` ({ from, to }
+// spans) when a build records them, plus the pause still running at `pausedAt`.
+const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+const isPaused = A => !!A && num(A.pausedAt) > 0
+
+/** When a workout finished at `end` stopped: at its pause, if it was paused. */
+export const stopAt = (A, end) => (isPaused(A) ? Math.min(end, num(A.pausedAt)) : end)
+
+/** The spans this workout stood paused, up to `now` (a pause still running included). */
+export function pauseSpans(A, now = Date.now()) {
+  const spans = (Array.isArray(A?.pauses) ? A.pauses : [])
+    .filter(p => num(p?.from) > 0 && num(p?.to) > num(p?.from))
+    .map(p => ({ from: num(p.from), to: num(p.to) }))
+  if (isPaused(A) && now > num(A.pausedAt)) spans.push({ from: num(A.pausedAt), to: now })
+  return spans
+}
+
+/** How much of the time between `a` and `b` the workout stood paused. */
+export function pausedBetween(spans, a, b) {
+  let ms = 0
+  for (const p of spans || []) ms += Math.max(0, Math.min(b, p.to) - Math.max(a, p.from))
+  return ms
+}
 
 // How long a ticked row itself took: a cardio row its minutes, a hold its seconds (both sides of
 // a per-side hold). A 30-minute treadmill finisher ticked at its end follows the last lift by
@@ -48,6 +84,10 @@ function rowLengthMs(set) {
   return n(set.min) * 60000 + n(set.sec) * 1000
 }
 
+// A run after a break that is only the log catching up: two or more ticks, each within seconds
+// of the one before.
+const isBurst = run => run.ticks.length > 1 && run.ticks.every((t, i) => i === 0 || t.at - run.ticks[i - 1].at < BURST_MS)
+
 export function sessionEnd(active, now = Date.now(), gap = FORGOTTEN_GAP_MS) {
   if (active?.segmentStartedAt != null) return now
   const ticks = (active?.entries || [])
@@ -56,16 +96,31 @@ export function sessionEnd(active, now = Date.now(), gap = FORGOTTEN_GAP_MS) {
     .map(s => ({ at: s.at, len: rowLengthMs(s) }))
     .sort((a, b) => a.at - b.at)
   if (!ticks.length) return now
+  const spans = pauseSpans(active, now)
+  const breakMs = (from, to) => to - from - pausedBetween(spans, from, to)
   // A row may have been ticked when it was done or when it was started (a treadmill row ticked,
   // then run for 30 minutes before Finish, QA 10-06), so the session reaches to the later of the
   // two: its tick plus its own length. That reach, not the bare tick, is what the next tick and
   // the Finish tap are measured against, and where a forgotten session ends.
-  let reach = ticks[0].at + ticks[0].len
-  for (const { at, len } of ticks.slice(1)) {
-    if (at - len - reach > gap) break
-    reach = Math.max(reach, at + len)
+  const runs = []
+  for (const t of ticks) {
+    const last = runs[runs.length - 1]
+    const pause = last ? breakMs(last.reach, t.at - t.len) : 0
+    if (!last || pause > gap) runs.push({ ticks: [t], reach: t.at + t.len, breakBefore: pause })
+    else { last.ticks.push(t); last.reach = Math.max(last.reach, t.at + t.len) }
   }
-  return now - reach > gap ? reach : now
+  let reach = runs[0].reach
+  for (const run of runs.slice(1)) {
+    if (run.breakBefore > LONG_BREAK_MS || isBurst(run)) break
+    reach = run.reach
+  }
+  if (breakMs(reach, now) <= gap) return now
+  // A resumed pause may have shifted active.start forward by the time paused, so rolling back to
+  // wall-clock `reach` must add completed pauses after `reach` (not an active pausedAt, which
+  // stopAt handles).
+  const completed = pauseSpans({ pauses: active?.pauses }, now)
+  const rolled = reach + pausedBetween(completed, reach, now)
+  return Math.min(now, Number.isFinite(active?.start) ? Math.max(active.start, rolled) : rolled)
 }
 
 export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snapshotFor } = {}) {
@@ -115,12 +170,17 @@ export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snap
   // it — that case is new territory only the per-entry `noProg` readers handle.
   const allNoProg = entries.length > 0 && entries.every(e => e.noProg === true)
 
+  const stopped = active.segmentStartedAt != null || active.pausedAt || active.pausedMs
+    ? active.start + elapsedMsOf(active, end)
+    : stopAt(active, end)
   return {
     id: active.id,
     d: active.d,
     start: active.start,
     // Existing readers use end-start as duration; retain wall-clock completion separately.
-    end: active.segmentStartedAt != null || active.pausedAt || active.pausedMs ? active.start + elapsedMsOf(active, end) : end,
+    // Finished while paused (#976): it ended at the pause, not while it sat waiting, and never
+    // before start.
+    end: Number.isFinite(active.start) ? Math.max(active.start, stopped) : stopped,
     ...(active.segmentStartedAt != null || active.pausedAt || active.pausedMs ? {
       durationMs: elapsedMsOf(active, end), finishedAt: end,
     } : {}),
