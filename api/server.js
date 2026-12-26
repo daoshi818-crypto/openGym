@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
+import zlib from 'node:zlib';
 import dns from 'node:dns';
 import net from 'node:net';
 import { pipeline } from 'node:stream/promises';
@@ -37,6 +38,7 @@ import { effectiveRoutineId } from './queue.js';
 import { stampPut } from './sync-stamps.js';
 import { importHealthConnect, MAX_HEALTH_CONNECT_SESSIONS } from './health-connect-import.js';
 import { atomicWrite as durableWrite } from './durable.js';
+import { installShutdown } from './shutdown.js';
 import { excusedOn, nudgeFor, nudgeWindowOpen, toneOf } from './nudge.js';
 
 const PORT = +(process.env.PORT || 3000);
@@ -339,7 +341,31 @@ const PUSH_AGENT = new https.Agent({ lookup: guardedLookup, keepAlive: false });
 // Cheap pre-check so a bad endpoint is refused at subscribe time with a useful message, rather
 // than silently never delivering. For a hostname PUSH_AGENT is what actually enforces the address
 // rule; for a literal address this is the check, which is why sendPush runs it again.
+// Real push services hand out endpoints of a few hundred characters (FCM, Mozilla, Apple are all
+// well under 1 KB) and keys of 87 (p256dh, a 65-byte point) and 22 (auth, 16 bytes) base64url
+// characters. Everything here lands in db.json, which every save rewrites whole, so nothing bigger
+// is ever stored (GHSA-g65f-rj2m-6wj9).
+const MAX_PUSH_ENDPOINT = 2048;
+const MAX_PUSH_KEY = 256;
+const PUSH_KEY_RE = /^[A-Za-z0-9_\-+/]+={0,2}$/;
+function pushKeyError(v) {
+  if (typeof v !== 'string' || !v || v.length > MAX_PUSH_KEY || !PUSH_KEY_RE.test(v)) return 'invalid subscription keys';
+  return null;
+}
+
+// A db.json from before these limits may already carry an oversized row: drop it once at boot,
+// before the next save has to write it again.
+if (Array.isArray(db.subs)) {
+  const n = db.subs.length;
+  const tooBig = v => typeof v === 'string' && v.length > MAX_PUSH_KEY;
+  // Only size decides here: a row is never dropped for its format, just for being too big to keep.
+  db.subs = db.subs.filter(s => !(String(s?.endpoint ?? '').length > MAX_PUSH_ENDPOINT
+    || tooBig(s?.keys?.p256dh) || tooBig(s?.keys?.auth)));
+  if (db.subs.length !== n) { console.error(`push: dropped ${n - db.subs.length} oversized subscription(s)`); saveDb(); }
+}
+
 function pushEndpointError(raw) {
+  if (typeof raw !== 'string' || raw.length > MAX_PUSH_ENDPOINT) return 'endpoint is too long';
   let u;
   try { u = new URL(String(raw || '')); } catch { return 'endpoint is not a valid URL'; }
   if (u.protocol !== 'https:') return 'endpoint must be an https:// URL';
@@ -749,7 +775,20 @@ function json(res, code, obj, extraHeaders) {
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
-function readBody(req) {
+// `gzip`: the route takes a body sent with Content-Encoding: gzip (PUT /api/data, the sync push,
+// #1489). The wire cap above still holds, and so does the same cap on what the body unzips to:
+// a few KB that would grow past MAX_BODY stop unzipping right there (maxOutputLength) and are a
+// 413 like any other big body, so a gzip bomb costs the server 5 MiB at most. Only a route that
+// asks, after its session check: a stranger's 5 KB never buys 5 MiB of unzipping. Everywhere
+// else, and on any route for a body without the header, nothing changed.
+const gunzipBody = raw => {
+  try { return zlib.gunzipSync(raw, { maxOutputLength: MAX_BODY }); }
+  catch (e) {
+    if (e && e.code === 'ERR_BUFFER_TOO_LARGE') throw new HttpError(413, 'body too large');
+    throw new HttpError(400, 'invalid gzip');
+  }
+};
+function readBody(req, { gzip = false } = {}) {
   return new Promise((resolve, reject) => {
     let size = 0, over = false; const chunks = [];
     req.on('data', d => {
@@ -774,8 +813,17 @@ function readBody(req) {
     req.on('end', () => {
       if (over) return;
       if (!chunks.length) return resolve({});
+      let raw = Buffer.concat(chunks);
+      if (gzip) {
+        const enc = String(req.headers['content-encoding'] || '').trim().toLowerCase();
+        if (enc === 'gzip') {
+          try { raw = gunzipBody(raw); } catch (e) { return reject(e); }
+        } else if (enc && enc !== 'identity') {
+          return reject(new HttpError(415, 'content-encoding must be gzip or none'));
+        }
+      }
       let body;
-      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      try { body = JSON.parse(raw.toString('utf8')); }
       catch { return reject(new HttpError(400, 'invalid json')); }
       // Every handler reads fields off the result, so a JSON `null`, string, number or array is
       // as much a client mistake as unparseable text — refused once here rather than dereferenced
@@ -1846,6 +1894,16 @@ async function sendMediaFile(res, f, hash) {
   catch { res.destroy(); }   // the client went away mid-download; nothing left to answer
 }
 
+// GHSA-699c-6p5r-q574: a device sends the account it means a media request for. A sync started
+// under A that is still sending after this browser signed in as B (another tab) must not land in
+// B's folder. Without the header (an older app) the session alone decides, as before.
+const ACCOUNT_HEADER = 'x-opengym-account';
+const wrongAccount = (req, user) => {
+  const want = req.headers[ACCOUNT_HEADER];
+  return typeof want === 'string' && want !== '' && want !== String(user.id);
+};
+const ACCOUNT_MISMATCH = { error: 'signed in as another account now', code: 'account-mismatch' };
+
 const mediaRoutes = {
   // The raw bytes of one file, named by the sha256 the client computed. media.js checks the
   // hash, the magic bytes, the caps, the quota and the free disk; this route only adds the
@@ -1853,6 +1911,7 @@ const mediaRoutes = {
   'PUT /api/media/{hash}': async (req, res) => {
     const user = readSession(req);
     if (!user) { MEDIA.discard(req); return json(res, 401, { error: 'not signed in' }); }
+    if (wrongAccount(req, user)) { MEDIA.discard(req); return json(res, 409, ACCOUNT_MISMATCH); }
     try { mediaThrottle(req, user, MEDIA_BURST); } catch (e) { MEDIA.discard(req); throw e; }
     req.allowSlowBody?.();   // a signed-in upload within its budget may take the half hour
     const r = await MEDIA.receive(user.id, req.mediaHash, req);
@@ -1873,6 +1932,7 @@ const mediaRoutes = {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
     const body = await readBody(req);
+    if (wrongAccount(req, user)) return json(res, 409, ACCOUNT_MISMATCH);
     const hashes = body.hashes;
     if (!Array.isArray(hashes) || hashes.length > 1000 || !hashes.every(h => typeof h === 'string' && HASH_RE.test(h))) {
       throw new MediaError(400, 'bad-request', { error: 'hashes must be a list of at most 1000 lowercase sha256 hex strings' });
@@ -1956,6 +2016,9 @@ const routes = {
       invite_only: INVITE_ONLY, allow_guest: ALLOW_GUEST,
       // Only when on, so an instance without passwords answers exactly as it did before (#118).
       ...(PASSWORD_LOGIN ? { password_login: true } : {}),
+      // PUT /api/data takes a gzipped body (readBody, #1489). For a session only, which is who
+      // pushes; an older server leaves it out and the app sends the body plain, as it always did.
+      ...(readSession(req) ? { gzip_body: true } : {}),
       // Public: the sign-in screen is the first thing that reads it.
       ...(DEFAULT_LANG ? { default_lang: DEFAULT_LANG } : {}),
       // Public like the two flags above: the caps are not a secret, and the absence of the
@@ -2140,6 +2203,8 @@ const routes = {
     // does an unused device link.
     for (const [k, v] of pairings) if (v.uid === user.id) pairings.delete(k);
     dropDeviceLinks(db, user.id);
+    // A lost or shared device stops getting this account's reminders and rest alerts too.
+    db.subs = db.subs.filter(s => s.userId !== user.id);
     saveDb();
     audit(req, 'auth.logout.all', { user });
     json(res, 200, { ok: true }, { 'Set-Cookie': clearCookie });
@@ -2244,7 +2309,10 @@ const routes = {
   'PUT /api/data': async (req, res) => {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
-    const body = await readBody(req);
+    const body = await readBody(req, { gzip: true });
+    // The upload awaited: the account may have been deleted meanwhile (the admin delete route),
+    // and a write now would put its whole history back on disk with no profile left to remove it.
+    if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
     if (!body.state || typeof body.state !== 'object') return json(res, 400, { error: 'state required' });
     // An object with nothing of the profile in it empties the document with the counter left
     // intact: what lands on disk is `{"_rev":n+1}`, every routine, workout and weigh-in gone, and
@@ -2327,7 +2395,7 @@ const routes = {
     const body = await readBody(req);
     const sub = body.subscription;
     if (!sub?.endpoint || !sub?.keys?.p256dh || !sub?.keys?.auth) return json(res, 400, { error: 'invalid subscription' });
-    const bad = pushEndpointError(sub.endpoint);
+    const bad = pushEndpointError(sub.endpoint) || pushKeyError(sub.keys.p256dh) || pushKeyError(sub.keys.auth);
     if (bad) return json(res, 400, { error: bad });
     // Only the two keys the push protocol needs are kept: `sub` is caller-supplied and would
     // otherwise put arbitrary fields into db.json, which every admin route reads back out.
@@ -2517,6 +2585,8 @@ const routes = {
     // The training history and any Coach credential of theirs, both outside db.json.
     try { fs.unlinkSync(stateFile(u.id)); } catch { /* already gone */ }
     try { integrations.removeUser(u.id); coachConfig.clearProfileAuth(u.id); } catch { /* nothing stored */ }
+    // The Coach's own record of them: plans waiting for a yes, the job history, the cohort switch.
+    try { coachJobs.removeUser(u.id); } catch (e) { console.error('coach: could not remove the record of', u.id, e.message); }
     // Their photos and videos — the one place a profile's folder under uploads/ is removed.
     try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
     saveDb();
@@ -2673,7 +2743,9 @@ const server = http.createServer(async (req, res) => {
       'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
       // The CF-Access-* pair: a phone's Cloudflare Access service token (frontend lib/cf-access.js),
       // for an Access application that passes OPTIONS through to the origin.
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, CF-Access-Client-Id, CF-Access-Client-Secret',
+      // X-OpenGym-Account: the account a media upload is meant for (GHSA-699c-6p5r-q574).
+      // Content-Encoding: a paired phone's gzipped sync push (readBody, #1489).
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, CF-Access-Client-Id, CF-Access-Client-Secret, X-OpenGym-Account, Content-Encoding',
       'Access-Control-Max-Age': '86400',
       ...(pna ? { 'Access-Control-Allow-Private-Network': 'true' } : {})
     });
@@ -2738,3 +2810,12 @@ server.headersTimeout = 60000;
 // (the tests spawn the server that way, and so does anyone running two instances on one box) has
 // no other way to learn it.
 server.listen(PORT, () => console.log(`gym-api on :${server.address().port} (rpID=${RP_ID}, origin=${ORIGIN})`));
+
+// docker stop, Ctrl+C: finish what is in flight and exit 0 (shutdown.js). The last save is a
+// belt: every change is already on disk, unless a save failed and only memory has it.
+installShutdown({
+  server,
+  closers: [
+    () => saveDb()
+  ]
+});
