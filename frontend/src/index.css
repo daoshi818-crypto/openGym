@@ -3127,3 +3127,4 @@ body.totop-on.resting #app{padding-bottom:calc(232px + var(--sab))}
      in, so a long message stood as a narrow column. */
   width:max-content;max-width:88vw;text-align:center;
 }
+.stp .val .stp-word{font-weight:600;min-width:2.5em;text-align:center;display:inline-block}

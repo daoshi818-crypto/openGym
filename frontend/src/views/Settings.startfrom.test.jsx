@@ -101,4 +101,17 @@ describe('Settings — planned sessions start from', () => {
     choose('Your plan')
     expect(mocks.S.startFrom).toBe('plan')
   })
+
+  it('shows the warm-up carry-over subtitle', () => {
+    mount()
+    act(() => { row().click() })
+    const box = document.createElement('div')
+    document.body.appendChild(box)
+    const sheetRoot = createRoot(box)
+    act(() => sheetRoot.render(sheet(() => {})))
+    const option = [...box.querySelectorAll('button.lrow')].find(b => b.querySelector('.lrow-t')?.textContent === 'Your last session')
+    expect(option?.querySelector('.lrow-s')?.textContent).toBe('The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.')
+    act(() => sheetRoot.unmount())
+    box.remove()
+  })
 })
