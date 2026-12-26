@@ -163,3 +163,22 @@ export function supersetFlowStep(entries, unit, fromIdx) {
   const roundDone = !unit.slice(pos + 1).some(idx => hasWork(entries, idx))
   return { unitDone: false, roundDone, nextIdx }
 }
+
+/**
+ * The superset's own short rest between its members (#1656, `sgGap`), in seconds, 0 for none:
+ * A, then 15 s, then B. Off unless the group set one.
+ */
+export function supersetGapFor(entries, unit) {
+  if (!Array.isArray(entries) || !Array.isArray(unit) || unit.length < 2) return 0
+  return supersetMeta(entries, unit, { onTarget: true }).gap || 0
+}
+
+/**
+ * The rest a newly ticked set of member `fromIdx` earns on its way to the next member of the same
+ * round (#1656), or 0: no gap set, the round is over or the whole group is done.
+ */
+export function supersetGapRest(entries, unit, fromIdx) {
+  const step = supersetFlowStep(entries, unit, fromIdx)
+  if (!step || step.unitDone || step.roundDone || step.nextIdx == null) return 0
+  return supersetGapFor(entries, unit)
+}

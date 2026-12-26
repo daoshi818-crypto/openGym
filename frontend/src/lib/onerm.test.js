@@ -321,18 +321,18 @@ describe('drop-sets, rest-pause sets and 1RM', () => {
     expect(bestSetOf(entry)).toEqual(bestSetOf({ id: 'x', sets: [{ w: 100, r: 5, done: true }] }))
   })
 
-  it('estimates only from the row\'s own w/r, ignoring rest-pause bursts', () => {
+  it('estimates from the set in front of the bursts, not the total the row carries', () => {
     const entry = { id: 'x', sets: [
-      { type: 'restpause', w: 60, r: 8, done: true, clusters: [{ r: 4, restSec: 15 }, { r: 3, restSec: 15 }] },
+      { type: 'restpause', w: 60, r: 15, done: true, clusters: [{ r: 4, restSec: 15 }, { r: 3, restSec: 15 }] },
     ] }
     expect(bestSetOf(entry)).toEqual(bestSetOf({ id: 'x', sets: [{ w: 60, r: 8, done: true }] }))
   })
 
-  it('refuses to estimate a planned rest-pause row once its total reps exceed REP_CAP, same as any other high-rep set', () => {
+  it('reads an older planned rest-pause row (the bursts alone, before 1.4.6) by its biggest burst', () => {
     const entry = { id: 'x', sets: [
       { type: 'restpause', w: 60, r: 20, done: true, clusters: [{ r: 10, restSec: 15 }, { r: 5, restSec: 15 }, { r: 3, restSec: 15 }, { r: 1, restSec: 15 }, { r: 1, restSec: 15 }] },
     ] }
-    expect(bestSetOf(entry)).toBeNull()
+    expect(bestSetOf(entry)).toEqual(bestSetOf({ id: 'x', sets: [{ w: 60, r: 10, done: true }] }))
   })
 })
 

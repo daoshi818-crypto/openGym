@@ -1,5 +1,9 @@
 import { isOn } from '../lib/modules.js'
-import { Fragment, useEffect, useId, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { sessionRoutineNotes } from '../lib/routine-note.js'
+import { recordBaseline, entryRecords, recordHint, liveRecordsOn, recordHintsOn, recordSoundOn } from '../lib/set-records.js'
+import { RecordMark, RecordHintLine } from '../components/SetRecord.jsx'
+import { leftoversOf } from '../lib/leftovers.js'
 import SwipeCards from '../components/SwipeCards.jsx'
 import WatchWorkoutButton from '../components/WatchWorkoutButton.jsx'
 import { MOBILE } from '../lib/mobile.js'
@@ -19,7 +23,7 @@ import { exOr, betterWeight, isAssisted } from '../lib/exercises.js'
 import { watchExercisesOf } from '../lib/watch-workout.js'
 import { usesBar } from '../lib/bar.js'
 import { loadKindFor, baseWeightFor, inventoryFor, rowLoad, sameLoad, plateDelta, dropGrid } from '../lib/plates.js'
-import { effectiveRoutines, effectiveRoutineIds, lastEntryFor, bestWeightFor, bestWeightForEntry, buildSets, freestyleConfig, defaultConfig, setsDoneActive, setUnitsTotal, supersetUnits, unitOf, setLabel, modeOf, isBw, isPerSide, repStep, EFFORT, effortOf, capEffort, cascadeWeight, insertWarmupRow, barFloor, makeWarmupAt, canBeWarmup, makeWorkAt, removeRowAt, removeLastSet, setSpanAt, copyRowAt, copySpanAt, insertRowAt, pairAdjacent, unpairSuperset, cleanupSg, applyIntensifierPlan, pinnedNoteFor, exNoteFor, setsRepsOf } from '../lib/history.js'
+import { effectiveRoutines, effectiveRoutineIds, dayOverridden, lastEntryFor, bestWeightFor, bestWeightForEntry, buildSets, freestyleConfig, defaultConfig, setsDoneActive, setUnitsTotal, supersetUnits, unitOf, setLabel, modeOf, isBw, isPerSide, repStep, EFFORT, effortOf, capEffort, cascadeWeight, insertWarmupRow, barFloor, makeWarmupAt, canBeWarmup, makeWorkAt, removeRowAt, removeLastSet, setSpanAt, copyRowAt, copySpanAt, insertRowAt, pairAdjacent, unpairSuperset, cleanupSg, applyIntensifierPlan, pinnedNoteFor, exNoteFor, setsRepsOf } from '../lib/history.js'
 import { fmtNum, fmtPlate, exerciseNameText, fmtDate, fmtDaysAgo, todayISO, exCount, DAYN } from '../lib/format.js'
 import { speedUnitOf, toSpeed, fromSpeed } from '../lib/speed.js'
 import { clampIncline, hasIncline, inclineFits, inclineFrom, INCLINE_STEP } from '../lib/incline.js'
@@ -28,7 +32,7 @@ import { pinState } from '../lib/queue.js'
 import { t, tn, exerciseNameFor, exerciseNameClass } from '../lib/i18n.js'
 import { api, beacon } from '../lib/api.js'
 import { pyramidRestFor, maxRecordAt, isPyramid, pyramidLabel } from '../lib/pyramid.js'
-import { insertionIndexAfterCurrentUnit, nextUnfinishedUnit, setProgressHighWater, supersetFlowStep, restAfterSet, restOnRecheck, restSecFor, warmupRestSecFor, sideRestFor, ownSetRest } from '../lib/supersetFlow.js'
+import { insertionIndexAfterCurrentUnit, nextUnfinishedUnit, setProgressHighWater, supersetFlowStep, supersetGapRest, restAfterSet, restOnRecheck, restSecFor, warmupRestSecFor, sideRestFor, ownSetRest } from '../lib/supersetFlow.js'
 import Media from '../components/Media.jsx'
 import WorkoutScrollAnchor from '../components/WorkoutScrollAnchor.jsx'
 import WorkoutChips from '../components/WorkoutChips.jsx'
@@ -37,7 +41,7 @@ import WorkoutThumb, { hasWorkoutMedia } from '../components/WorkoutThumb.jsx'
 import { workoutSettingsSheet } from '../components/WorkoutSettingsSheet.jsx'
 import { durationSheet } from '../components/DurationWheel.jsx'
 import { REST_MAX, fmtRest } from '../lib/duration.js'
-import { startFlow, exercisePicker, exConfigSheet, exerciseDetailSheet, finishWorkout, exitWorkoutEdit, workoutCompleteSheet, confirmSheet, exerciseNoteSheet, sessionNoteSheet, renameWorkoutSheet, swapActiveWorkoutExercise, barWeightSheet, menuSheet, effortPickerSheet, exerciseHistorySheet, addRoutineToSessionSheet, finishWorkoutSheet, setNoteSheet } from '../sheets.jsx'
+import { startFlow, startOrAskLeftovers, startWithLeftovers, leftoverFromLine, exercisePicker, exConfigSheet, exerciseDetailSheet, finishWorkout, exitWorkoutEdit, workoutCompleteSheet, confirmSheet, exerciseNoteSheet, sessionNoteSheet, renameWorkoutSheet, swapActiveWorkoutExercise, barWeightSheet, menuSheet, effortPickerSheet, exerciseHistorySheet, addRoutineToSessionSheet, finishWorkoutSheet, setNoteSheet } from '../sheets.jsx'
 import { afterScrollRestore, scrollRestorePending } from '../components/Modals.jsx'
 import { effortColor } from '../lib/effort.js'
 import Elapsed from '../components/Elapsed.jsx'
@@ -73,18 +77,29 @@ function StartChooser() {
   const todayIds = effectiveRoutineIds(S, todayISO())
   const todayRoutines = effectiveRoutines(S, todayISO())
   const todayName = todayRoutines.map(r => r.name).join(' + ')
-  const todayOvr = S.dayPlan[todayISO()] !== undefined && pinState(S, S.dayPlan[todayISO()]) !== 'done' // a fulfilled pin is no override
+  const todayOvr = dayOverridden(S, todayISO()) // a fulfilled pin is no override
+  const left = leftoversOf(S, todayISO())
   const idSet = new Set(todayIds)
   const others = S.routines.filter(r => !idSet.has(r.id))
   return <div className="narrow">
     <div className="hdr"><div><h1>{t('Start workout')}</h1><div className="sub">{t(DAYN[new Date().getDay()])} · {todayRoutines.length ? t('today is {0}', todayName) : t('rest day, but no one’s stopping you')}</div></div></div>
+    {left && <div className="list" style={{ marginBottom: 14 }}>
+      <div className="item" onClick={() => startWithLeftovers(left, todayIds)}>
+        <span className="lrow-i"><Icon name="play" /></span>
+        <div className="grow">
+          <div className="tt">{tn('Finish the {0} exercise you didn’t get to', 'Finish the {0} exercises you didn’t get to', left.ex.length)}</div>
+          <div className="ss">{leftoverFromLine(left) + (todayName ? ' · ' + t('then {0}', todayName) : '')}</div>
+        </div>
+        <span className="tag acc">{t('Start')}</span>
+      </div>
+    </div>}
     {todayRoutines.length > 0 && <div className="card" style={{ borderColor: 'var(--acc)' }}>
       <h2 className="accent">{t("Today's plan")}{todayOvr ? ' · ' + t('rescheduled') : ''}</h2>
       <div className="row between" style={{ marginBottom: 12 }}>
         <div><div className="big">{todayName}</div><div className="muted small">{exCount(todayRoutines.reduce((n, r) => n + r.ex.length, 0))}</div></div>
         <span className="lrow-i" style={{ width: 38, height: 38, borderRadius: 9, fontSize: 22 }}><Icon name={glyphOf(todayRoutines[0].emoji)} /></span>
       </div>
-      <Button variant="primary" icon="play" onClick={() => startFlow(todayIds)}>{t('Start {0}', todayName)}</Button>
+      <Button variant="primary" icon="play" onClick={() => startOrAskLeftovers(todayIds)}>{t('Start {0}', todayName)}</Button>
     </div>}
     {others.length > 0 && <><h4 className="sec">{t('Other routines')}</h4>
       <div className="list">{others.map(r => <div key={r.id} className="item" onClick={() => startFlow([r.id])}>
@@ -221,6 +236,19 @@ function ExerciseBlock({ entryIdx, compact, dense, editing, onToggle, onToggleSi
   // "40 total" is not a record a "22 each" set has to beat.
   const meaning = entryDbLoad(entry)
   const bestHist = bestWeightFor(H, entry.id, meaning)
+  // Records on the set (lib/set-records.js): live trophy and quiet distance-to-PR hint.
+  const recBase = mode === 'reps' && !editing && (liveRecordsOn(S) || recordHintsOn(S)) ? recordBaseline(H, entry.id, { as: meaning, formula: formulaOf(S) }) : null
+  const recs = recBase && liveRecordsOn(S) ? entryRecords(entry, recBase, formulaOf(S)) : null
+  const hintAt = recBase && recordHintsOn(S) ? entry.sets.findIndex(x => !x.done && !isWarmupRow(x)) : -1
+  const hint = hintAt >= 0 ? (() => {
+    const row = entry.sets[hintAt]
+    const side = isSideSet(row) ? (!row.sides.L.done ? row.sides.L : row.sides.R) : row
+    return recordHint({ w: side.w, r: side.r }, recBase, formulaOf(S))
+  })() : null
+  const recordLine = i => <>
+    {recs?.[i]?.length > 0 && <RecordMark kinds={recs[i]} assisted={recBase.assisted} />}
+    {hint && hintAt === i && <RecordHintLine hint={hint} assisted={recBase.assisted} />}
+  </>
   const bestKept = (H.exWeights[entry.id] || {}).w || 0
   const best = cardio ? 0
     : bestHist > 0 && bestKept > 0 ? betterWeight(entry, bestHist, bestKept) : Math.max(bestHist, bestKept)
@@ -758,6 +786,7 @@ function ExerciseBlock({ entryIdx, compact, dense, editing, onToggle, onToggleSi
           </div>}
           {setNoteOf(s) && <button type="button" className="setnote small dim" onClick={() => setNoteSheet(entryIdx, i)}>{setNoteOf(s)}</button>}
           {loadLine(String(i))}
+          {!pairTail && recordLine(i)}
           {/* Drop-sets and rest-pause bursts extend this same row — no long rest, no new set.
               A planned exercise arrives with these already filled in (applyIntensifierPlan);
               every value here is just as editable as the main row's own weight/reps. */}
@@ -990,6 +1019,7 @@ function ActiveWorkout() {
   // A superset's heading: its own name and rest between rounds when it has them (#292).
   const ssTitle = u => {
     const m = supersetMeta(A.entries, u, { onTarget: true })
+    if (m.gap > 0) return [m.name || t('Superset'), t('{0} between exercises', fmtRest(m.gap)), ...(m.rest > 0 ? [t('{0} rest after each round', fmtRest(m.rest))] : [])].join(' · ')
     if (m.rest > 0) return t('{0} · back-to-back, {1} rest after each round', m.name || t('Superset'), fmtRest(m.rest))
     return m.name ? t('{0} · do these back-to-back, rest when done', m.name) : t('Superset · do these back-to-back, rest when done')
   }
@@ -1500,6 +1530,23 @@ function ActiveWorkout() {
     if (fresh) progressHighWater.current = fresh.entries.map(e => e.sets.filter(s => s.done).length)
     workoutCompleteSheet()
   }
+  // #1345: live session "Mark all sets done", behind a confirm with Undo on the toast.
+  const setsLeft = total - done
+  const askMarkAllDone = () => confirmSheet({
+    title: t('Mark all sets done?'),
+    message: tn('Ticks the remaining {0} set at its planned numbers, with no rest timer.', 'Ticks the remaining {0} sets at their planned numbers, with no rest timer.', setsLeft),
+    confirmText: t('Mark all done'),
+    onConfirm: () => {
+      const before = useStore.getState().S.active
+      const id = before?.id
+      const entries = before?.entries
+      markAllDone()
+      useUI.getState().toast(t('Every set ticked'), { action: t('Undo'), onAction: () => {
+        update(s => { if (s.active && s.active.id === id) s.active.entries = entries })
+        if (entries) progressHighWater.current = entries.map(e => e.sets.filter(x => x.done).length)
+      } })
+    },
+  })
   // Adds an exercise after the current unit: the button under the session and the ⋯ menu's Add.
   const addExercise = () => exercisePicker((ex, quick) => {
     // A freehand add inherits the current unit's routine (its `rid`) so it lands in that
@@ -1583,6 +1630,7 @@ function ActiveWorkout() {
           sendToWatch({ t: 'pause', sid: watchSidOf(A), paused, at, seq: at, source: 'phone' })
         } },
         A.backfill && A.entries.length > 0 && { icon: 'checkCircle', label: t('Mark all sets done'), onClick: markAllDone },
+        !A.backfill && !editing && setsLeft > 0 && { icon: 'checkCircle', label: t('Mark all sets done'), sub: t('Logging after training? Ticks the rest in one go'), onClick: askMarkAllDone },
         { icon: 'pencil', label: t('Rename workout'), onClick: renameWorkoutSheet },
         { icon: 'layout', label: t('Layout'), sub: LAYOUT_LABEL[workoutView] || LAYOUT_LABEL.cards, onClick: openLayoutMenu },
         { icon: 'note', label: A.note ? t('Edit session note') : t('Add session note'), onClick: sessionNoteSheet },
@@ -1642,6 +1690,9 @@ function ActiveWorkout() {
         // happens to occupy the same index.
         if (!activeEntry || activeEntry.id !== entryId) return
         const full = { ...cfg, id: activeEntry.id }
+        if (activeEntry.sg) {
+          for (const k of ['sgName', 'sgRest', 'sgGap']) if (activeEntry.target?.[k] != null) full[k] = activeEntry.target[k]
+        }
         // The weight the sheet showed is today's. Left as it was, it is not an edit of the plan's:
         // stamped as the plan, a later edit of the reps would restart from today's load as though
         // it had been typed in (nextPrescription), so the plan keeps its own.
@@ -1843,6 +1894,18 @@ function ActiveWorkout() {
       }
     }, true)
     if (editing) return
+    if (checked && !quiet) {
+      const stNow = useStore.getState().S
+      const enNow = stNow.active?.entries?.[idx]
+      if (enNow && liveRecordsOn(stNow) && m === 'reps') {
+        const formula = formulaOf(stNow)
+        const kinds = entryRecords(enNow, recordBaseline(sessionHistory(stNow), enNow.id, { as: entryDbLoad(enNow), formula }), formula)[i] || []
+        if (kinds.length) {
+          vibrate([40, 60, 40, 60, 120])
+          if (recordSoundOn(stNow)) { beep(stNow.sound, 1320, 0.1, 0.14); beep(stNow.sound, 1760, 0.22, 0.26) }
+        }
+      }
+    }
     // 双向完成态都幂等下发；热身和 side set 不映射到手表的工作组。
     if (!side && sid) {
       const ordinal = workSetOrdinal(A.entries[idx], i)
@@ -1941,7 +2004,9 @@ function ActiveWorkout() {
         if (nextUnit?.length) startRest(restAfter, idx, { forSet: i })
       } else {
         if (step.nextIdx != null) update(s => { if (s.active) s.active.cur = step.nextIdx })
+        const gap = step.roundDone ? 0 : supersetGapRest(fresh.entries, freshUnit, idx)
         if (step.roundDone) startRest(restAfter, idx, { forSet: i })
+        else if (gap > 0 && ownSec !== 0) startRest(ownSec ?? gap, idx, { forSet: i })
       }
       onFocusProgress?.({ unitDone: freshUnitDone })
     }
@@ -2359,6 +2424,7 @@ function ActiveWorkout() {
     </div>
     {editing && <p className="muted small">{t('Editing a saved workout. Date and duration stay unchanged.')}</p>}
     {A.backfill && <div className="muted small" style={{ marginBottom: 8 }}>{t('Logging a past workout, so no rest timers.')}</div>}
+    {!editing && sessionRoutineNotes(S, A).map(n => <RoutineNoteCard key={n.id} name={n.name} note={n.note} />)}
 
     <div className={'workout-reorder' + (reorder.drag ? ' is-reordering' : '')}
       ref={reorder.listRef} onClickCapture={reorder.onClickCapture}>
@@ -2524,6 +2590,30 @@ function ActiveWorkout() {
     })()}
     <div className="workout-end-spacer" />
   </WorkoutScrollAnchor>
+}
+
+function RoutineNoteCard({ name, note }) {
+  const body = useRef(null)
+  const [long, setLong] = useState(false)
+  const [open, setOpen] = useState(false)
+  useLayoutEffect(() => {
+    const el = body.current
+    if (!el || open) return
+    const measure = () => setLong(el.scrollHeight > el.clientHeight + 1)
+    measure()
+    const frame = window.requestAnimationFrame?.(measure)
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    ro?.observe(el)
+    return () => { if (frame) window.cancelAnimationFrame(frame); ro?.disconnect() }
+  }, [note, open, long])
+  const inner = <>
+    <span className="wk-rnote-h"><Icon name="note" /><span className="wk-rnote-n">{name}</span>
+      {long && <Icon name={open ? 'chevronUp' : 'chevronDown'} className="wk-rnote-c" />}</span>
+    <span ref={body} className={'wk-rnote-b' + (open ? ' open' : '')}>{note}</span>
+  </>
+  return long
+    ? <button type="button" className="exnote wk-rnote" data-routine-note aria-expanded={open} onClick={() => setOpen(o => !o)}>{inner}</button>
+    : <div className="exnote wk-rnote" data-routine-note role="note">{inner}</div>
 }
 
 export default function Workout() {

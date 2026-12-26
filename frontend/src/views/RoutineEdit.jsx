@@ -25,6 +25,7 @@ import { markEntryUndone } from '../lib/sync-merge.js'
 import { MOBILE, printHtml } from '../lib/mobile.js'
 import { speedUnitOf } from '../lib/speed.js'
 import { POLICIES_FOR, POLICY_NAME, POLICY_DESC } from '../lib/progression.js'
+import { ROUTINE_NOTE_MAX, routineNoteOf, setRoutineNote } from '../lib/routine-note.js'
 import { mergeSlotEdit, EDITOR_KEYS } from '../lib/slot-edit.js'
 import { selectionForPlan } from '../lib/debrief-selection.js'
 import BodyMap from '../components/BodyMap.jsx'
@@ -220,6 +221,11 @@ export default function RoutineEdit() {
       <button className="iconbtn" aria-label={t('Pick an icon')} onClick={() => glyphPicker(r.emoji, g => update(s => { s.routines.find(x => x.id === id).emoji = g }))}><Icon name={glyphOf(r.emoji)} /></button>
     </div>
 
+    {/* A note for the whole routine (#1742, lib/routine-note.js): shown at the top of its workouts. */}
+    <textarea className="input routine-note" data-routine-note rows={2} maxLength={ROUTINE_NOTE_MAX} aria-label={t('Routine note')}
+      placeholder={t('How to run this routine. Shown at the top of the workout.')} defaultValue={routineNoteOf(r)}
+      onChange={e => update(s => { setRoutineNote(s.routines.find(x => x.id === id), e.target.value) })} />
+
     <div className="sect-b" style={{ marginBottom: 16 }}>
       <SelectRow icon="chartLine" title={t('Progression')} sheetTitle={t('Progression')}
         value={r.prog || 'linear'} onChange={v => update(s => { s.routines.find(x => x.id === id).prog = v })}
@@ -303,6 +309,7 @@ export default function RoutineEdit() {
           const meta = supersetMeta(r.ex, unitOf.get(i))
           return <button type="button" className="ss-label ss-label-btn" onClick={() => editSuperset(i)} title={t('Name and rest of this superset')}>
             <Icon name="link" /><span className="ss-label-name">{meta.name || t('Superset')}</span>
+            {meta.gap > 0 && <span className="dim">· {t('{0} between exercises', fmtRest(meta.gap))}</span>}
             {meta.rest > 0 && <span className="dim">· {t('{0} rest after each round', fmtRest(meta.rest))}</span>}
             <Icon name="pencil" />
           </button>

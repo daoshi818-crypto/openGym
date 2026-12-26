@@ -2461,7 +2461,7 @@ describe('workout view header menu', () => {
     const menu = await openMenu()
     expect(menu.sections.map(g => g.title)).toEqual([undefined, 'Add', 'This workout', undefined])
     expect(menuItemsOf(menu).map(it => it.label)).toEqual([
-      'Workout settings', 'Add exercise', 'Add routine', 'Pause', 'Rename workout', 'Layout', 'Add session note', 'Don’t count for progression', 'Discard workout',
+      'Workout settings', 'Add exercise', 'Add routine', 'Pause', 'Mark all sets done', 'Rename workout', 'Layout', 'Add session note', 'Don’t count for progression', 'Discard workout',
     ])
     expect(item(menu, 'Workout settings').sub).toBe('1:30 rest · Silent')
     expect(item(menu, 'Discard workout').danger).toBe(true)
@@ -3351,8 +3351,24 @@ describe('mark all sets done while logging a past workout', () => {
     expect(mocks.workoutCompleteSheet).toHaveBeenCalledTimes(1)
   })
 
-  it('is only there for a past workout', async () => {
-    await mount([exercise('plain-bench', [false])], 0, { active: { routineIds: [] } })
+  it('sits in This workout in a live session behind a confirm with Undo, and hides once all sets are ticked', async () => {
+    await mount([exercise('plain-bench', [false, true]), exercise('plain-row', [false])], 0, { active: { routineIds: [] } })
+    const menu = await openMenu()
+    const item = menuItemsOf(menu).find(it => it.label === 'Mark all sets done')
+    expect(item).toBeTruthy()
+    await act(async () => { item.onClick() })
+    expect(mocks.S.active.entries.every(e => e.sets.every(s => s.done))).toBe(false)
+    const ask = mocks.confirmSheet.mock.calls.at(-1)[0]
+    expect(ask.message).toContain('2 sets')
+    await act(async () => { ask.onConfirm() })
+    expect(mocks.S.active.entries.every(e => e.sets.every(s => s.done))).toBe(true)
+    expect(mocks.startRest).not.toHaveBeenCalled()
+    expect(mocks.workoutCompleteSheet).toHaveBeenCalledTimes(1)
+    const [, opts] = mocks.toast.mock.calls.at(-1)
+    await act(async () => { opts.onAction() })
+    expect(mocks.S.active.entries.map(e => e.sets.map(s => s.done))).toEqual([[false, true], [false]])
+
+    await mount([exercise('plain-bench', [true])], 0, { active: { routineIds: [] } })
     expect(labels(await openMenu())).not.toContain('Mark all sets done')
   })
 })

@@ -1,5 +1,5 @@
 import { isAssisted } from './exercises.js'
-import { isSideSet } from './workout-model.js'
+import { isSideSet, clustersOf } from './workout-model.js'
 import { entriesForExercise, metricRowsForEntry, workoutAt } from './history.js'
 import { currentDbLoad, entryDbLoad, workoutAs } from './dumbbells.js'
 // Estimated one-rep max (issue #18, extended issue #155).
@@ -136,6 +136,18 @@ export function estimate1RM(w, r, formula = DEFAULT_FORMULA, rir = null) {
 // Best estimate out of one workout entry's completed sets.
 // `topW` is ignored on purpose: it records the working weight a user confirmed after the
 // exercise, with no rep count attached, so it cannot produce an estimate.
+export function oneRmRepsOf(set, reps) {
+  const row = set && typeof set === 'object' ? set : {}
+  const total = Number(reps ?? row.r) || 0
+  const clusters = clustersOf(row)
+  if (!clusters.length) return total
+  const parts = clusters.map(c => Number(c?.r) || 0)
+  const biggest = Math.max(0, ...parts)
+  if (row.cluster === true) return Math.min(total, biggest) || total
+  const before = total - parts.reduce((a, b) => a + b, 0)
+  return before > 0 ? before : Math.min(total, biggest) || total
+}
+
 export function bestSetOf(entry, formula = DEFAULT_FORMULA) {
   // An assistance machine has no one-rep max to estimate: the load is the help you were given,
   // so Epley on it would rise as you got weaker and call that a record (issue #232). These
@@ -147,8 +159,9 @@ export function bestSetOf(entry, formula = DEFAULT_FORMULA) {
       ? [s.sides.L, s.sides.R].filter(side => side?.done === true)
       : [s]
     sets.forEach(set => {
-      const est = estimate1RM(set.w, set.r, formula, set.rir ?? null)
-      if (est !== null && (!best || est > best.est)) best = { est, w: Number(set.w), r: Math.round(Number(set.r)) }
+      const reps = oneRmRepsOf(set)
+      const est = estimate1RM(set.w, reps, formula, set.rir ?? null)
+      if (est !== null && (!best || est > best.est)) best = { est, w: Number(set.w), r: Math.round(reps) }
     })
   })
   return best

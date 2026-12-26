@@ -1,8 +1,11 @@
 import { workoutCaloriesOf } from './workout-calories.js'
 // The persisted boundary for a finished session. Keep this pure so compatibility tests can
 // exercise the exact shape the UI writes without mounting React or mutating store state.
-import { bestWeightForEntry, cleanupSg } from './history.js'
-import { hasCompletedWork, isSideSet } from './workout-model.js'
+import { bestWeightForEntry, bestWeightFor, cleanupSg } from './history.js'
+import { hasCompletedWork, isSideSet, isWarmupRow } from './workout-model.js'
+import { beatsWeight, betterWeight } from './exercises.js'
+import { is1RMRecord } from './onerm.js'
+import { entryDbLoad } from './dumbbells.js'
 import { elapsedMsOf } from './session-resume.js'
 
 // planSec is live-session bookkeeping: a hold displaced before it finished puts its plan aside so
@@ -124,7 +127,28 @@ export function sessionEnd(active, now = Date.now(), gap = FORGOTTEN_GAP_MS) {
   return Math.min(now, Number.isFinite(active?.start) ? Math.max(active.start, rolled) : rolled)
 }
 
-export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snapshotFor } = {}) {
+// The records a finished session set, one decision for the finish summary, the saved workout's
+// `prs` and the live trophy on a set (lib/set-records.js): a load PR is a load that beats every
+// load in the history before it (on an assistance machine, less help), read the way this session
+// logs a dumbbell weight (lib/dumbbells.js).
+export const isWeightPr = (H, exId, w, as = 'as') => beatsWeight(exId, Number(w) || 0, bestWeightFor(H, exId, as))
+
+// `prs`: the exercises whose top load is a PR. `e1prs`: a heavier estimate without a heavier top
+// set (same weight, more reps), reported apart so it can't be read as a load PR.
+export function sessionPrs(H, entries, { formula } = {}) {
+  const prs = []
+  const e1prs = []
+  ;(entries || []).forEach(e => {
+    const loads = (e.sets || []).filter(s => s.done && !isWarmupRow(s)).map(s => s.w).filter(w => w > 0)
+    const mx = loads.length ? loads.reduce((a, b) => betterWeight(e.id, a, b)) : 0
+    if (isWeightPr(H, e.id, mx, entryDbLoad(e))) prs.push(e.id)
+    const rec = formula ? is1RMRecord(H, e.id, e, formula) : is1RMRecord(H, e.id, e)
+    if (rec && !prs.includes(e.id)) e1prs.push({ id: e.id, ...rec })
+  })
+  return { prs, e1prs }
+}
+
+export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snapshotFor, nameFor } = {}) {
   const entries = (active?.entries || []).map(entry => {
     const completed = {
       id: entry.id,
@@ -167,7 +191,18 @@ export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snap
   cleanupSg(entries)
 
   const sessionNote = (active?.note || '').trim()
-  const routineIds = [].concat(active?.routineIds ?? (active?.routineId ? [active.routineId] : []))
+  const planned = [].concat(active?.routineIds ?? (active?.routineId ? [active.routineId] : []))
+  // Leftovers from the last session (#985, lib/leftovers.js) ride in with their own routine's
+  // `rid` while the session is today's. Their routine leads, and today's routines stay only when
+  // something of theirs was logged, so finishing just the leftovers neither credits today's
+  // routine nor moves the rotation past it (#1648). Without leftovers nothing changes.
+  const logged = new Set(entries.map(e => e.rid).filter(Boolean))
+  const carried = [...logged].filter(rid => !planned.includes(rid))
+  const routineIds = carried.length ? [...carried, ...planned.filter(rid => logged.has(rid))] : planned
+  // The name follows, unless the lifter renamed the session (`customName`, the same flag adding
+  // a routine mid-session checks).
+  let name = active.name
+  if (carried.length && typeof nameFor === 'function' && !active.customName) name = nameFor(routineIds) || name
   // Legacy `w.excludeFromProgression` mirror: kept for older builds and external readers, but
   // it only makes sense when the *whole* session is excluded. Derived from the completed
   // entries, not read from `active` (which no longer carries the flag). A mixed session omits
@@ -195,7 +230,7 @@ export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snap
       ...(workoutCaloriesOf(active).kcal != null ? { calories: workoutCaloriesOf(active).kcal, calorieSource: 'watch_estimate' } : {}) } : {}),
     routineIds,
     routineId: routineIds[0] ?? null,
-    name: active.name,
+    name,
     bw: active.bw,
     entries,
     prs,

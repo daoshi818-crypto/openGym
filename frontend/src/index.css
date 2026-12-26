@@ -733,6 +733,36 @@ body.chips-dragging *{cursor:inherit}
   background:var(--surface);border-radius:var(--r);padding:13px 15px;
   line-height:1.45;white-space:pre-wrap;font-size:var(--fs-subhead);margin-bottom:10px;color:var(--label-2);
 }
+/* a routine's note at the top of its workout (#1742): name, then three lines, the rest a tap away */
+.wk-rnote{display:block;width:100%;box-sizing:border-box;border:0;text-align:start;font:inherit;font-size:var(--fs-subhead);color:var(--label-2);white-space:normal}
+button.wk-rnote{cursor:pointer}
+.wk-rnote-h{display:flex;align-items:center;gap:6px;margin-bottom:3px;color:var(--label);font-weight:600}
+.wk-rnote-h .icn{flex:none;font-size:var(--fs-footnote);color:var(--label-2)}
+.wk-rnote-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wk-rnote-b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
+.wk-rnote-b.open{display:block;overflow:visible}
+.routine-note{display:block;width:100%;box-sizing:border-box;margin:0 0 16px;resize:vertical;line-height:1.4}
+/* Records on the set (lib/set-records.js, components/SetRecord.jsx) */
+.setrec{display:flex;align-items:center;gap:6px;min-height:24px;margin:0 0 2px;padding-inline:32px 4px;
+  font-size:var(--fs-caption);line-height:1.3;color:var(--label-2);animation:setrec-in var(--med) var(--ease) both}
+.setrec .icn{flex:none;font-size:var(--fs-footnote);color:var(--gold-ink);animation:setrec-pop 360ms var(--ease) both}
+.setrec b{color:var(--gold-ink);font-weight:600}
+.setrec span{min-width:0}
+.setrec-hint{display:flex;align-items:center;gap:6px;min-height:22px;margin:0 0 2px;padding-inline:32px 4px;font-size:var(--fs-caption);line-height:1.3;color:var(--label-2)}
+.setrec-hint .icn{flex:none;font-size:var(--fs-caption);opacity:.8}
+.setrec-mark{display:inline-block;margin-inline-start:3px;font-size:var(--fs-caption);color:var(--gold-ink);vertical-align:-1px}
+@keyframes setrec-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+@keyframes setrec-pop{0%{transform:scale(.8);opacity:0}60%{transform:scale(1.12);opacity:1}100%{transform:scale(1)}}
+@media (max-width:359px){.setrec,.setrec-hint{padding-inline-start:24px}}
+@media (prefers-reduced-motion:reduce){.setrec,.setrec .icn{animation:fade-only var(--fast) ease both}}
+@keyframes fade-only{from{opacity:0}to{opacity:1}}
+/* Rep-record table of the exercise history sheet */
+.reptable{width:100%;border-collapse:collapse;font-size:var(--fs-footnote);font-variant-numeric:tabular-nums}
+.reptable th,.reptable td{padding:6px 4px;text-align:start;border-bottom:var(--hair) solid var(--sep)}
+.reptable thead th{font-size:var(--fs-caption);font-weight:500;color:var(--label-2);padding-top:0}
+.reptable tbody th{width:3.5em;font-weight:600;color:var(--label-2)}
+.reptable td:last-child{text-align:end;white-space:nowrap}
+.reptable tr:last-child th,.reptable tr:last-child td{border-bottom:0}
 
 /* --- search field --- */
 .searchf{position:relative;display:flex;align-items:center}
@@ -1353,6 +1383,8 @@ body.chips-dragging *{cursor:inherit}
    buttons beside it. */
 #timer.rest .t{display:flex;flex-direction:column}
 #timer.rest .t::after{content:attr(data-alt);height:0;overflow:hidden;visibility:hidden}
+/* A rest that ran out counts on (+0:23, #1979), a step quieter than the countdown. */
+#timer.rest.ready .t{color:var(--label-2)}
 #timer .lbl{
   font-size:var(--fs-caption);color:var(--label-2);width:0;min-width:100%;margin-top:1px;
   display:inline-flex;align-items:center;gap:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;

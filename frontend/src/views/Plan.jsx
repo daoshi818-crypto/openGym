@@ -21,6 +21,7 @@ import { DEMO } from '../lib/demo.js'
 import { MOBILE } from '../lib/mobile.js'
 import { coachAvailable } from '../lib/coach.js'
 import { queueOf, queueView } from '../lib/queue.js'
+import { dayPick, setDayPick } from '../lib/day-pick.js'
 import { deriveSessionName } from '../lib/session-merge.js'
 import { markUndone, undoMarks } from '../lib/sync-merge.js'
 import {
@@ -70,7 +71,7 @@ export function takeOutOfLoop(id, setSeq, seq, label) {
   const at = seq.indexOf(id)
   if (at < 0) return false
   const before = useStore.getState().S
-  const snap = structuredClone({ rotation: before.rotation ?? null, queue: before.queue ?? null, dayPlan: before.dayPlan ?? {} })
+  const snap = structuredClone({ rotation: before.rotation ?? null, queue: before.queue ?? null, dayPlan: before.dayPlan ?? {}, dayPlanIds: before.dayPlanIds ?? {} })
   setSeq(seq.filter(x => x !== id))
   const after = useStore.getState().S
   const mark = loopMark(after)
@@ -92,6 +93,10 @@ export function undoTakeOut({ id, at, label, snap, mark, marks }) {
       s.queue = snap.queue
       const pins = Object.entries(snap.dayPlan).filter(([iso]) => s.dayPlan?.[iso] == null)
       if (pins.length) s.dayPlan = { ...(s.dayPlan || {}), ...Object.fromEntries(pins) }
+      for (const iso of Object.keys(snap.dayPlan)) {
+        const was = dayPick(snap, iso)
+        if (was.length > 1 && (s.dayPlan?.[iso] === was[0] || JSON.stringify(dayPick(s, iso)) === JSON.stringify(was.filter(x => x !== id)))) setDayPick(s, iso, was)
+      }
       // Put back exactly: a reorder another device made before it saw the removal still wins.
       if (marks) markUndone(s, marks)
       return

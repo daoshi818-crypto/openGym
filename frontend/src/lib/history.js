@@ -1,6 +1,7 @@
 import { isOn } from './modules.js'
 // Pure helpers over the state object S (ported 1:1 from the vanilla app).
 import { syncSupersetMeta } from './superset-meta.js'
+import { dayPick, dayPickList } from './day-pick.js'
 import { todayISO, isoOf, weekKey, weekStartOf, fmtNum } from './format.js'
 import { fmtSpeed } from './speed.js'
 import { hasIncline, inclineFrom } from './incline.js'
@@ -480,8 +481,13 @@ export function bestWeightFor(S, exId, as) {
  * other days. Once the session is done the pin is fulfilled and the day reads as if unpinned.
  */
 export function effectiveRoutineIds(S, iso, today = todayISO()) {
-  const ov = S.dayPlan[iso]
+  const ov = S.dayPlan?.[iso]
   if (ov === 'rest') return []
+  const list = dayPickList(S, iso)
+  if (list) {
+    const left = list.filter(id => S.routines.some(r => r.id === id) && pinState(S, id) !== 'done')
+    if (left.length) return left
+  }
   const pin = pinState(S, ov)
   if (!pin && ov && S.routines.some(r => r.id === ov)) return [ov]
   const wd = new Date(iso + 'T12:00:00').getDay()
@@ -491,6 +497,13 @@ export function effectiveRoutineIds(S, iso, today = todayISO()) {
   // it (every remaining one pinned to another day): those sessions have their days.
   const own = q || queueLiveOn(S, iso, today) ? weekday.filter(id => !S.queue.ids.includes(id)) : weekday
   return q ? [q, ...own] : own
+}
+export function dayOverridden(S, iso) {
+  const ov = S.dayPlan?.[iso]
+  if (ov === undefined) return false
+  if (ov === 'rest') return true
+  const held = dayPick(S, iso).filter(id => S.routines.some(r => r.id === id))
+  return (held.length > 1 ? held : [ov]).some(id => pinState(S, id) !== 'done')
 }
 export function effectiveRoutines(S, iso) {
   return effectiveRoutineIds(S, iso).map(id => S.routines.find(r => r.id === id)).filter(Boolean)

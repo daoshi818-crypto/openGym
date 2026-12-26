@@ -576,6 +576,18 @@ export default function Settings({ page = null, find = null, via = null }) {
             <Switch aria-label={t('Compare sets with last time')} checked={S.setTrend !== false}
               onChange={v => update(s => { s.setTrend = v })} />
           </Row>
+          <Row icon="trophy" iconTint="var(--yellow)" title={t('Record trophies')}
+            subtitle={t('A trophy and a buzz the moment a set beats a record, and the same mark in History.')}>
+            <Switch aria-label={t('Record trophies')} checked={S.liveRecords !== false} onChange={v => update(s => { s.liveRecords = v })} />
+          </Row>
+          {S.liveRecords !== false && <Row icon="bell" iconTint="var(--orange)" title={t('Cheer on a record')}
+            subtitle={t('Two happy notes after the tick, when sounds are on.')}>
+            <Switch aria-label={t('Cheer on a record')} checked={S.recordSound !== false} onChange={v => update(s => { s.recordSound = v })} />
+          </Row>}
+          <Row icon="chartLine" iconTint="var(--blue)" title={t('How close to a record')}
+            subtitle={t('Under the next set: its share of your best e1RM and the reps a record needs.')}>
+            <Switch aria-label={t('How close to a record')} checked={S.recordHints !== false} onChange={v => update(s => { s.recordHints = v })} />
+          </Row>
           <Row icon="stopwatch" iconTint="var(--orange)" title={t('Keep timing after target')}
             subtitle={t('Timed sets continue up to 15 extra minutes. Tap Done to log the actual duration.')}>
             <Switch aria-label={t('Keep timing after target')} checked={!!S.timedSetOvertime}

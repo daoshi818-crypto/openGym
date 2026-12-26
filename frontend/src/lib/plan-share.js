@@ -22,6 +22,8 @@ import { convertWeight } from './units.js'
 import { fmtSpeed, speedUnitOf } from './speed.js'
 import { MUSCLES, inMuscleOrder } from './muscles.js'
 import { normalizeAliases } from './exercise-aliases.js'
+import { routineNoteOf } from './routine-note.js'
+import { SG_NAME_MAX, cleanSgGap } from './superset-meta.js'
 
 const PLAN_FMT = 1
 const WEEK_DAYS = [1, 2, 3, 4, 5, 6, 0]   // every getDay() index; only the reader's own
@@ -123,7 +125,13 @@ function cleanEx(e) {
   // timer in charge. parsePlan and mergePlan carry it through by spread.
   if (e.restSec > 0) o.restSec = e.restSec
   if (e.warmupRestSec > 0) o.warmupRestSec = e.warmupRestSec   // the ramp's own rest travels with the work rest
-  if (e.sg) o.sg = e.sg
+  if (e.sg) {
+    o.sg = e.sg
+    if (typeof e.sgName === 'string' && e.sgName.trim()) o.sgName = e.sgName.trim().slice(0, SG_NAME_MAX)
+    if (e.sgRest > 0) o.sgRest = cleanRestSec(e.sgRest)
+    const gap = cleanSgGap(e.sgGap)
+    if (gap) o.sgGap = gap
+  }
   if (e.note) o.note = e.note
   const warm = cleanWarmupSets(e.warmupSets)
   if (warm) o.warmupSets = warm
@@ -203,6 +211,7 @@ export function buildPlanBundle(S, name) {
     id: r.id, name: r.name, emoji: r.emoji,
     ...(r.prog ? { prog: r.prog } : {}),
     ...(r.excludeFromProgression === true ? { excludeFromProgression: true } : {}),
+    ...(routineNoteOf(r) ? { note: routineNoteOf(r) } : {}),
     ex: (r.ex || []).map(cleanEx)
   }))
   const usedIds = new Set(routines.flatMap(r => r.ex.map(e => e.id)))
@@ -252,12 +261,13 @@ export function parsePlan(raw, destinationUnit = 'kg') {
       const intens = cleanIntensifier(e.intensifier)
       const rest = cleanRestSec(e.restSec)
       const warmRest = cleanRestSec(e.warmupRestSec)
+      const sgGap = e.sg ? cleanSgGap(e.sgGap) : 0
       const pyramid = normalizePyramid(e.pyramid)
       const pyramidRest = pyramid.length ? normalizePyramidRest(e.pyramidRest, pyramid.length) : []
       const pyramidWeight = pyramid.length ? normalizePyramidWeight(e.pyramidWeight, pyramid.length) : []
-      const { warmupSets, intensifier, restSec, warmupRestSec, pyramid: _pyramid, pyramidRest: _pyramidRest, pyramidWeight: _pyramidWeight, ...passthrough } = e
+      const { warmupSets, intensifier, restSec, warmupRestSec, sgGap: _sgGap, pyramid: _pyramid, pyramidRest: _pyramidRest, pyramidWeight: _pyramidWeight, ...passthrough } = e
       if (!known.has(passthrough.id)) passthrough.id = canonicalExId(passthrough.id)
-      return convertedExercise({ ...passthrough, ...(pyramid.length ? { pyramid } : {}), ...(pyramidRest.length ? { pyramidRest } : {}), ...(pyramidWeight.length ? { pyramidWeight } : {}), ...(warm ? { warmupSets: warm } : {}), ...(intens ? { intensifier: intens } : {}), ...(rest ? { restSec: rest } : {}), ...(warmRest ? { warmupRestSec: warmRest } : {}) }, sourceUnit || destination, destination)
+      return convertedExercise({ ...passthrough, ...(sgGap ? { sgGap } : {}), ...(pyramid.length ? { pyramid } : {}), ...(pyramidRest.length ? { pyramidRest } : {}), ...(pyramidWeight.length ? { pyramidWeight } : {}), ...(warm ? { warmupSets: warm } : {}), ...(intens ? { intensifier: intens } : {}), ...(rest ? { restSec: rest } : {}), ...(warmRest ? { warmupRestSec: warmRest } : {}) }, sourceUnit || destination, destination)
     })
   }))
   return {
@@ -311,6 +321,7 @@ export function mergePlan(s, bundle, { schedule, idFor } = {}) {
       emoji: r.emoji,
       ...(r.prog ? { prog: r.prog } : {}),
       ...(r.excludeFromProgression === true ? { excludeFromProgression: true } : {}),
+      ...(routineNoteOf(r) ? { note: routineNoteOf(r) } : {}),
       ex: (r.ex || []).map(e => ({ ...e, id: exIdMap[e.id] || canonicalExId(e.id) }))
     })
   })
@@ -372,6 +383,9 @@ function units(ex) {
 
 // `bare` leaves out the routine's own heading, for a page that is this one routine and already
 // names it at the top.
+// The routine's own note (#1742), under its heading, as written.
+const noteHTML = r => (routineNoteOf(r) ? `<div class="r-note">${esc(routineNoteOf(r))}</div>` : '')
+
 function routineHTML(r, unit, { bare = false, speedUnit } = {}) {
   const rows = units(r.ex).map(u => {
     const items = u.map(e => {
@@ -389,7 +403,7 @@ function routineHTML(r, unit, { bare = false, speedUnit } = {}) {
   }).join('')
   const count = exCount(r.ex.length)
   return `<section class="routine">
-    ${bare ? '' : `<div class="r-head"><h2>${esc(r.name)}</h2><span class="r-count">${esc(count)}</span></div>`}
+    ${bare ? '' : `<div class="r-head"><h2>${esc(r.name)}</h2><span class="r-count">${esc(count)}</span></div>`}${noteHTML(r)}
     <div class="ex-list">${rows || `<div class="ex empty">${esc(t('No exercises yet.'))}</div>`}</div>
   </section>`
 }
@@ -453,6 +467,7 @@ export function planPrintHTML(S, owner, { routineId } = {}) {
   .r-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; border-bottom: 1px solid #eef0f4; padding-bottom: 8px; margin-bottom: 8px; break-after: avoid; page-break-after: avoid; }
   .r-head h2 { font-size: 18px; letter-spacing: -.01em; margin: 0; text-transform: capitalize; }
   .r-count { font-size: 12px; color: #8a90a0; white-space: nowrap; }
+  .r-note { white-space: pre-wrap; font-size: 12px; color: #6a7080; margin: 4px 0 8px; overflow-wrap: anywhere; }
 
   .ex-list { display: flex; flex-direction: column; }
   .ex { display: flex; flex-direction: column; padding: 6px 0; break-inside: avoid; page-break-inside: avoid; }

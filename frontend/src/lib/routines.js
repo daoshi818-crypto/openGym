@@ -3,6 +3,7 @@ import { defaultConfig, isBw, modeOf, MAX_PLANNED_WARMUPS, NOTE_MAX } from './hi
 import { isAssisted, isBodyweightEq, isCardio } from './exercises.js'
 import { sessionsFor } from './progression.js'
 import { isWarmupRow } from './workout-model.js'
+import { dayPick, dayPickList, setDayPick, tidyDayPlanIds } from './day-pick.js'
 
 /**
  * Create a deep copy of a routine with a new id and a "(Copy)" suffix.
@@ -40,8 +41,11 @@ export function deleteRoutine(s, id) {
   })
   const dropped = {}
   Object.keys(s.dayPlan || {}).forEach(iso => {
+    const pick = dayPickList(s, iso)
+    if (pick?.includes(id)) { setDayPick(s, iso, pick.filter(x => x !== id)); return }
     if (s.dayPlan[iso] === id) { dropped[iso] = id; delete s.dayPlan[iso] }
   })
+  tidyDayPlanIds(s)
   return dropped
 }
 
@@ -63,9 +67,11 @@ export function routineSnapshot(S, id) {
   })
   const dayPlan = {}
   Object.keys(S.dayPlan || {}).forEach(iso => { if (S.dayPlan[iso] === id) dayPlan[iso] = id })
+  const dayPlanIds = {}
+  Object.keys(S.dayPlan || {}).forEach(iso => { const list = dayPickList(S, iso); if (list?.includes(id)) dayPlanIds[iso] = list })
   const seqAt = Array.isArray(S.rotation?.sequence) ? S.rotation.sequence.indexOf(id) : -1
   const queueAt = Array.isArray(S.queue?.ids) ? S.queue.ids.indexOf(id) : -1
-  return { routine: structuredClone(S.routines[index]), index, week, dayPlan, seqAt, queueAt }
+  return { routine: structuredClone(S.routines[index]), index, week, dayPlan, ...(Object.keys(dayPlanIds).length ? { dayPlanIds } : {}), seqAt, queueAt }
 }
 
 const putBack = (list, at, id) => {
@@ -92,6 +98,9 @@ export function restoreRoutine(s, snap) {
   })
   if (Object.keys(snap.dayPlan).length) s.dayPlan = s.dayPlan || {}
   Object.keys(snap.dayPlan).forEach(iso => { if (s.dayPlan[iso] == null) s.dayPlan[iso] = id })
+  Object.entries(snap.dayPlanIds || {}).forEach(([iso, list]) => {
+    if (JSON.stringify(dayPick(s, iso)) === JSON.stringify(list.filter(x => x !== id))) setDayPick(s, iso, list)
+  })
   if (snap.seqAt >= 0 && Array.isArray(s.rotation?.sequence)) {
     s.rotation = { ...s.rotation, sequence: putBack(s.rotation.sequence, snap.seqAt, id) }
   }
@@ -133,7 +142,7 @@ export function replaceSlotExercise(slot, id, S, rid) {
   const old = slot || {}
   if (old.id === id) return { ...old }
   if ((modeOf(old) === 'cardio') !== isCardio(id)) {
-    const kept = ['sg', 'note', 'restSec'].filter(key => old[key] != null)
+    const kept = ['note', 'restSec', 'restOff', ...(old.sg ? ['sg', 'sgName', 'sgRest', 'sgGap'] : [])].filter(key => old[key] != null)
     return { id, ...defaultConfig(id), ...Object.fromEntries(kept.map(key => [key, old[key]])) }
   }
   const { id: _replaced, bodyweight: _flag, assisted: _assisted, side: _side, ...carried } = old

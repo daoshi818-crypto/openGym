@@ -140,3 +140,9 @@ export function saveSessionAsRoutine(state, session, name) {
   state.routines.push(routine)
   return routine.id
 }
+
+/**
+ * One session entry set up as a slot of `routine`, the way Save as routine copies it (copiedEntry):
+ * its own superset tag kept as it was, for the caller to tidy.
+ */
+export const slotFromEntry = (entry, routine) => copiedEntry(entry, routine)
