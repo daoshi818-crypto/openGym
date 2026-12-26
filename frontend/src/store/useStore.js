@@ -484,6 +484,22 @@ export const useStore = create((set, get) => {
     try { return location.origin && location.origin !== 'null' ? location.origin + appBase().replace(/\/$/, '') : null } catch { return null }
   }
 
+  let syncSession = { uid: null, server: null }
+  const openSession = () => {
+    syncSession = { uid: get()?.user?.id ?? null, server: serverBase() }
+    pushing = null; pushAgain = false; pulling = null; adopting = null
+  }
+  const currentSession = () => {
+    if (syncSession.uid !== (get()?.user?.id ?? null) || syncSession.server !== serverBase()) openSession()
+    return syncSession
+  }
+  const isCurrent = tok => tok === currentSession()
+  const newSession = () => {
+    openSession(); clearTimeout(pushTm); pushTm = null; pushPending = false; forceNext = false
+    replaceRev = null; importRead = null; lastCheck = 0
+  }
+  const setPairedBase = base => { if (base !== pairedBase) { pairedBase = base; newSession() } }
+
   initReminderSync(() => get().S)
   initCoachSchedule(() => get())
   initHealthSync(() => get().S)
@@ -693,11 +709,14 @@ export const useStore = create((set, get) => {
     if (pulling) return pulling
     const { base } = metaOf()
     if (!base || owes()) return get().pullState()
+    const tok = currentSession()
     try {
       const { rev, wid } = await api('/api/data/rev')
+      if (!isCurrent(tok)) return
       if (rev !== base.rev || (base.wid && wid && wid !== base.wid)) return get().pullState()
       confirmed(get().S)   // nothing moved on either side
     } catch (e) {
+      if (!isCurrent(tok)) return
       if (isNetworkError(e) || refused(e)) failed(e)
       else return get().pullState()   // a server that lacks the route (older API) — the full pull knows the old protocol
     }
@@ -752,7 +771,7 @@ export const useStore = create((set, get) => {
   // Take the server's copy as this device's own, timestamp and all (see persist).
   const adopt = (next, rev) => { persist(next, false, false); writeSync(rev, next._ts, next._wid); markOwed(false) }
 
-  const doPush = async (attempt = 0) => {
+  const doPush = async (tok, attempt = 0) => {
     const S = get().S
     const { base } = metaOf()
     // A forced push is one attempt. One that fails is retried as an ordinary push against the
@@ -772,6 +791,8 @@ export const useStore = create((set, get) => {
     else if (!force && base) { body.baseRev = base.rev; if (base.wid) body.baseWid = base.wid }
     try {
       const r = await api('/api/data', { method: 'PUT', body: JSON.stringify(body) })
+      // Answered for an account or a server this device has left: none of it is this copy's.
+      if (!isCurrent(tok)) return
       // A server from before revisions answers without one — then there is nothing to hold the
       // next push to, and the marker must not pretend otherwise.
       if (r.rev == null) dropSync()
@@ -787,6 +808,8 @@ export const useStore = create((set, get) => {
         import('./useUI.js').then(({ useUI }) => useUI.getState().toast(t('Back online and synced with the server.'))).catch(() => {})
       }
     } catch (e) {
+      // Nor is a refusal: above all, a 409's server copy is that account's, never merged here.
+      if (!isCurrent(tok)) return
       if (e.status === 409 && e.data && attempt < 2) {
         // Another device wrote since this one last read. The server sent its document along;
         // merge and push once more against that revision. A second refusal in a row leaves the
@@ -798,7 +821,7 @@ export const useStore = create((set, get) => {
             .catch(() => {})
         }
         mergeInto(get().S, e.data.state, e.data.rev || 0)
-        return doPush(attempt + 1)
+        return doPush(tok, attempt + 1)
       }
       // Whatever went wrong — no network, a refused token, a phone without a pairing, a server
       // error — the copy stays owed to the server and the next check retries it.
@@ -864,6 +887,8 @@ export const useStore = create((set, get) => {
     handedOver = true
     const user = get().user
     set({ ...(user && user.id !== owner ? { user: null } : {}), S })
+    // The copy in memory is no longer the one the requests in flight were made for.
+    newSession()
     takeSaved()
   })
   // Another tab of this browser synced — its marker moved to a revision this tab's copy does not
@@ -925,6 +950,7 @@ export const useStore = create((set, get) => {
     if (!base) return false
     meta.set(get().S, { base, owed: storedOwed() })
     set({ user: u })
+    newSession()
     setSync({ held: false })
     return true
   }
@@ -1056,14 +1082,17 @@ export const useStore = create((set, get) => {
   // to localStorage right here, since setUser wipes the copy straight after; on a phone the file
   // follows, and pairing waits for it (`keeping`) before it goes on. Kept changes can be saved as a
   // backup file from Settings (keptState), to import into another profile.
-  const keepForPrevious = uid => {
+  const keepForPrevious = (uid, wasHeld = false) => {
     syncFromSaved()
     const S = get().S
     if (!hasData(S) && !S.active && !pendingRefCount(S)) return
     // Still signed in (an account switch on a live session): its server has the copy, so only
     // what it owes and a running workout are kept, as before.
+    // A copy still held for that account's sign-in question (an adoption another sign-in cut
+    // short) is kept too, marked like stashOwed marks one, to be asked about again.
     const live = get().user?.id === uid
-    if (live && !(owesOwn() && hasData(S)) && !pendingRefCount(S) && !S.active) return
+    const held = live && wasHeld && hasData(S)
+    if (live && !held && !(owesOwn() && hasData(S)) && !pendingRefCount(S) && !S.active) return
     const server = serverBase()
     const key = stashKey(server, uid)
     let all = {}
@@ -1075,7 +1104,7 @@ export const useStore = create((set, get) => {
     // session ended), so the screens say whose changes these are rather than an id.
     let name = get().user?.id === uid ? get().user.name || '' : ''
     if (!name) { try { name = localStorage.getItem('gym_owner_name') || '' } catch { /* the id then */ } }
-    const entry = { server: server || null, uid, name, at: Date.now(), state }
+    const entry = { server: server || null, uid, name, at: Date.now(), state, ...(held || all[key]?.adopt ? { adopt: true } : {}) }
     all[key] = entry
     // A second full copy beside the first may not fit (a profile near the size limit): the copy
     // in storage is wiped next anyway, so it makes the room.
@@ -1140,7 +1169,9 @@ export const useStore = create((set, get) => {
   const applyStash = async () => {
     const user = get().user
     if (!user) return
+    const tok = currentSession()
     const all = await readStashes()
+    if (!isCurrent(tok)) return
     const exact = stashKey(serverBase(), user.id)
     const keys = Object.keys(all).filter(k => k === exact || (all[k]?.uid === user.id && !all[k]?.server))
     if (!keys.length) return
@@ -1155,8 +1186,13 @@ export const useStore = create((set, get) => {
     markOwed(true)
     if (MOBILE) await nativePersist(true)   // the durable copy holds it before the stash goes
     await get().pushState()
-    for (const k of keys) delete all[k]
-    await writeStashes(all)
+    // Another account since: the stash stays as it is (that switch kept this copy aside again).
+    // Read once more, so a stash written meanwhile is not written over with the older read.
+    if (!isCurrent(tok)) return
+    const now = await readStashes()
+    if (!isCurrent(tok)) return
+    for (const k of keys) delete now[k]
+    await writeStashes(now)
   }
 
   // "Keep profile as is": what this device held before the sign-in leaves the screen, but not the
@@ -1175,8 +1211,13 @@ export const useStore = create((set, get) => {
 
   // adoptProfile's work (see there). Every way out answers the question — releaseAdopt — before
   // the decision is written and pushed; only a server that could not be reached leaves it owed.
-  const runAdopt = async (ask, { alwaysAsk = false } = {}) => {
+  // An adoption another sign-in (or a sign-out, a new pairing) overtook: it answers nothing and
+  // leaves the hold, the mark and the copy to the session that follows (GHSA-656w-p99j-x8hf).
+  const STALE = Object.freeze({ adopted: false, added: false, stale: true })
+  const runAdopt = async (ask, { alwaysAsk = false } = {}, tok = currentSession()) => {
+    const gone = () => !isCurrent(tok)
     if (pulling) await pulling
+    if (gone()) return STALE
     // An adoption resumed after a restart is the sign-in's own: whether this copy already belonged
     // to the account was decided then — boot's sign-in sees the owner that sign-in wrote.
     const owedMark = adoptOwed()
@@ -1185,12 +1226,14 @@ export const useStore = create((set, get) => {
     let res
     try { res = await api('/api/data') }
     catch (e) {
+      if (gone()) return STALE
       failed(e)
       // Nothing decided: with a sign-in that marked it, sync stays held and the next check asks
       // again (checkRev); a bare call has nothing to hold for.
       if (!owedMark) releaseAdopt()
       throw e   // the caller's toast: sign-in needed the server anyway
     }
+    if (gone()) return STALE
     let { state, rev } = res
     reached()
     let asked = false
@@ -1216,9 +1259,11 @@ export const useStore = create((set, get) => {
     const S0 = get().S
     if (!state) {
       const push = hasData(S0) && (!alwaysAsk || sameAccount || await askAbout(localExtras(S0, null)))
+      if (gone()) return STALE
       releaseAdopt()
       if (hasData(get().S) && !push) {
         if (asked) await keepDeviceCopy()
+        if (gone()) return STALE
         takeServer()
         await applyStash()
         return { adopted: true, added: false }
@@ -1226,6 +1271,7 @@ export const useStore = create((set, get) => {
       markOwed(false)
       if (push) { if (rev != null) writeSync(rev, 0); forceNext = true; await get().pushState() }
       else { if (rev != null) writeSync(rev, 0); confirmed(get().S) }
+      if (gone()) return STALE
       await applyStash()
       return { adopted: false, added: false }
     }
@@ -1247,6 +1293,7 @@ export const useStore = create((set, get) => {
       }
       mergeInto(S, state, rev)
       await get().pushState()
+      if (gone()) return STALE
       await applyStash()
       return { adopted: true, added: false, merged: true }
     }
@@ -1256,7 +1303,9 @@ export const useStore = create((set, get) => {
     // "Keep profile as is", but merged like any change of the account's.
     const pre = owedMark?.pre
     const keep = await askAbout(localExtras(pre ? splitByPre(S0, pre).before : S0, state))
+    if (gone()) return STALE
     await reread()
+    if (gone()) return STALE
     releaseAdopt()
     if (keep) {
       const S = get().S
@@ -1271,11 +1320,13 @@ export const useStore = create((set, get) => {
       if (rev != null) writeSync(rev, 0, state?._wid)
       else dropSync()
       await get().pushState()
+      if (gone()) return STALE
       await applyStash()
       return { adopted: true, added: true }
     }
     const later = pre ? splitByPre(get().S, pre).later : null
     if (asked) await keepDeviceCopy()
+    if (gone()) return STALE
     takeServer()
     if (later) {
       const S = get().S
@@ -1285,6 +1336,7 @@ export const useStore = create((set, get) => {
       if (rev != null) writeSync(rev, 0, state?._wid)
       else dropSync()
       await get().pushState()
+      if (gone()) return STALE
     }
     await applyStash()
     return { adopted: true, added: false }
@@ -1355,6 +1407,7 @@ export const useStore = create((set, get) => {
   meta.set(S0, { base: readStoredSync(), owed: storedOwed() })
   const user0 = (() => { try { return JSON.parse(localStorage.getItem('gym_user')) || null } catch { return null } })()
   adoptHold = !!user0 && readAdopt()?.uid === user0.id
+  syncSession = { uid: user0?.id ?? null, server: serverBase() }
   const sync0 = { offline: false, pending: storedOwed(), auth: false, lastError: null, lastSynced: (() => { try { return +localStorage.getItem(SYNCED_AT_KEY) || 0 } catch { return 0 } })(), server: serverBase(), held: adoptHold }
   sync0.status = statusOf(sync0, user0)
 
@@ -1495,7 +1548,9 @@ export const useStore = create((set, get) => {
       S.resetIds = mergeResetIds(cur.resetIds, resetIdsOf(cur))
       get().replaceState(S, !!get().user)
       if (!get().user) return Promise.resolve()
+      const tok = currentSession()
       return api('/api/data').then(res => {
+        if (!isCurrent(tok)) return
         const now = get().S
         if (!res?.state || now.resetAt !== S.resetAt) return
         const ids = mergeResetIds(now.resetIds, mergeResetIds(res.state.resetIds, resetIdsOf(res.state)))
@@ -1510,8 +1565,10 @@ export const useStore = create((set, get) => {
     // the server cannot be asked — the replace then goes as it always has.
     async importConflict(backup) {
       if (!get().user) return null
+      const tok = currentSession()
       let res
       try { res = await api('/api/data') } catch { return null }
+      if (!isCurrent(tok)) return null
       const state = res?.state
       importRead = { uid: get().user?.id, state: state || null, rev: res?.rev ?? null }
       if (!state) return null
@@ -1617,6 +1674,8 @@ export const useStore = create((set, get) => {
     // `adopt` (a sign-in, a pairing — { alwaysAsk } for a device link): adoptProfile follows and
     // decides what becomes of this copy; until it has, nothing is pulled or pushed (ADOPT_KEY).
     setUser(u, { adopt } = {}) {
+      const was = get().user?.id ?? null
+      const wasHeld = adoptHold   // the hold of the account signed in so far, before this one's goes on
       if (u) {
         // The local copy belongs to whoever last signed in here. When a session expires or is
         // revoked elsewhere, boot() only drops the user and the data stays; a different profile
@@ -1645,7 +1704,7 @@ export const useStore = create((set, get) => {
         // account's saves (seenOwner below).
         syncFromSaved()
         if (other) {
-          keepForPrevious(owner)
+          keepForPrevious(owner, wasHeld)
           forgetSync()
           localStorage.removeItem(KEY)
           // The new owner before the new copy, as on a sign-out: another tab still holding the
@@ -1683,6 +1742,8 @@ export const useStore = create((set, get) => {
         if (get().config && !('coach' in get().config)) get().refreshConfig()
       } else { rejoined = false; adoptHold = false; localStorage.removeItem('gym_user') }
       set({ user: u })
+      // Another account, or none: what is in flight was for the previous one (GHSA-656w-p99j-x8hf).
+      if ((u?.id ?? null) !== was) newSession()
       setSync({ held: adoptHold })
     },
 
@@ -1694,8 +1755,12 @@ export const useStore = create((set, get) => {
       clearTimeout(pushTm)
       pushTm = null
       if (adoptHold) return   // the sign-in has not decided what this copy is yet (adoptProfile)
+      const tok = currentSession()   // before `pushing`: one for an account left behind is not waited on
       if (pushing) { pushAgain = true; return pushing.then(() => pushing) }
-      pushing = doPush().finally(() => {
+      pushing = doPush(tok).finally(() => {
+        // A session started since has let go of this push already (newSession), and its own
+        // push in flight, if any, is not this one's to clear or to follow up.
+        if (tok !== syncSession) return
         pushing = null
         if (pushAgain) { pushAgain = false; get().pushState() }
       })
@@ -1706,12 +1771,15 @@ export const useStore = create((set, get) => {
     // and the push itself is what catches a conflict.
     async pullState() {
       if (adoptHold) return   // as pushState: adoptProfile reads the server itself
+      const tok = currentSession()
       if (pulling) return pulling
       pulling = (async () => {
         try {
           if (pushTm) { clearTimeout(pushTm); pushTm = null; await get().pushState() }
           else if (pushing) await pushing
+          if (!isCurrent(tok)) return
           const res = await api('/api/data')
+          if (!isCurrent(tok)) return
           lastCheck = Date.now()
           reached()
           const { state, rev } = res
@@ -1755,8 +1823,8 @@ export const useStore = create((set, get) => {
           mergeInto(S, state, rev)
           pushPending = false
           await get().pushState()
-        } catch (e) { failed(e) /* keep local; the poll retries */ }
-        finally { pulling = null }
+        } catch (e) { if (isCurrent(tok)) failed(e) /* keep local; the poll retries */ }
+        finally { if (tok === syncSession) pulling = null }
       })()
       return pulling
     },
@@ -1830,15 +1898,16 @@ export const useStore = create((set, get) => {
     // question closes, not as it was when it opened — another device may have written meanwhile.
     // Calls made while one is running get that one.
     adoptProfile(ask, opts = {}) {
+      const tok = currentSession()   // first: a session another account left drops its adoption
       if (adopting) return adopting
       setHold(true)
       // Whatever throws on the way (the server, the question itself): a sign-in that marked it
       // stays held, and the next check or "Sync now" runs it again; a bare call has nothing to
       // hold for and lets go.
-      adopting = runAdopt(ask, opts)
-        .then(r => { claimSaved(); return r })
-        .catch(e => { if (!adoptOwed()) releaseAdopt(); throw e })
-        .finally(() => { adopting = null })
+      adopting = runAdopt(ask, opts, tok)
+        .then(r => { if (isCurrent(tok)) claimSaved(); return r })
+        .catch(e => { if (isCurrent(tok) && !adoptOwed()) releaseAdopt(); throw e })
+        .finally(() => { if (tok === syncSession) adopting = null })
       return adopting
     },
     // The adoption a sign-in still owes — the app was closed with its question open, or the server
@@ -1850,6 +1919,7 @@ export const useStore = create((set, get) => {
       try {
         if (typeof ask !== 'function') ask = (await import('../sheets.jsx')).askAddDeviceData
         const r = await get().adoptProfile(ask, { alwaysAsk: !!m.alwaysAsk })
+        if (r?.stale) return null
         // A phone whose pairing ended here: what connectToServer does after its own adoption.
         if (MOBILE) { await nativePersist(true); if (get().needsMobileOnboarding) set({ needsMobileOnboarding: false }) }
         return r
@@ -1894,7 +1964,7 @@ export const useStore = create((set, get) => {
       // for it under the server it belongs to, not the one being paired.
       get().setUser(user, { adopt: true })
       if (keeping) { await keeping; keeping = null }
-      pairedBase = normalizeServerUrl(url)
+      setPairedBase(normalizeServerUrl(url))
       setSync({ server: pairedBase })
       await get().refreshConfig()   // what this server offers (the Coach, guest mode) — see boot()
       await get().adoptProfile(ask)
@@ -1908,7 +1978,7 @@ export const useStore = create((set, get) => {
       const r = await get().signOut(opts)
       if (r.owed && !r.stashed) return r
       await forgetRemote()
-      pairedBase = null
+      setPairedBase(null)
       setSync({ server: null })
       get().setGuest(true)
       set({ ready: true })
@@ -1957,7 +2027,7 @@ export const useStore = create((set, get) => {
         catch (e) { set({ coachLocal: { mode: 'off' }, coachStorageError: String(e?.message || e) }) }
         if (remote?.mode === 'remote') {
           setRemoteAuth(remote.base, remote.token)
-          pairedBase = remote.base || null
+          setPairedBase(remote.base || null)
           setSync({ server: pairedBase })
           await restoreFromMirror(remote)
           try {
