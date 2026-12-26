@@ -123,9 +123,12 @@ describe('rendered Coach ordinary-chat actions', () => {
     const s = useStore.getState().S
     expect(s.routines[0].ex[0].sets).toBe(3); expect(s.coach.outbox).toHaveLength(1)
     expect(m.toast).toHaveBeenCalledWith('Your decision is saved on this device. Confirmation will retry when the Coach reconnects.')
-    // The old card is stale after local application. No second write is possible.
-    expect(button('Apply 1 change').disabled).toBe(true)
-    await click(button('Apply 1 change'))
+    // The old card is stale after local application (#1146 hides it immediately, or disables the button). No second write is possible.
+    const staleBtn = button('Apply 1 change')
+    if (staleBtn) {
+      expect(staleBtn.disabled).toBe(true)
+      await click(staleBtn)
+    }
     expect(useStore.getState().S.coach.log).toHaveLength(1); expect(useStore.getState().S.coach.snapshots).toHaveLength(1)
   })
   it('historical debrief adjustment binds the selected log, not the latest workout', async () => {

@@ -1,5 +1,18 @@
 // Turkish UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Watch calories": "Watch calories",
+  "Avg HR": "Avg HR",
+  "Max HR": "Max HR",
+  "Min HR": "Min HR",
+  "Aerobic effect": "Aerobic effect",
+  "Anaerobic effect": "Anaerobic effect",
+  "Training load": "Training load",
+  "Recovery time": "Recovery time",
+  "Fat burn": "Fat burn",
+  "{0} h": "{0} h",
+  "Light up the screen at rest end": "Light up the screen at rest end",
+  "Off keeps a locked phone dark. The buzz and the sound still come.": "Off keeps a locked phone dark. The buzz and the sound still come.",
+  "This phone has no print service. Turn one on in its settings and try again.": "This phone has no print service. Turn one on in its settings and try again.",
   "Import from Health Connect": "Health Connect’ten içe aktar",
   "Importing workouts…": "Antrenmanlar içe aktarılıyor…",
   "Imported exercise sessions are saved to your openGym account.": "İçe aktarılan antrenmanlar openGym hesabına kaydedilir.",
