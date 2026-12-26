@@ -17,10 +17,11 @@ import { useNavigate } from 'react-router-dom'
 import { closeThenNav } from '../lib/nav.js'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { t, tn } from '../lib/i18n.js'
+import { t, tn, exerciseNameClass } from '../lib/i18n.js'
 import { fmtDate, fmtNum, DAYS, weekOrder, weekStartOf } from '../lib/format.js'
 import { exLine } from '../lib/history.js'
-import { speedUnitOf } from '../lib/speed.js'
+import { speedUnitOf, fmtSpeed } from '../lib/speed.js'
+import { EXIDX, isCustomEx } from '../lib/exercises.js'
 import { DEMO } from '../lib/demo.js'
 import { MOBILE } from '../lib/mobile.js'
 import { scheduleModeOf } from '../lib/rotation.js'
@@ -44,6 +45,10 @@ import { selectionForWorkout, selectionLabel, resolveWorkoutRef, sortedWorkouts,
 import { workoutDetailSheet } from '../sheets.jsx'
 import { useCoachGate } from '../lib/use-coach-gate.js'
 import '../coach.css'
+
+// Names are title-cased by the CSS, as in the exercise list: a pack with its own casing
+// (CASED_NAME_LANGS) and your own exercises keep theirs.
+const typed = id => (EXIDX[id] && (isCustomEx(EXIDX[id]) || exerciseNameClass(EXIDX[id]) === '') ? ' nocap' : '')
 
 export default function CoachChat() {
   const nav = useNavigate()
@@ -71,6 +76,9 @@ export default function CoachChat() {
 
   const ok = gate.ok
   const ready = ok && hasConsent(S) && !!S.coach?.profile
+  const coach = S.coach || emptyCoach()
+  // Decided here but the server has not caught up yet: the card must not come back for a second tap.
+  const live = pending && !(coach.log || []).some(l => l.proposalId === pending.id) ? pending : null
   // Not before the store has loaded: a cold start straight on #/coach would otherwise read an
   // empty state, decide there is no consent, and bounce a consenting user into the intake.
   useEffect(() => {
@@ -223,14 +231,14 @@ export default function CoachChat() {
   }, [!!chatBox])
 
   useEffect(() => {
-    if (!ready || !debriefIntent || job || pending) return
+    if (!ready || !debriefIntent || job || live) return
     useUI.setState({ coachDebriefIntent: null })
     try {
       const selected = debriefIntent.version === 2 ? debriefIntent : selectionForWorkout(S, resolveWorkoutRef(S, debriefIntent))
       openSheet(close => <CoachDebriefPicker S={S} close={close} initialSelection={selected}
         onConfirm={selection => ask(() => requestDebrief(selection), t('Review {0}', selectionLabel(S, selection)))} />)
     } catch { toast(t('The selected training changed. Choose it again.')) }
-  }, [ready, debriefIntent, !!job, !!pending])
+  }, [ready, debriefIntent, !!job, !!live])
 
   useEffect(() => {
     if (!ready || loading || isStale) return
@@ -251,7 +259,6 @@ export default function CoachChat() {
 
 
   if (!ready) return null
-  const coach = S.coach || emptyCoach()
   const community = !!config?.coach?.community && !DEMO && !(MOBILE && coachMode === 'byok')
 
   const send = async () => {
@@ -261,11 +268,11 @@ export default function CoachChat() {
     setBusy(true)
     try {
       const command = chatCommand(msg)
-      if (command && pending?.kind === 'review' && !job && !isStale) {
-        setReviewCommand({ kind: command, id: pending.id, revision: pending.revision || 1, token: Date.now() })
-      } else if (pending?.kind === 'create' || !(S.routines || []).length) await refinePlan(msg)
+      if (command && live?.kind === 'review' && !job && !isStale) {
+        setReviewCommand({ kind: command, id: live.id, revision: live.revision || 1, token: Date.now() })
+      } else if (live?.kind === 'create' || !(S.routines || []).length) await refinePlan(msg)
       else {
-        const result = await chatCoach(msg, pending?.kind === 'review' ? { proposalRef: { id: pending.id, revision: pending.revision || 1 }, ...(pending.scope ? { scope: pending.scope } : {}) } : {})
+        const result = await chatCoach(msg, live?.kind === 'review' ? { proposalRef: { id: live.id, revision: live.revision || 1 }, ...(live.scope ? { scope: live.scope } : {}) } : {})
         if (result?.readOnly) toast(t('This Coach supports answers only. Use Improve a routine to request plan changes.'))
       }
       update(s => appendChat(s, { role: 'user', kind: 'text', text: msg }))
@@ -313,7 +320,7 @@ export default function CoachChat() {
   const showHistory = () => openSheet(close => <HistorySheet S={S} close={close} openSheet={openSheet} />)
   const showCohort = () => openSheet(() => <CohortSheet S={S} update={update} toast={toast} />)
 
-  const idle = !job && !pending
+  const idle = !job && !live
   const menu = () => openSheet(close => <div className="chat-menu">
     <h3>{t('Coach')}</h3>
     <div className="sect-b">
@@ -342,9 +349,9 @@ export default function CoachChat() {
     }
   })
 
-  const status = isStale ? t('Coach status could not be updated. Reconnect to check progress.') : job || pending?.kind === 'ask' ? t('thinking…') : pending ? t('has a suggestion for you') : t('here when you need it')
+  const status = isStale ? t('Coach status could not be updated. Reconnect to check progress.') : job || pending?.kind === 'ask' ? t('thinking…') : live ? t('has a suggestion for you') : t('here when you need it')
 
-  const placeholder = pending?.kind === 'create'
+  const placeholder = live?.kind === 'create'
     ? t('What should change?')
     : job ? t('Coach is thinking…') : t('Message the Coach…')
 
@@ -368,11 +375,11 @@ export default function CoachChat() {
 
       {job && <Typing S={S} kind={job.kind} coachLocal={coachLocal} config={config} />}
 
-      {pending && !job && pending.kind !== 'ask' && (pending.kind === 'create'
-        ? <PlanCard p={pending} S={S} update={update} toast={toast} nav={nav} refresh={refresh} />
-        : pending.kind === 'debrief'
-          ? <DebriefCard p={pending} S={S} update={update} toast={toast} refresh={refresh} />
-          : <ReviewCard key={pending.id + ":" + (pending.revision || 1)} command={reviewCommand} onContinue={() => composerRef.current?.focus()} p={pending} S={S} update={update} toast={toast} refresh={refresh} />)}
+      {live && !job && live.kind !== 'ask' && (live.kind === 'create'
+        ? <PlanCard p={live} S={S} update={update} toast={toast} nav={nav} refresh={refresh} />
+        : live.kind === 'debrief'
+          ? <DebriefCard p={live} S={S} update={update} toast={toast} refresh={refresh} />
+          : <ReviewCard key={live.id + ":" + (live.revision || 1)} command={reviewCommand} onContinue={() => composerRef.current?.focus()} p={live} S={S} update={update} toast={toast} refresh={refresh} />)}
     </div>
 
     <div className="composer">
@@ -483,9 +490,8 @@ function PlanCard({ p, S, update, toast, nav, refresh }) {
           ? t('Imported! {0} routines are in your plan and your week is set. See you at the next session.', n)
           : t('Imported! {0} routines are in your plan. Your week is unchanged; schedule them whenever you like.', n) })
       })
-      flushDecisions(update, toast, refresh)
+      flushDecisions(update, toast, refresh).finally(refresh)
       toast(t('Your plan is live'))
-      refresh()
     } catch (e) { toast(e.message || t('That proposal can’t be read.')) }
   }
   const discard = () => confirmSheet({
@@ -493,8 +499,7 @@ function PlanCard({ p, S, update, toast, nav, refresh }) {
     confirmText: t('Discard'), danger: true,
     onConfirm: () => {
       update(s => { const ref = recordDismissal(s, p); appendChat(s, { role: 'coach', kind: 'dismissed', ref, text: t('Discarded. Tell me what was off and I will build a different one.') }) })
-      flushDecisions(update, toast, refresh)
-      refresh()
+      flushDecisions(update, toast, refresh).finally(refresh)
     }
   })
 
@@ -541,7 +546,7 @@ const RoutineBlock = ({ r, S, unit, speedUnit }) => <div className="pcard-rt">
   <div className="pcard-rt-h"><b><Icon name={glyphOf(r.emoji)} />{r.name}</b><span>{tn('{0} exercise', '{0} exercises', r.ex.length)}</span></div>
   {!!r.why && <div className="pcard-why">{r.why}</div>}
   {r.ex.map((e, i) => <div key={i} className="pcard-ex">
-    <div className="pcard-ex-r"><span className="pcard-ex-n">{exName(e.id, S)}</span><span className="pcard-ex-l">{exLine(e, unit, speedUnit)}</span></div>
+    <div className="pcard-ex-r"><span className={'pcard-ex-n' + typed(e.id)}>{exName(e.id, S)}</span><span className="pcard-ex-l">{exLine(e, unit, speedUnit)}</span></div>
     {!!e.why && <div className="pcard-ex-w">{e.why}</div>}
   </div>)}
 </div>
@@ -588,8 +593,7 @@ function ReviewCard({ p, S, update, toast, refresh, command, onContinue }) {
     confirmText: t('Dismiss'), danger: true,
     onConfirm: () => {
       update(s => { const ref = recordDismissal(s, marked); appendChat(s, { role: 'coach', kind: 'dismissed', ref, text: t('Got it. I won’t suggest these again without new evidence.') }) })
-      flushDecisions(update, toast, refresh)
-      refresh()
+      flushDecisions(update, toast, refresh).finally(refresh)
     }
   })
 
@@ -643,8 +647,21 @@ function ReviewCard({ p, S, update, toast, refresh, command, onContinue }) {
   </div>
 }
 
+/* Superset and cardio values are structured objects whose raw JSON means nothing to a lifter:
+ * a superset's title already names both exercises, and cardio reads "25 min @ 8 km/h", the same
+ * wording the history uses (#1145; mirrors coach.js changeValues). */
+function displayValues(c, S) {
+  if (c.type === 'superset') return null
+  if (c.type === 'cardio') {
+    const fmt = v => (v == null ? '–'
+      : [v.min != null && `${v.min} min`, v.speed != null && fmtSpeed(v.speed, speedUnitOf(S))].filter(Boolean).join(' @ ') || '–')
+    return { before: fmt(c.before), after: fmt(c.after) }
+  }
+  return changeValues(c, S)
+}
+
 function ChangeRow({ c, S, stale, badge, children }) {
-  const vals = changeValues(c, S)
+  const vals = displayValues(c, S)
   return <div className={'pcard-chg' + (stale ? ' stale' : '') + (c.status === 'rejected' ? ' declined' : '')}>
     <div className="grow">
       <div className="pcard-chg-t">{changeTitle(c, S)}{c.routineName ? <span className="dim" style={{ fontWeight: 400 }}> · {c.routineName}</span> : null}</div>
@@ -697,7 +714,7 @@ function Insights({ S, window: win, compact }) {
     {!!ins.strength.length && <div className="ins-block">
       <div className="ins-h"><span>{t('Estimated 1RM')}</span><span className="dim">{t('first → last session')}</span></div>
       {ins.strength.map(x => <div key={x.id} className="ins-row">
-        <span className="ins-row-n">{x.id ? exName(x.id, S) : x.name}</span>
+        <span className={'ins-row-n' + (x.id ? typed(x.id) : '')}>{x.id ? exName(x.id, S) : x.name}</span>
         <span className="ins-row-v"><span className="tag">{fmtNum(x.first)}</span><Icon name="chevronRight" /><span className="tag acc">{fmtNum(x.last)}</span></span>
         <span className={'ins-delta' + (x.delta > 0 ? ' up' : x.delta < 0 ? ' down' : '')}>{x.delta > 0 ? '▲' : x.delta < 0 ? '▼' : '•'} {Math.abs(x.pct)}%</span>
       </div>)}
@@ -773,9 +790,8 @@ function DebriefCard({ p, S, update, toast, refresh }) {
   }
   const done = () => {
     update(s => { const ref = recordDebrief(s, p); appendChat(s, { role: 'coach', kind: 'debrief', ref, text: '' }) })
-    flushDecisions(update, toast, refresh)
+    flushDecisions(update, toast, refresh).finally(refresh)
     toast(t('Kept in your Coach history'))
-    refresh()
   }
   return <div className="msg coach" style={{ maxWidth: '100%', width: '100%' }}>
     <div className="pcard">
@@ -950,7 +966,7 @@ function CohortSheet({ S, update, toast }) {
         {d.exercises.map(x => {
           const max = Math.max(x.median, x.you || 0) || 1
           return <div key={x.id} className="cmp">
-            <div className="cmp-h"><span>{x.id ? exName(x.id, S) : x.name}</span><span className="dim">{x.people} {t('people')}</span></div>
+            <div className={'cmp-h' + (x.id ? typed(x.id) : '')}><span>{x.id ? exName(x.id, S) : x.name}</span><span className="dim">{x.people} {t('people')}</span></div>
             <div className="cmp-bar you"><i style={{ width: Math.round((x.you || 0) / max * 100) + '%' }} /><span>{t('You')} · {x.you != null ? fmtNum(x.you) : '–'}</span></div>
             <div className="cmp-bar"><i style={{ width: Math.round(x.median / max * 100) + '%' }} /><span>{t('Median')} · {fmtNum(x.median)}</span></div>
           </div>

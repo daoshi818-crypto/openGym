@@ -22,12 +22,12 @@ import * as payloadLib from '../../../api/coach/core/payload.js'
 import { runPipeline } from '../../../api/coach/core/pipeline.js'
 import { waitingProposal } from '../../../api/coach/core/pending.js'
 import { isDue } from '../../../api/coach/core/due.js'
-import { HTTP_PROVIDERS, baseUrlFor } from '../../../api/coach/core/providers.js'
+import { HTTP_PROVIDERS, baseUrlFor, phoneMayCall } from '../../../api/coach/core/providers.js'
 import anthropic from '../../../api/coach/core/adapters/anthropic.js'
 import openai from '../../../api/coach/core/adapters/openai.js'
 import gemini from '../../../api/coach/core/adapters/gemini.js'
 import compatible from '../../../api/coach/core/adapters/compatible.js'
-import { modelSubstitute } from '../../../api/coach/core/adapters/http.js'
+import { modelSubstitute, compatProfile, rememberCompatProfile } from '../../../api/coach/core/adapters/http.js'
 import { nativeFetch } from './capacitor-fetch.js'
 import { getApiKey } from './coach-secrets.js'
 import { loadCoachDevice, saveCoachDevice, coachLimits } from './coach-device.js'
@@ -65,6 +65,59 @@ export function setNotifier(fn) { notify = fn }
 
 const cfgOf = d => ({ provider: d.provider, providerOptions: d.baseUrl ? { [d.provider]: { baseUrl: d.baseUrl } } : {} })
 const envOf = (d, key) => (key ? { [HTTP_PROVIDERS[d.provider].apiKeyEnv]: key } : {})
+
+/* Every request the phone's Coach sends goes through here: https:// anywhere, plain http:// only
+ * to an address on the home network (#913, providers.js phoneMayCall). The setup screen refuses
+ * anything else up front; this is the same rule at the moment of the call, for a device file
+ * written some other way and for every URL the adapters derive from the base. Native requests
+ * also name openGym in the User-Agent unless the caller set its own (#1948): Android otherwise
+ * sends its default "Dalvik/2.1.0 …", which some provider edges refuse with a bare 403. */
+const USER_AGENT = 'openGym/' + (typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev') + ' (+https://opengym.ch)'
+export const guardedFetch = (url, init = {}) => {
+  if (!phoneMayCall(url)) {
+    return Promise.reject(new Error(t('Plain http:// only works for an address on your home network, like 192.168.x.x, a .local name or a Tailscale 100.x address. Anything on the internet needs https://.')))
+  }
+  const headers = { ...(init.headers || {}) }
+  if (!Object.keys(headers).some(k => k.toLowerCase() === 'user-agent')) headers['User-Agent'] = USER_AGENT
+  return nativeFetch(url, { ...init, headers })
+}
+
+/* §983: a scheduled review that failed for a reason trying again will not fix (a refused key,
+ * a missing runtime) settles the round; a passing hiccup waits a quarter of an hour. The server
+ * keeps this in api/coach/core/due.js + cadence.js; the phone mirrors the same shape. */
+const FINAL_FAILURES = new Set(['auth', 'quota', 'missing', 'provider', 'unprivileged', 'schema', 'toolarge', 'unusable'])
+const RETRY_AFTER_MS = 15 * 60000
+let scheduledFailAt = 0
+
+/* ---------- the app going to the background (#1290) ----------
+   The request runs inside the app, and Android and iOS cut its socket a little after the app
+   leaves the screen ("Software caused connection abort" after a minute). The web app never saw
+   it; on a phone it ended every longer answer the person did not watch. A job whose connection
+   dropped after the app went to the background is now asked again, once, when the app is back:
+   the same job, so the chat gets one reply, not two. */
+let inBackground = false
+let wentBackground = false
+const foregroundWaiters = []
+export function _appState(isActive) {
+  if (!isActive) { inBackground = true; if (job) wentBackground = true; return }
+  inBackground = false
+  foregroundWaiters.splice(0).forEach(f => f())
+}
+let appWatched = false
+function watchApp() {
+  if (appWatched) return
+  appWatched = true
+  import('@capacitor/app').then(({ App }) => App.addListener('appStateChange', ({ isActive }) => _appState(isActive))).catch(() => {})
+  try { document.addEventListener('visibilitychange', () => _appState(document.visibilityState !== 'hidden')) } catch { /* no document */ }
+}
+const backInForeground = () => (inBackground ? new Promise(r => foregroundWaiters.push(r)) : Promise.resolve())
+// The connection failures a backgrounded app causes; a refusal or a bad answer is not one of them.
+// The local pipeline classes transport failures as 'provider' with the adapter's words; the
+// upstream classifier names them 'cutoff'/'unreachable', so accept both shapes.
+const isDropped = attempt => !!attempt && !attempt.ok && (
+  attempt.errorClass === 'cutoff' || attempt.errorClass === 'unreachable'
+  || (attempt.errorClass === 'provider' && /could not reach|connection (was )?(lost|reset|aborted|closed|dropped)|network connection was lost|socket hang up|software caused connection abort|econnreset|epipe/i.test(String(attempt.detail || '')))
+)
 
 function mintHandle() {
   const bytes = new Uint8Array(12)
@@ -153,6 +206,7 @@ export const localAsk = async (S, text, today) => {
 export async function localScheduled(S, now = new Date()) {
   const cadence = S?.coach?.cadence
   if (job || !cadence || cadence === 'off' || !S?.coach?.consent?.agreedAt) return null
+  if (now.getTime() - scheduledFailAt < RETRY_AFTER_MS) return null
   const d = await loadCoachDevice()
   if (d.mode !== 'byok' || !ADAPTERS[d.provider]) return null
   // A proposal nobody has answered is not replaced by the next one, as on the server.
@@ -197,7 +251,7 @@ export async function localDisclosure() {
 export async function localModels(settings, key) {
   const adapter = ADAPTERS[settings.provider]
   if (!adapter) return { ok: false, error: 'unknown provider', models: [] }
-  return adapter.models(cfgOf(settings), envOf(settings, key), { fetch: nativeFetch, timeoutMs: 20000 })
+  return adapter.models(cfgOf(settings), envOf(settings, key), { fetch: guardedFetch, timeoutMs: 20000 })
 }
 
 const hostOf = url => { try { return new URL(url).host } catch { return url || '' } }
@@ -230,6 +284,8 @@ async function start(S, kind, options) {
     if (mine !== generation) throw Object.assign(new Error('cancelled'), { code: 'cancelled' })
     const cap = await capState()
     if (cap.limit > 0 && cap.used >= cap.limit) throw Object.assign(new Error(t('The Coach is taking a breather. You’ve used today’s {0} runs on this phone.', cap.limit)), { status: 429, code: 'cap' })
+    watchApp()
+    wentBackground = inBackground
     const startedAt = Date.now()
     const ctx = { id: 'local-' + (globalThis.crypto?.randomUUID?.() || startedAt.toString(36) + Math.random().toString(36).slice(2)), kind, state: 'running', startedAt, ...(opts.scheduled ? { trigger: 'scheduled' } : {}),
       generation: mine, modeFingerprint: fingerprint({ mode: d.mode, provider: d.provider, baseUrl: d.baseUrl, model: d.model }), deadlineAt: startedAt + timeoutFor(d.provider) }
@@ -260,13 +316,25 @@ async function run(S, kind, opts, d, adapter, payload, key, ctx, ctl, owns) {
   if (fingerprint({ mode: current.mode, provider: current.provider, baseUrl: current.baseUrl, model: current.model }) !== ctx.modeFingerprint) throw Object.assign(new Error('Configuration changed'), { code: 'cancelled' })
 
   const model = d.model || HTTP_PROVIDERS[d.provider].defaultModel
-  const attempt = await runPipeline({
+  // What this endpoint and model needed last time (#804), so a gateway that only takes a
+  // simpler request is asked that way first instead of paying for the same 400s every launch.
+  const base = baseUrlFor(d.provider, cfgOf(d))
+  if (d.compat && d.compat.provider === d.provider && d.compat.base === base && d.compat.model === model) rememberCompatProfile(d.provider, cfgOf(d), model, d.compat.steps)
+  const ask = (deadlineAt = ctx.deadlineAt) => runPipeline({
     adapter, cfg: cfgOf(d), kind, payload,
-    model: d.model || HTTP_PROVIDERS[d.provider].defaultModel,
-    timeoutMs: Math.max(1, ctx.deadlineAt - Date.now()), deadlineAt: ctx.deadlineAt,
-    invokeOpts: { env: envOf(d, key), fetch: nativeFetch, signal: ctl.signal, maxTokens: coachLimits(d).maxOutputTokens }
-
+    model,
+    timeoutMs: Math.max(1, deadlineAt - Date.now()), deadlineAt,
+    invokeOpts: { env: envOf(d, key), fetch: guardedFetch, signal: ctl.signal, maxTokens: coachLimits(d).maxOutputTokens }
   })
+  let attempt = await ask()
+  // Cut off because the app was in the background (#1290): once more, when it is back.
+  if (isDropped(attempt) && (wentBackground || inBackground)) {
+    await backInForeground()
+    wentBackground = false
+    if (job) job.resumed = true
+    if (notify && !opts.scheduled) notify({ kind: 'resumed' })
+    attempt = await ask(Date.now() + timeoutFor(d.provider))
+  }
   if (!owns()) return
   // The saved model was refused and another one answered (#758): keep that one, so the next
   // launch does not pay for the same 404 again. The setup screen shows the new name.
@@ -277,12 +345,21 @@ async function run(S, kind, opts, d, adapter, payload, key, ctx, ctl, owns) {
     ctx.modeFingerprint = fingerprint({ mode: current.mode, provider: current.provider, baseUrl: current.baseUrl, model: swapped })
     return { model: swapped, chatRequests: (current.chatRequests || []).map(x => x.mode === previous && x.jobId === ctx.id ? { ...x, mode: ctx.modeFingerprint } : x) }
   })
+  // …and the request shape that endpoint took, the same way. Only a job that got an answer
+  // teaches anything: compatProfile is cleared when every fallback was refused.
+  const used = swapped || model
+  const steps = compatProfile(d.provider, cfgOf(d), used)
+  const had = d.compat && d.compat.provider === d.provider && d.compat.base === base && d.compat.model === used ? d.compat.steps : null
+  if (JSON.stringify(steps || null) !== JSON.stringify(had || null)) await saveCoachDevice({ compat: steps ? { provider: d.provider, base, model: used, steps } : null })
 
   if (!attempt.ok) {
     const detail = attempt.detail || (attempt.errors || []).slice(0, 3).map(String).join(' · ').slice(0, 300) || null
     lastError = { errorClass: attempt.errorClass, detail }
     last = { id: ctx.id, kind, outcome: 'failed', errorClass: attempt.errorClass, at: Date.now() }
-    await saveCoachDevice(current => owns() ? { current: null, last, ...(kind === 'review' && attempt.errorClass === 'unusable' ? { reviewedAt: Date.now() } : {}) } : null)
+    // A failure no retry fixes settles the round, as on the server (core/due.js); a passing one
+    // waits a quarter of an hour before the schedule tries again, instead of every minute.
+    if (kind === 'review' && opts.scheduled && !FINAL_FAILURES.has(attempt.errorClass)) scheduledFailAt = Date.now()
+    await saveCoachDevice(current => owns() ? { current: null, last, ...(kind === 'review' && FINAL_FAILURES.has(attempt.errorClass) ? { reviewedAt: Date.now() } : {}) } : null)
     if (owns()) notify?.({ kind: 'failed', errorClass: attempt.errorClass, detail, scheduled: !!opts.scheduled })
     return
   }
@@ -317,6 +394,7 @@ const markReviewed = () => saveCoachDevice({ reviewedAt: Date.now() })
 
 export function _resetLocal() {
   generation++; controller?.abort(); controller = null; job = null; starting = false; lastError = null; last = null; recovered = false
+  inBackground = false; wentBackground = false; foregroundWaiters.length = 0; scheduledFailAt = 0
 }
 
 export function wallClock(now) { const p=n=>String(n).padStart(2,'0'); return { date: `${now.getFullYear()}-${p(now.getMonth()+1)}-${p(now.getDate())}`, hhmm: `${p(now.getHours())}:${p(now.getMinutes())}`, weekday: now.getDay() } }
