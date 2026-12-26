@@ -148,6 +148,41 @@ export function oneRmRepsOf(set, reps) {
   return before > 0 ? before : Math.min(total, biggest) || total
 }
 
+/**
+ * A 1RM estimate with its range: the `mid` estimate (estimate1RM's own answer) and how far the
+ * formulas spread around it (`low`..`high`). With 'weighted' and a `rir`, the table a set `rir`
+ * reps short of failure reads on sets the ceiling. Anything it cannot answer comes back null.
+ */
+export function estimate1RMRange(w, r, formula = DEFAULT_FORMULA, rir = null) {
+  const weight = Number(w)
+  const reps = Number(r)
+  if (!isFinite(weight) || !isFinite(reps)) return null
+  if (weight <= 0 || reps < 1) return null
+  if (formula === 'weighted') {
+    const rirReps = rir != null && Number(rir) >= 0 ? Number(rir) : 0
+    if (reps + rirReps > WEIGHTED_REP_CAP) return null
+  }
+  const mid = estimate1RM(weight, reps, formula, rir)
+  if (mid === null) return null
+  const readings = Object.keys(FORMULAS).map(f => estimate1RM(weight, reps, f)).filter(v => v !== null)
+  if (!readings.length) return null
+  const round = x => Math.round(x * 10) / 10
+  return { low: Math.min(round(Math.min(...readings)), mid), mid, high: Math.max(round(Math.max(...readings)), mid) }
+}
+
+/**
+ * How far the models spread around a best estimate (estimate1RMRange), scaled to that estimate so a
+ * bodyweight lift's or a dumbbell's own reading keeps its meaning. Null when they agree (one rep).
+ */
+export function e1rmSpread(best, formula = DEFAULT_FORMULA) {
+  if (!best || !(best.est > 0)) return null
+  const range = estimate1RMRange(best.w, best.r, formula)
+  if (!range || !(range.mid > 0) || range.high - range.low < 0.1) return null
+  const k = best.est / range.mid
+  const round = x => Math.round(x * 10) / 10
+  return { low: round(range.low * k), high: round(range.high * k) }
+}
+
 export function bestSetOf(entry, formula = DEFAULT_FORMULA) {
   // An assistance machine has no one-rep max to estimate: the load is the help you were given,
   // so Epley on it would rise as you got weaker and call that a record (issue #232). These

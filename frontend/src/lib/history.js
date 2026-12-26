@@ -8,7 +8,9 @@ import { hasIncline, inclineFrom } from './incline.js'
 import { isCardio, isBodyweightEq, isAssisted, betterWeight } from './exercises.js'
 import { barWeightFor } from './bar.js'
 import { phaseForSet, modeForSet, modeForEntry, isWarmupRow, isFailureSet, isDropSet, isRestPauseSet, normalizeMode, completedVolumeOf, hasCompletedWork, nextDropWeight, splitBurstReps, makeSideSet, isSideSet, syncSideAggregate, WEIGHT_ORIGIN_MANUAL, dropsOf, clustersOf } from './workout-model.js'
-import { backoffAt, backoffStepOf, backoffWeights } from './backoff.js'
+import { backoffAt, backoffStepOf, backoffWeights, backoffPctOf, backoffRepsOf } from './backoff.js'
+import { failureSetSelected, failureSuffix, hasFailurePlan } from './failure-selection.js'
+import { WENDLER_CYCLE, TM_DEFAULTS } from './training-max.js'
 import { dbLoadOf, bellsIn, volumeFactor, historyAs, ownedFloor } from './dumbbells.js'
 import { isRungRow, rungWeight } from './warmup-snap.js'
 const objectOf = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {}
@@ -239,24 +241,53 @@ export function setsRepsOf(cfg) {
   return `${sets} × ${repsOf(cfg)}`
 }
 
+const isTmRule = (cfg, at) => (cfg.prog === 'wendler' || cfg.prog === 'accumulation') && (Number(cfg.tm) > 0 || Number(at?.tm) > 0)
+
+function tmTarget(cfg, at = {}) {
+  if (cfg.prog === 'wendler') {
+    const wk = Number.isInteger(at.wk) && at.wk >= 0 && at.wk < WENDLER_CYCLE.length ? WENDLER_CYCLE[at.wk] : WENDLER_CYCLE[0]
+    const sets = wk.length
+    const reps = wk.map(s => String(s.reps) + (s.amrap ? '+' : ''))
+    const allSame = reps.every(r => r === reps[0])
+    return { text: allSame ? `${sets} × ${reps[0]}` : reps.join(' / '), sets, side: null }
+  }
+  if (at.ph === 'int') {
+    const sets = Math.max(1, Math.round(Number(cfg.intSets) || TM_DEFAULTS.intSets))
+    const reps = Math.max(1, Math.round(Number(cfg.intReps) || TM_DEFAULTS.intReps))
+    return { text: `${sets} × ${reps}` + failureSuffix(cfg, sets), sets, side: fmtNum(sideReps(reps)) }
+  }
+  const sets = cfg.sets || 1
+  const lo = Number(cfg.repsMin) > 0 ? Math.round(Number(cfg.repsMin)) : 8
+  const hi = Number(cfg.reps) > lo ? Math.round(Number(cfg.reps)) : Math.max(lo, 12)
+  return { text: `${sets} × ${lo}–${hi}` + failureSuffix(cfg, sets), sets, side: `${fmtNum(sideReps(lo))}–${fmtNum(sideReps(hi))}` }
+}
+
+const tmTag = (cfg, unit, at) => {
+  const own = Number(at?.tm) > 0 ? { tm: Number(at.tm), tmU: at.tmU } : { tm: cfg.tm, tmU: cfg.tmU }
+  return ' · ' + t('TM {0}', fmtNum(own.tm) + ' ' + (own.tmU === 'kg' || own.tmU === 'lb' ? own.tmU : unit))
+}
+
 // One-line summary of a planned exercise ("3 × 10 · 60 kg"), shared by the routine editor
 // and the plan export so a mode is described the same way everywhere. `speedUnit` as setLabel.
-export function exLine(cfg, unit, speedUnit) {
+export function exLine(cfg, unit, speedUnit, at) {
   const mode = modeOf(cfg)
   const n = cfg.sets || 1
-  // Added weight reads as added: "+10 kg" on a dip belt, "60 kg" on a barbell.
-  // Back-off sets read as the sequence they open at: "3 × 6 · 26 → 24 → 22 kg".
   const backoff = mode === 'reps' && cfg.weight > 0 ? backoffStepOf(cfg, unit) : 0
-  const load = !cfg.weight ? ''
-    : backoff ? ' · ' + (isBw(cfg) ? '+' : '') + backoffWeights(cfg.weight, n, backoff).map(fmtNum).join(' → ') + ' ' + unit
-      : ' · ' + (isBw(cfg) ? '+' : '') + fmtNum(cfg.weight) + ' ' + unit
+  const backoffPct = backoff ? backoffPctOf(cfg) : 0
+  const pctReps = backoffPct ? backoffRepsOf(cfg) : 0
+  const backoffLoads = backoff ? backoffWeights(cfg.weight, n, backoff, backoffPct) : []
+  const rule = mode === 'reps' && isTmRule(cfg, at) ? tmTarget(cfg, at) : null
+  const tm = rule ? tmTag(cfg, unit, at) : ''
+  const load = tm || (!cfg.weight ? ''
+    : backoff ? ' · ' + (isBw(cfg) ? '+' : '') + backoffLoads.map(fmtNum).join(' → ') + ' ' + unit
+      : ' · ' + (isBw(cfg) ? '+' : '') + fmtNum(cfg.weight) + ' ' + unit)
   if (mode === 'cardio') return `${n} × ${cfg.min || 20} min @ ${fmtSpeed(cfg.speed || 8, speedUnit)}`
-  // A timed hold has no rep count to spell a split out of ("8/side" below) — "per side" says it
-  // happens twice, once each side (buildWorkSets), rather than trying to divide a duration.
-  if (mode === 'time') return `${setsRepsOf(cfg)}${load}${isPerSide(cfg) ? ' · ' + t('per side') : ''}`
-  // This is the line with room for it, so the split is spelled out: "3 × 16 · 8/side".
-  const split = isPerSide(cfg) ? ' · ' + t('{0}/side', repsOf(cfg, v => fmtNum(sideReps(v)))) : ''
-  return `${setsRepsOf(cfg)}${load}${split}`
+  const count = isPyramid(cfg) ? cfg.pyramid.length : Math.max(n, cfg.setsMax || 0)
+  const plain = pctReps && !rule && !isPyramid(cfg) && !(cfg.setsMax > n) ? `1 × ${repsOf(cfg)} + ${n - 1} × ${pctReps}` : setsRepsOf(cfg)
+  const target = rule ? rule.text : plain + failureSuffix(cfg, count)
+  if (mode === 'time') return `${target}${load}${isPerSide(cfg) ? ' · ' + t('per side') : ''}`
+  const split = isPerSide(cfg) && (!rule || rule.side) ? ' · ' + t('{0}/side', rule ? rule.side : repsOf(cfg, v => fmtNum(sideReps(v)))) : ''
+  return `${target}${load}${split}`
 }
 
 // Drop superset ids that no longer have an adjacent partner (after unlink/reorder/remove).
@@ -694,13 +725,16 @@ export function applyIntensifierPlan(sets, cfg, grid) {
  * the step every way of building an exercise's rows ends with, so none of them can forget it.
  */
 export function applyFailurePlan(sets, cfg) {
-  if (!cfg || cfg.lastToFailure !== true || modeOf(cfg) === 'cardio') return sets
-  let last = -1
-  sets.forEach((s, i) => { if (!isWarmupRow(s)) last = i })
-  // A timed per-side hold is an L row and an R row that read as one set: both halves are the set.
-  const from = last > 0 && sets[last]?.side === 'R' && sets[last - 1]?.side === 'L' ? last - 1 : last
-  if (last < 0) return sets
-  return sets.map((s, i) => (i >= from && i <= last && !s.done ? { ...s, failure: true } : s))
+  if (!cfg || !hasFailurePlan(cfg) || modeOf(cfg) === 'cardio') return sets
+  const groups = []
+  for (let i = 0; i < sets.length; i++) {
+    if (isWarmupRow(sets[i])) continue
+    const pair = sets[i]?.side === 'L' && sets[i + 1]?.side === 'R' && !isWarmupRow(sets[i + 1])
+    groups.push(pair ? [i, ++i] : [i])
+  }
+  const marked = new Set(groups.filter((_, n) => failureSetSelected(cfg, n, groups.length)).flat())
+  if (!marked.size) return sets
+  return sets.map((s, i) => (marked.has(i) && !s.done ? { ...s, failure: true } : s))
 }
 
 function shapeRows(sets, cfg, grid) {

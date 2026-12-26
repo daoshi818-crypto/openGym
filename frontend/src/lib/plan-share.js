@@ -14,7 +14,9 @@ import { cleanUrl } from './media-refs.js'
 import { modeOf, exLine, MAX_PLANNED_WARMUPS } from './history.js'
 import { deriveSessionName } from './session-merge.js'
 import { isPyramid, normalizePyramid, normalizePyramidRest, normalizePyramidWeight } from './pyramid.js'
-import { isBackoff } from './backoff.js'
+import { isBackoff, backoffPctOf, backoffRepsOf } from './backoff.js'
+import { tmIn, tmParams } from './training-max.js'
+import { failureSetsOf } from './failure-selection.js'
 import { dbLoadOf } from './dumbbells.js'
 import { MAX_TRIPLE_SETS } from './progression.js'
 import { uid, todayISO, DAYN, weekOrder, weekStartOf, exCount } from './format.js'
@@ -54,7 +56,38 @@ function convertedExercise(e, sourceUnit, destinationUnit) {
   // A timed increment is seconds, not a load. Rep-mode increments are load overrides.
   if (modeOf(out) === 'reps' && out.inc > 0) out.inc = convertWeight(out.inc, sourceUnit, destinationUnit)
   if (Array.isArray(out.pyramidWeight)) out.pyramidWeight = out.pyramidWeight.map(w => (w > 0 ? convertWeight(w, sourceUnit, destinationUnit) : w))
+  if (out.tm > 0) {
+    out.tm = convertWeight(out.tm, sourceUnit, destinationUnit)
+    out.tmU = destinationUnit
+  }
+  if (out.tmInc > 0) out.tmInc = convertWeight(out.tmInc, sourceUnit, destinationUnit)
   return out
+}
+
+const roundTm = v => Math.round(v * 1000) / 1000
+function cleanTmFields(e, mode, unit) {
+  if (mode !== 'reps') return {}
+  const o = {}
+  const tm = tmIn(e.tm, e.tmU, unit)
+  if (tm > 0) { o.tm = roundTm(tm); o.tmU = unit }
+  const tmInc = Number(e.tmInc)
+  if (Number.isFinite(tmInc) && tmInc > 0) o.tmInc = (e.tmU === 'kg' || e.tmU === 'lb') && e.tmU !== unit ? convertWeight(tmInc, e.tmU, unit) : tmInc
+  const params = tmParams(e)
+  for (const key of ['accPct', 'intSets', 'intReps', 'intPct', 'intWins']) if (e[key] != null && Number(e[key]) === params[key]) o[key] = params[key]
+  const pct = backoffPctOf({ ...e, mode })
+  if (pct) {
+    o.backoffPct = pct
+    const reps = backoffRepsOf({ ...e, mode })
+    if (reps) o.backoffReps = reps
+  }
+  return o
+}
+function cleanFailureSets(e, mode) {
+  if (mode === 'cardio' || e.failureSets == null) return {}
+  const sel = failureSetsOf({ failureSets: e.failureSets })
+  if (sel === 'last') return { lastToFailure: true }
+  if (sel === 'all') return { failureSets: 'all' }
+  return sel.length ? { failureSets: sel } : {}
 }
 
 function convertedBundle(bundle, destinationUnit) {
@@ -71,7 +104,7 @@ function convertedBundle(bundle, destinationUnit) {
 }
 
 // Keep only the meaningful config fields, so the file stays small and readable.
-function cleanEx(e) {
+function cleanEx(e, unit) {
   const o = { id: e.id, sets: e.sets }
   const mode = modeOf(e)
   if (mode === 'cardio') {
@@ -111,6 +144,8 @@ function cleanEx(e) {
   if (isBackoff(e)) o.backoff = true
   // "Last set to failure" is how the exercise is prescribed too; only when on, never on cardio.
   if (e.lastToFailure === true && mode !== 'cardio') o.lastToFailure = true
+  Object.assign(o, cleanFailureSets(e, mode), cleanTmFields(e, mode, unit))
+  if (mode === 'reps' && e.restMin > 0) o.restMin = Math.round(e.restMin)
   // Epley deload factor is a per-occurrence progression setting. Omit the default so older
   // exports remain compact and importing them preserves the default 90% behaviour.
   if (e.deloadFactor != null && Number(e.deloadFactor) !== 0.9) o.deloadFactor = e.deloadFactor
@@ -224,7 +259,7 @@ export function buildPlanBundle(S, name) {
     ...(r.prog ? { prog: r.prog } : {}),
     ...(r.excludeFromProgression === true ? { excludeFromProgression: true } : {}),
     ...(routineNoteOf(r) ? { note: routineNoteOf(r) } : {}),
-    ex: (r.ex || []).map(cleanEx)
+    ex: (r.ex || []).map(e => cleanEx(e, unit))
   }))
   const usedIds = new Set(routines.flatMap(r => r.ex.map(e => e.id)))
   const customEx = (S.customEx || [])
@@ -278,9 +313,10 @@ export function parsePlan(raw, destinationUnit = 'kg') {
       const pyramid = normalizePyramid(e.pyramid)
       const pyramidRest = pyramid.length ? normalizePyramidRest(e.pyramidRest, pyramid.length) : []
       const pyramidWeight = pyramid.length ? normalizePyramidWeight(e.pyramidWeight, pyramid.length) : []
-      const { warmupSets, warmup: _warmup, warmupRows: _warmupRows, intensifier, restSec, warmupRestSec, sgGap: _sgGap, pyramid: _pyramid, pyramidRest: _pyramidRest, pyramidWeight: _pyramidWeight, ...passthrough } = e
+      const engine = { ...cleanFailureSets(e, modeOf(e)), ...cleanTmFields(e, modeOf(e), sourceUnit || destination) }
+      const { tm: _tm, tmU: _tmU, tmInc: _tmInc, accPct: _accPct, intSets: _intSets, intReps: _intReps, intPct: _intPct, intWins: _intWins, backoffPct: _backoffPct, backoffReps: _backoffReps, failureSets: _failureSets, warmupSets, warmup: _warmup, warmupRows: _warmupRows, intensifier, restSec, warmupRestSec, sgGap: _sgGap, pyramid: _pyramid, pyramidRest: _pyramidRest, pyramidWeight: _pyramidWeight, ...passthrough } = e
       if (!known.has(passthrough.id)) passthrough.id = canonicalExId(passthrough.id)
-      return convertedExercise({ ...passthrough, ...(sgGap ? { sgGap } : {}), ...(pyramid.length ? { pyramid } : {}), ...(pyramidRest.length ? { pyramidRest } : {}), ...(pyramidWeight.length ? { pyramidWeight } : {}), ...(warm ? { warmupSets: warm } : {}), ...warmChoice, ...(intens ? { intensifier: intens } : {}), ...(rest ? { restSec: rest } : {}), ...(warmRest ? { warmupRestSec: warmRest } : {}) }, sourceUnit || destination, destination)
+      return convertedExercise({ ...passthrough, ...engine, ...(sgGap ? { sgGap } : {}), ...(pyramid.length ? { pyramid } : {}), ...(pyramidRest.length ? { pyramidRest } : {}), ...(pyramidWeight.length ? { pyramidWeight } : {}), ...(warm ? { warmupSets: warm } : {}), ...warmChoice, ...(intens ? { intensifier: intens } : {}), ...(rest ? { restSec: rest } : {}), ...(warmRest ? { warmupRestSec: warmRest } : {}) }, sourceUnit || destination, destination)
     })
   }))
   return {
@@ -369,8 +405,23 @@ function scheme(e, unit, speedUnit) {
     return sets > 1 ? `${sets} × ${body}` : body
   }
   const line = exLine({ ...e, reps: e.reps ?? 10 }, unit, speedUnit)
-  const extras = [intensifierLine(e.intensifier), e.lastToFailure === true ? t('Last set to failure') : ''].filter(Boolean)
+  const extras = [intensifierLine(e.intensifier), backoffLine(e), failureLine(e)].filter(Boolean)
   return [line, ...extras].join(' · ')
+}
+
+function backoffLine(e) {
+  const pct = backoffPctOf(e)
+  if (!pct) return ''
+  const reps = backoffRepsOf(e)
+  return reps ? t('Back-off sets at {0} % of the top set, {1} reps', pct, reps) : t('Back-off sets at {0} % of the top set', pct)
+}
+
+function failureLine(e) {
+  if (modeOf(e) === 'cardio') return ''
+  const sel = failureSetsOf(e)
+  if (sel === 'last') return t('Last set to failure')
+  if (sel === 'all') return t('All sets to failure')
+  return sel.length ? t('Sets {0} to failure', sel.join(', ')) : ''
 }
 
 // A drop-set or rest-pause is how the exercise is prescribed, so the printout names it — the

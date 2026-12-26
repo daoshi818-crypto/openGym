@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { estimate1RM, bestSetOf, e1rmSeries, best1RM, is1RMRecord, REP_CAP, WEIGHTED_REP_CAP, FORMULAS, calculate1RMAccuracy, formulaOf } from './onerm.js'
+import { estimate1RM, bestSetOf, e1rmSeries, best1RM, is1RMRecord, REP_CAP, WEIGHTED_REP_CAP, FORMULAS, calculate1RMAccuracy, formulaOf, estimate1RMRange, e1rmSpread } from './onerm.js'
 
 describe('estimate1RM', () => {
   it('returns the load unchanged for a single rep', () => {
@@ -363,5 +363,35 @@ describe('the formula a profile picked (Settings, Discord request)', () => {
     expect(best1RM(S, 'x').est).toBe(estimate1RM(100, 8, 'epley'))
     expect(best1RM({ ...S, oneRmFormula: 'brzycki' }, 'x').est).toBe(estimate1RM(100, 8, 'brzycki'))
     expect(best1RM({ ...S, oneRmFormula: 'brzycki' }, 'x').est).toBeLessThan(best1RM(S, 'x').est)
+  })
+})
+
+describe('estimate1RMRange', () => {
+  it('holds the estimate between the formulas that read the same set', () => {
+    const r = estimate1RMRange(100, 5)
+    expect(r.mid).toBe(estimate1RM(100, 5))
+    expect(r.low).toBeLessThan(r.mid)
+    expect(r.high).toBeGreaterThan(r.mid)
+  })
+  it('is null where a single formula cannot answer', () => {
+    expect(estimate1RMRange(0, 5)).toBeNull()
+    expect(estimate1RMRange(100, 0)).toBeNull()
+    expect(estimate1RMRange(100, REP_CAP + 1)).toBeNull()
+    expect(estimate1RMRange(100, 14, 'weighted', 2)).toBeNull()
+  })
+})
+
+describe('e1rmSpread', () => {
+  it('is the range around the best estimate, scaled to it', () => {
+    const r = estimate1RMRange(100, 5)
+    expect(e1rmSpread({ est: r.mid, w: 100, r: 5 })).toEqual({ low: r.low, high: r.high })
+    // A best whose estimate is its own (a bodyweight lift's effective load) keeps the same shares.
+    const s = e1rmSpread({ est: r.mid * 2, w: 100, r: 5 })
+    expect(s.low).toBeCloseTo(r.low * 2, 0)
+    expect(s.high).toBeCloseTo(r.high * 2, 0)
+  })
+  it('is null for a single rep, which is a measurement, and for no best', () => {
+    expect(e1rmSpread({ est: 100, w: 100, r: 1 })).toBeNull()
+    expect(e1rmSpread(null)).toBeNull()
   })
 })

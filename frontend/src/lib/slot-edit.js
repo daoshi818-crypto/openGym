@@ -5,6 +5,7 @@ export const EDITOR_KEYS = [
   'weight', 'mode', 'bodyweight', 'side', 'dbLoad', 'bands', 'tempo',
   'pyramid', 'pyramidRest', 'pyramidWeight', 'pyramidDraft', 'intensifier', 'backoff', 'lastToFailure',
   'prog', 'inc', 'deloadFactor', 'restMin',
+  'tm', 'tmU', 'tmInc', 'accPct', 'intSets', 'intReps', 'intPct', 'intWins', 'backoffPct', 'backoffReps', 'failureSets',
   'warmup', 'warmupRows', 'warmupSets', 'restSec', 'restOff', 'warmupRestSec', 'warmupRestOff',
   'nextRestSec', 'nextRestOff', 'sideRestSec', 'sideRestOff', 'autoHold',
   'note', 'subs', 'subCfg',
