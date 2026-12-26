@@ -1,6 +1,7 @@
 package ch.duartesantos.opengym;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -15,15 +16,16 @@ final class WatchSendGate<Q, R> {
     private final Timer timer;
     private final Sender<Q, R> sender;
     private final List<Job> pending = new ArrayList<>();
+    private final HashMap<String, Job> pendingSlots = new HashMap<>();
     private Job active;
     private long generation;
     private int highBurst, mediumBurst;
     private final class Job {
-        final Q request; final int priority; final Consumer<R> completion; final long epoch;
+        final Q request; final int priority; final Consumer<R> completion; final long epoch; final String slotKey;
         final BooleanSupplier valid;
         Object timeout; boolean done;
-        Job(Q request, int priority, Consumer<R> completion, BooleanSupplier valid) {
-            this.request=request; this.priority=priority; this.completion=completion; this.valid=valid; this.epoch=generation;
+        Job(Q request, int priority, Consumer<R> completion, BooleanSupplier valid, String slotKey) {
+            this.request=request; this.priority=priority; this.completion=completion; this.valid=valid; this.epoch=generation; this.slotKey=slotKey;
         }
     }
     WatchSendGate(Timer timer, Sender<Q, R> sender) { this.timer=timer; this.sender=sender; }
@@ -31,8 +33,22 @@ final class WatchSendGate<Q, R> {
         return offer(request, priority, completion, () -> true);
     }
     synchronized boolean offer(Q request, int priority, Consumer<R> completion, BooleanSupplier valid) {
-        if (priority < 0 || priority > 2 || pending.size() >= 128) { completion.accept(null); return false; }
-        pending.add(new Job(request, priority, completion, valid)); pump(); return true;
+        return offerSlot(null, request, priority, completion, valid);
+    }
+    synchronized boolean offerSlot(String slotKey, Q request, int priority, Consumer<R> completion, BooleanSupplier valid) {
+        if (priority < 0 || priority > 2) { completion.accept(null); return false; }
+        if (slotKey != null && pendingSlots.containsKey(slotKey)) {
+            Job previous = pendingSlots.remove(slotKey);
+            pending.remove(previous);
+            previous.done = true;
+            timer.cancel(previous.timeout);
+            previous.completion.accept(null);
+        }
+        if (slotKey == null && pending.size() >= 128) { completion.accept(null); return false; }
+        Job job = new Job(request, priority, completion, valid, slotKey);
+        pending.add(job);
+        if (slotKey != null) pendingSlots.put(slotKey, job);
+        pump(); return true;
     }
     private void pump() {
         if (active != null || pending.isEmpty()) return;
@@ -42,7 +58,9 @@ final class WatchSendGate<Q, R> {
         Job chosen = null;
         for (Job job : pending) if (job.priority >= wanted && (chosen == null || job.priority < chosen.priority)) chosen = job;
         if (chosen == null) chosen = pending.get(0);
-        pending.remove(chosen); active=chosen;
+        pending.remove(chosen);
+        if (chosen.slotKey != null) pendingSlots.remove(chosen.slotKey, chosen);
+        active=chosen;
         if (!chosen.valid.getAsBoolean()) { finish(chosen, null); return; }
         if (chosen.priority == 0) highBurst++; else highBurst=0;
         if (chosen.priority < 2) mediumBurst++; else mediumBurst=0;
@@ -58,7 +76,7 @@ final class WatchSendGate<Q, R> {
     }
     synchronized void invalidate() {
         generation++;
-        List<Job> abandoned = new ArrayList<>(pending); pending.clear();
+        List<Job> abandoned = new ArrayList<>(pending); pending.clear(); pendingSlots.clear();
         if (active != null) { abandoned.add(active); active=null; }
         for (Job job : abandoned) { job.done=true; timer.cancel(job.timeout); job.completion.accept(null); }
     }

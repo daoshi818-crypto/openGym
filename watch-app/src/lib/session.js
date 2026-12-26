@@ -713,6 +713,10 @@ export function toggleSet(state, done) {
   row.done = !!done
   row.at = done ? now() : 0
   if (done) {
+    const hr = runtime().readSportHeartRate?.()
+    if (Number.isFinite(hr) && hr > 0) row.hr = Math.round(hr)
+  } else delete row.hr
+  if (done) {
     const ex = state.workout.exercises[state.exIdx]
     state.restStartedAt = now()
     state.restId = state.sid + ':' + state.restStartedAt
@@ -932,6 +936,15 @@ export async function commitLocalClose(sid, disposition, closedAt = now(), optio
   if (runtime().closingSid) return { ok: false, error: 'close_busy' }
   runtime().closingSid = sid
   const nativeSummary = (await runtime().finishSportModule?.({ save: disposition === 'saved' })) || null
+  if (disposition === 'saved' && nativeSummary && typeof nativeSummary === 'object') {
+    try {
+      await writeStoredAtomic('pending_reports_v1', list => {
+        const reports = Array.isArray(list) ? list.filter(item => item?.sid !== sid) : []
+        reports.push({ sid, report: { ...nativeSummary, updatedAt: closedAt } })
+        return reports.slice(-3)
+      })
+    } catch {}
+  }
   runtime().hideWatchfaceBadge?.()
   const epoch = options.remote ? '' : liveEpochOf(sid)
   try {

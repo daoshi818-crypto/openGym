@@ -1044,6 +1044,8 @@ describe('WATCH GT v4 selected route', () => {
       expect(watch.sendLiveValue({ t: 'weight', sid: 'a', ex: 0, set: 1, entryInstanceId: 'e1', setId: 'r1', weight: 52 })).toBe(true)
       expect(heldCallbacks).toHaveLength(1)
       expect(watch.sendLiveValue({ t: 'reps', sid: 'a', ex: 0, set: 1, entryInstanceId: 'e1', setId: 'r1', reps: '11' })).toBe(true)
+      // Single-slot V4.1 keeps at most 1 packet in flight; once the first completes, the dirty slot flushes immediately.
+      while (heldCallbacks.length) heldCallbacks.shift()()
       await receive.idle()
       expect(S.active.entries[0].sets[0]).toMatchObject({ done: false, w: 52, r: '11' })
       const complete = await watch.commitSessionAction('a', state => {
@@ -1061,6 +1063,7 @@ describe('WATCH GT v4 selected route', () => {
         watch.sendEvent({ t: 'add_set', sid: 'a', ex: 0, set: 2, sets: 2 })
       })
       expect(add.ok).toBe(true)
+      while (heldCallbacks.length) heldCallbacks.shift()()
       await receive.idle()
       expect(S.active.entries[0].sets.map(row => row.setId)).toEqual(['r1', addedId])
       const remove = await watch.commitSessionAction('a', state => {
@@ -1069,7 +1072,7 @@ describe('WATCH GT v4 selected route', () => {
       })
       expect(remove.ok).toBe(true)
       expect(watch.loadState().workout.rows[0]).toEqual([expect.objectContaining({ done: true })])
-      expect(heldCallbacks).toHaveLength(2)
+      while (heldCallbacks.length) heldCallbacks.shift()()
       await receive.idle()
       expect(S.active.entries[0].sets[0]).toMatchObject({ done: true, w: 52, r: '11' })
       expect(rest).toHaveBeenLastCalledWith(expect.objectContaining({ sid: 'a', leftSec: 60 }))

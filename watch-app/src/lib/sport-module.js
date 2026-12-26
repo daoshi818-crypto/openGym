@@ -91,6 +91,36 @@ export function sportModuleActive() { return !!runtime().sportModule?.active }
 export function sportCalories() { const n = Number(runtime().sportModule?.kcal); return Number.isFinite(n) && n > 0 ? n : null }
 export function sportHeartRate() { const n = Number(runtime().sportModule?.hr); return Number.isFinite(n) && n > 0 ? n : null }
 
+function chartOf(data) {
+  const charts = Array.isArray(data?.normal_chart) ? data.normal_chart : Array.isArray(data?.normalChart) ? data.normalChart : []
+  const chart = charts.find(item => item?.type === 'sport_ui_hr_chart')
+  const source = chart?.array ?? chart?.data ?? chart?.values
+  if (!Array.isArray(source) || !source.length) return null
+  const points = source.map(item => Number(typeof item === 'object' ? (item?.value ?? item?.hr ?? item?.y) : item))
+    .filter(value => Number.isFinite(value) && value > 0).map(Math.round)
+  if (!points.length) return null
+  const count = Math.min(120, points.length)
+  const sampled = count === points.length ? points : Array.from({ length: count }, (_, i) => points[Math.round(i * (points.length - 1) / (count - 1))])
+  return { hrCurve: sampled, hrSampleCount: points.length }
+}
+function zoneData(data, positive) {
+  const section = data?.hr_section_set ?? data?.hrSectionSet ?? data?.hr_section ?? data?.hrSection
+  let bounds = Array.isArray(section) ? section : section && typeof section === 'object'
+    ? Object.keys(section).sort((a, b) => Number(a) - Number(b)).map(key => section[key]) : []
+  bounds = bounds.map(v => Number(typeof v === 'object' ? (v?.min ?? v?.value ?? v?.bound) : v)).filter(v => Number.isFinite(v) && v > 0).slice(0, 5)
+  const names = [
+    ['easy_run', 'warn_up_time'], ['marathon_run', 'fat_burning_time'],
+    ['lactate_threshold_intensity', 'aerobic_time'], ['anaerobic_endurance', 'anaerobic_time'],
+    ['vo2_max_intensity', 'limit_time'],
+  ]
+  const seconds = names.map(keys => {
+    const nested = data?.hr_zone_time ?? data?.hrZoneTime ?? data?.hr_zones ?? data?.hrZones
+    const nestedValue = keys.map(key => nested?.[key]).find(value => value != null)
+    return nestedValue == null ? positive(...keys) : positive(nestedValue)
+  })
+  return bounds.length || seconds.some(v => v != null) ? { bounds, seconds: seconds.map(v => v ?? 0) } : null
+}
+
 export function registerSportModule() {
   const r = runtime()
   r.keepSportAlive = keepSportAlive; r.playSportRemind = playSportRemind
@@ -130,7 +160,7 @@ function removeListeners(s) {
 
 function hasReportMetrics(data) {
   if (!data || typeof data !== 'object') return false
-  return ['average_rate', 'max_rate', 'aerobic_training', 'anaerobic_training', 'aerobic', 'anaerobic', 'aerobicEffect', 'anaerobicEffect', 'recovery_time_hh', 'recovery_time_mm', 'recovery_time', 'recoveryTime', 'recovery_time_sec', 'calorie_str', 'tmp_total_kcal', 'total_kcal', 'kcal', 'calories', 'energy', 'average_hr_str', 'avg_hr', 'avgHr', 'averageHeartRate', 'avg_heart_rate', 'max_hr_str', 'maxHr', 'maxHeartRate', 'max_heart_rate', 'duration', 'durationSec', 'sport_time'].some(k => data[k] != null && data[k] !== '')
+  return ['average_rate', 'max_rate', 'min_hr_str', 'min_rate', 'training_indicator', 'fat_burn_duration', 'fat_burn_percentage', 'fat_burn_effect', 'hr_section_set', 'normal_chart', 'aerobic_training', 'anaerobic_training', 'aerobic', 'anaerobic', 'aerobicEffect', 'anaerobicEffect', 'recovery_time_hh', 'recovery_time_mm', 'recovery_time', 'recoveryTime', 'recovery_time_sec', 'calorie_str', 'tmp_total_kcal', 'total_kcal', 'kcal', 'calories', 'energy', 'average_hr_str', 'avg_hr', 'avgHr', 'averageHeartRate', 'avg_heart_rate', 'max_hr_str', 'maxHr', 'maxHeartRate', 'max_heart_rate', 'duration', 'durationSec', 'sport_time'].some(k => data[k] != null && data[k] !== '')
 }
 
 function clearPendingTimers(pending) {
@@ -147,7 +177,7 @@ function bindSportSession(session, sport) {
   shared.sportModule = session
   const receive = raw => {
     if (shared.sportModule !== session || !session.active) return
-    const data = raw?.data || raw || {}
+      const data = parseReportPayload(raw) || raw || {}
     if (data.eventType && data.eventType !== 'realTimeData') return
     const hr = Number(data.hr ?? data.heartRate ?? data.bpm)
     const kcal = Number(data.clr ?? data.kcal ?? data.calories ?? data.energy ?? data.tmp_total_kcal ?? data.calorie_str)
@@ -279,7 +309,7 @@ export function finishSportModule(options = {}) {
 
   call(s.sport, 'jni_EndSport')
   const summarize = summary => {
-    const data = parseReportPayload(summary) || {}
+      const data = parseReportPayload(summary) || {}
     const num = (...keys) => { for (const k of keys) { const v = Number(data[k]); if (Number.isFinite(v) && v >= 0) return v } return null }
     const positive = (...keys) => {
       for (const key of keys) {
@@ -302,12 +332,18 @@ export function finishSportModule(options = {}) {
       : seconds ? seconds / 60 : recovery > 1440 ? recovery / 60 : recovery
     const estimated = Number(s.estimatedKcal) || 0
     const nativeKcal = num('calorie_str', 'tmp_total_kcal', 'total_kcal', 'kcal', 'calories', 'energy')
+    const curve = chartOf(data)
+    const zones = zoneData(data, positive)
+    const minHr = positive('min_hr_str', 'min_rate', 'minHr', 'minHeartRate', 'min_heart_rate') ?? positive(data.hrChart?.min, data.hrCurve?.min)
     const result = { kcal: nativeKcal > 0 ? nativeKcal : (s.kcal > 0 ? s.kcal : (estimated > 0 ? estimated : nativeKcal)),
       aerobicEffect: effect(positive('aerobic_training', 'aerobic', 'aerobicEffect')),
       anaerobicEffect: effect(positive('anaerobic_training', 'anaerobic', 'anaerobicEffect')),
       recoveryMinutes: Math.round(minutes) || null,
       avgHr: positive('average_hr_str', 'average_rate', 'avg_hr', 'avgHr', 'averageHeartRate', 'avg_heart_rate'),
-      maxHr: positive('max_hr_str', 'max_rate', 'maxHr', 'maxHeartRate', 'max_heart_rate'), duration: num('duration', 'durationSec', 'sport_time') }
+      maxHr: positive('max_hr_str', 'max_rate', 'maxHr', 'maxHeartRate', 'max_heart_rate'), minHr,
+      trainingLoad: positive('training_indicator', 'trainingIndicator', 'training_load', 'trainingLoad'),
+      fatBurnDuration: positive('fat_burn_duration'), fatBurnPercent: positive('fat_burn_percentage'), fatBurnEffect: positive('fat_burn_effect'),
+      duration: num('duration', 'durationSec', 'sport_time'), hrZones: zones, ...(curve ? curve : {}) }
     if (result.kcal == null) result.kcal = s.kcal
     return result
   }

@@ -91,6 +91,23 @@ describe('BlueOS strength sport module', () => {
     expect(records.jni_GetSportReportByTag).toHaveBeenCalledWith(7, 9)
     expect(sportNative.removeListener).toHaveBeenCalledWith('onReceive', callbacks.onReceive)
   })
+  it('extracts bounded GT1 chart and full native report metrics', async () => {
+    const callbacks = {}
+    const nativeSport = { ...native, on: (name, cb) => { callbacks[name] = cb }, jni_GetSportReportSummary: vi.fn(() => null),
+      jni_EndSport: () => setTimeout(() => callbacks.onReport({ id: 88, startTime: 22 }), 1) }
+    const report = { jni_GetSportReportByTag: vi.fn(() => ({ normal_chart: [{ type: 'sport_ui_hr_chart', array: Array.from({ length: 240 }, (_, i) => 80 + i % 80) }],
+      data: JSON.stringify({ min_hr_str: '61', aerobic_training: 4, training_indicator: 77, recovery_time_hh: 1, recovery_time_mm: 5,
+        hr_section_set: [90, 110, 130, 150, 170], easy_run: 10, marathon_run: 20, lactate_threshold_intensity: 30,
+        anaerobic_endurance: 40, vo2_max_intensity: 50, fat_burn_duration: 12, fat_burn_percentage: 34, fat_burn_effect: 2 }) })) }
+    globalThis.requireModule = key => ({ SPORT_MODULE: nativeSport, SPORT_REPORT_MODULE: report })[key]
+    const sport = await import('../../../watch-app/src/lib/sport-module.js?full-gt1')
+    sport.startSportModule({ active: true, sid: 'full' })
+    const result = await sport.finishSportModule()
+    expect(result).toMatchObject({ minHr: 61, aerobicEffect: 0.4, trainingLoad: 77, recoveryMinutes: 65,
+      hrSampleCount: 240, hrZones: { bounds: [90, 110, 130, 150, 170], seconds: [10, 20, 30, 40, 50] },
+      fatBurnDuration: 12, fatBurnPercent: 34, fatBurnEffect: 2 })
+    expect(result.hrCurve).toHaveLength(120)
+  })
   it('aborts discarded sessions and makes badge open and close idempotent', async () => {
     vi.clearAllMocks()
     const nativeSport = { ...native, jni_GetSportReportSummary: vi.fn(() => ({ kcal: 0 })) }

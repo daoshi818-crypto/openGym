@@ -1473,7 +1473,7 @@ const pageDefinition = {
     this.setRestScreenLock(this.holdActive)
     const phoneLedV4 = s.protocolVersion === 4 && s.sessionOrigin === 'phone' && s.phoneSession?.sid === s.sid
     // Legacy sessions carry the saved row values with the completion event.
-    this.emitEvent({ t: 'set', sid: s.sid, ex: exIdx, set: setIdx + 1, at: row.at, rest: restOf(s),
+    this.emitEvent({ t: 'set', sid: s.sid, ex: exIdx, set: setIdx + 1, at: row.at, ...(row.hr ? { hr: row.hr } : {}), rest: restOf(s),
       ...(phoneLedV4 ? {} : { weight: String(row.w ?? ''), reps: String(row.r ?? '') }) })
     // Keep the completion first in the durable replay batch; later rows have their own IDs.
     if (cascaded.length && (s.sessionOrigin === 'phone' || s.sessionOrigin === 'watch')) {

@@ -1005,8 +1005,9 @@ describe('watch business message boundary', () => {
       expect(workout.keypadOn).toBe(true)
       workout.numberKey('7'); workout.numberKey('0'); workout.saveNumberKeypad()
       await workout.flushNumberDraft()
-      expect(callbacks).toHaveLength(8)
-      expect(shared.rpc.liveQueue).toHaveLength(4)
+      // V4.1 zero-queue single-slot mailbox: strictly 1 packet in flight at a time, remaining keyed dirty slots drain sequentially.
+      expect(callbacks).toHaveLength(1)
+      expect(shared.rpc.liveDirty.size).toBe(11)
       while (callbacks.length) callbacks.shift()()
       const expected = rows.map((row, i) => i === 1 || i === 4 ? row.w : '70')
       expect(sessions.loadState().workout.rows[0].map(row => row.w)).toEqual(expected)

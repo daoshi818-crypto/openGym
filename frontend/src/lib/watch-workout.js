@@ -93,7 +93,7 @@ export function watchWorkoutDTOOf(workout, sid, requestId) {
       if (!id(setId) || sets.has(setId)) return null
       sets.add(setId)
       return { setId, weight: row.w ?? row.weight ?? ex.weight ?? '', reps: String(row.r ?? row.reps ?? ex.reps ?? ''),
-        ...(row.done ? { done: true, at: row.at || 0 } : {}),
+        ...(row.done ? { done: true, at: row.at || 0, ...(Number.isFinite(row.hr) && row.hr > 0 ? { hr: Math.round(row.hr) } : {}) } : {}),
         ...(row.side === 'L' || row.side === 'R' ? { side: row.side } : {}),
         ...(row.warmup === true ? { warmup: true } : {}),
         ...(row.rpe != null ? { rpe: row.rpe } : {}), ...(row.rir != null ? { rir: row.rir } : {}),
@@ -128,6 +128,7 @@ export function watchSnapshotOf(S, timer, now = Date.now()) {
     const side = r.side === 'L' || r.side === 'R' ? r.side : (isSideSet(r) ? (!r.sides?.L?.done ? 'L' : !r.sides?.R?.done ? 'R' : 'L') : '')
     return {
       setId: r.setId, w: r.w ?? '', r: r.sec ?? r.reps ?? r.r ?? '', done: !!r.done, at: r.at || 0,
+      ...(Number.isFinite(r.hr) && r.hr > 0 ? { hr: Math.round(r.hr) } : {}),
       ...(side ? { side } : {}),
       // 评分与它的独立版本一起进快照：缺字段 ≠ 清除，清除由版本号表达。
       ...(r.rpe != null ? { rpe: r.rpe } : {}), ...(r.rir != null ? { rir: r.rir } : {}),

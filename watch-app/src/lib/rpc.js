@@ -202,21 +202,23 @@ function parseMessage(data) {
 
 function sendHello(requestSync = false) {
   const s = loadState('rpc')
-  rpcState().lastHelloAt = Date.now()
+  rpcState().lastHelloAt = Date.now(); rpcState().helloSentAt = rpcState().lastHelloAt
   rpcState().installationId ||= allocateEventIdentity('', 'link').installationId
   sendControl({
     t: 'hello', ...(requestSync ? { requestSync: true } : {}),
     linkEpoch: rpcState().linkEpoch || (rpcState().linkEpoch = Date.now().toString(36) + ':' + Math.random().toString(36).slice(2, 10)),
     installationId: rpcState().installationId,
-    helloId: rpcState().linkEpoch, watchVersion: WATCH_VERSION, protocolVersion: 4, stableIds: true,
+    helloId: rpcState().linkEpoch, watchVersion: WATCH_VERSION, protocolVersion: 4, v41: true, watchTs: rpcState().helloSentAt, stableIds: true,
     capabilities: { stateSnapshot: true, sessionConflict: true, inlineSnapshots: true, deviceSelection: true, snapshotGenerations: true, narrowDependencies: true, causalFrontier: true, sessionPresence: true, durableCommit: true, snapshotChunks: true, deltas: true, dependencyEvents: true, selectiveChunkAck: true, persistentTransfers: true, commandReceipts: true, watchEventChunks: true },
     receipts: true,
     sid: s.sid || '',
+    stateHash: s.active ? v4StateHash(s) : '',
     rev: s.rev || 0,
     commitRev: s.commitRev || 0, sessionEpoch: s.sid || '',
     pending: rpcState().outbox.length,
     active: !!s.active,
     pendingStart: !!s.pendingStart,
+    hasPendingReport: (readStored('pending_reports_v1') || []).length > 0,
   })
 }
 
@@ -224,6 +226,15 @@ function requestPhoneSync(r, gap) {
   if (r.lastSyncHelloAt != null && Date.now() - r.lastSyncHelloAt < gap) return
   r.lastSyncHelloAt = Date.now()
   sendHello(true)
+}
+
+function sendPendingReportIfIdle() {
+  const state = loadState('rpc')
+  if (state?.active || !isPhoneConnected()) return false
+  const pending = readStored('pending_reports_v1')
+  const item = Array.isArray(pending) ? pending[0] : null
+  if (!item?.sid || !item.report) return false
+  return sendControl({ t: 'SESSION_REPORT', sid: item.sid, report: item.report, protocolVersion: 4, v41: true })
 }
 
 export function kickConnection({ resetBackoff = false, requestSync = false } = {}) {
@@ -239,7 +250,7 @@ function resetPeer(r) {
   cancelAppTimeout(r.errorProbeTimer); r.errorProbeTimer = null
   runtime().phoneSessionPresence = null
   r.peerProtocol = 0; r.v4Ready = false; r.linkEpoch = ''; r.ackEpoch = ''
-  r.controls = []; r.transfers = {}; r.phoneSnapshotProof = null; r.lastPhoneAt = 0; r.liveQueue = []
+  r.controls = []; r.transfers = {}; r.phoneSnapshotProof = null; r.lastPhoneAt = 0; r.liveDirty = new Map(); r.liveSending = false
   for (const token of r.liveInFlight || []) cancelAppTimeout(token.timer)
   r.liveInFlight?.clear()
   for (const timer of r.liveRetryTimers || []) cancelAppTimeout(timer)
@@ -867,6 +878,7 @@ export function startServer(h) {
       if (msg.protocolVersion >= 4 || msg.linkEpoch != null || r.ackEpoch) {
         if (!epoch || msg.linkEpoch !== epoch || msg.protocolVersion < 4) return
         r.ackEpoch = epoch
+        if (msg.v41 === true && msg.capabilities?.stateSnapshot === true) r.v4Ready = true
       } else {
         try { if (loadState('rpc').protocolVersion === 4) return }
         catch (error) { trace('hello_session_read_failed', msg, error); return }
@@ -874,7 +886,19 @@ export function startServer(h) {
       r.peerProtocol = msg.protocolVersion >= 4 ? 4 : msg.protocolVersion >= 3 ? 3 : 2
       r.peerCapabilities = msg.capabilities || {}
       r.lastPhoneAt = Date.now()
+      if (Number.isFinite(msg.phoneTs) && Number.isFinite(r.helloSentAt)) {
+        r.clockOffsetMs = msg.phoneTs - Math.round((r.helloSentAt + Date.now()) / 2)
+        runtime().clockOffsetMs = r.clockOffsetMs
+      }
+      if (msg.todayRoutine && typeof msg.todayRoutine === 'object') runtime().todayRoutine = msg.todayRoutine
+      else runtime().todayRoutine = null
+      sendPendingReportIfIdle()
       serial(resumePhoneConflict); replayPendingEvents(); flush(); return
+    }
+    if (msg.t === 'REPORT_ACK' && msg.protocolVersion === 4 && msg.sid) {
+      writeStoredAtomic('pending_reports_v1', list => (Array.isArray(list) ? list : []).filter(item => item?.sid !== msg.sid))
+        .then(() => sendPendingReportIfIdle()).catch(() => {})
+      return
     }
     const v4Chunk = msg.t === 'sync_chunk' && /^(start|syncv4):/.test(msg.transferId || '')
     const v4SessionMessage = msg.phoneLed === true || legacyPhoneEditTypes.has(msg.t) ||
@@ -1329,8 +1353,6 @@ export function sendControl(obj) {
   return true
 }
 
-const V4_LIVE_IN_FLIGHT_LIMIT = 8
-const V4_LIVE_QUEUE_LIMIT = 512 // Two fields per row, plus completion and timer events.
 const V4_LIVE_RETRY_DELAYS = [700, 1600]
 
 function v4CanSend(r, msg) {
@@ -1349,8 +1371,6 @@ function liveFailure(r, msg) {
 
 function enqueueV4Live(r, msg, attempt = 0) {
   if (!v4CanSend(r, msg)) return false
-  const queue = r.liveQueue ||= []
-  if (queue.length >= V4_LIVE_QUEUE_LIMIT) { liveFailure(r, msg); return false }
   if (attempt === 0) {
     const state = loadState('rpc')
     const storedRev = state.sid === msg.sid ? Number(state.rev) || 0 : 0
@@ -1359,23 +1379,29 @@ function enqueueV4Live(r, msg, attempt = 0) {
     r.liveRevision = Math.max(storedRev, liveRev, Number(msg.rev) || 0) + 1
     msg = { ...msg, rev: r.liveRevision }
   }
-  queue.push({ msg, attempt })
+  // Terminal session_close preempts any ordinary in-flight edit immediately so finish is never blocked.
+  if (msg.t === 'session_close') {
+    if (r.liveDirty) {
+      for (const [k, v] of r.liveDirty.entries()) if (v?.msg?.sid === msg.sid) r.liveDirty.delete(k)
+    }
+    dispatchV4Live(r, msg, attempt, r.liveInFlight ||= new Set())
+    return true
+  }
+  const slot = [msg.sid, msg.setId || `${msg.ex ?? ''}:${msg.set ?? ''}`, msg.t].join('|')
+  r.liveDirty ||= new Map()
+  r.liveDirty.set(slot, { msg, attempt })
   drainV4Live(r)
   return true
 }
 
-// A connection-local FIFO feeds the native SDK. SDK receipts free slots, but
-// never turn pending cascade frames into durable work for a future connection.
+// One packet is sent at a time. Repeated edits replace their keyed dirty value.
 function drainV4Live(r) {
-  if (r.drainingLive) return
-  r.drainingLive = true
-  try {
-    const inFlight = r.liveInFlight ||= new Set()
-    while (r.liveQueue?.length && inFlight.size < V4_LIVE_IN_FLIGHT_LIMIT) {
-      const { msg, attempt } = r.liveQueue.shift()
-      if (v4CanSend(r, msg)) dispatchV4Live(r, msg, attempt, inFlight)
-    }
-  } finally { r.drainingLive = false }
+  if (r.liveSending || !r.liveDirty?.size) return
+  const [slot, value] = r.liveDirty.entries().next().value
+  r.liveDirty.delete(slot)
+  if (!v4CanSend(r, value.msg)) { drainV4Live(r); return }
+  r.liveSending = true
+  dispatchV4Live(r, value.msg, value.attempt, r.liveInFlight ||= new Set())
 }
 
 function dispatchV4Live(r, msg, attempt, inFlight) {
@@ -1385,6 +1411,7 @@ function dispatchV4Live(r, msg, attempt, inFlight) {
   inFlight.add(token)
   const complete = (stage, error, code) => {
     if (!inFlight.delete(token)) return
+    r.liveSending = false
     cancelAppTimeout(token.timer)
     trace(prefix + '_send_' + stage, msg, error, code, { bytes })
     if (stage !== 'success' && v4CanSend(r, msg)) {
