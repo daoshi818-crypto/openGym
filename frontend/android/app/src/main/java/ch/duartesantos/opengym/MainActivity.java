@@ -30,6 +30,19 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(WatchRpcPlugin.class);
         super.onCreate(savedInstanceState);
         passSystemBarsToPage();
+        stopOverscrollStretch();
+        hideScrollbars();
+    }
+
+    private void stopOverscrollStretch() {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        getBridge().getWebView().setOverScrollMode(View.OVER_SCROLL_NEVER);
+    }
+
+    private void hideScrollbars() {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        getBridge().getWebView().setVerticalScrollBarEnabled(false);
+        getBridge().getWebView().setHorizontalScrollBarEnabled(false);
     }
 
     /**
@@ -65,6 +78,8 @@ public class MainActivity extends BridgeActivity {
         bridge.addWebViewListener(new WebViewListener() {
             @Override
             public void onPageLoaded(WebView view) {
+                barTop = -1;
+                barBottom = -1;
                 applyBars(view);
                 view.evaluateJavascript(keyboardScript(keyboard), null);
             }

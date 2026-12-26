@@ -68,23 +68,35 @@ const REMOTE_FILE = 'opengym-remote.json'
 
 // Small JSON files in the app's private data directory, for device facts that must not ride
 // in S (which syncs and exports): the pairing, and how the Coach runs on this phone.
+const nextOf = name => name.replace(/(\.json)?$/, '.next.json')
 export async function readJsonFile(name, { strict = false } = {}) {
   try {
     const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem')
-    const r = await Filesystem.readFile({ path: name, directory: Directory.Data, encoding: Encoding.UTF8 })
-    return JSON.parse(r.data)
-  } catch (e) {
-    if (strict && !/does not exist|not found|no such file|ENOENT|OS-PLUG-FILE-0008/i.test(String(e?.message || e))) throw e
-    return null
-  }
+    const read = async path => {
+      try { return JSON.parse((await Filesystem.readFile({ path, directory: Directory.Data, encoding: Encoding.UTF8 })).data) } catch (e) {
+        if (strict && !/does not exist|not found|no such file|ENOENT|OS-PLUG-FILE-0008/i.test(String(e?.message || e))) throw e
+        return null
+      }
+    }
+    const main = await read(name)
+    if (main != null) return main
+    return typeof Filesystem.rename === 'function' ? await read(nextOf(name)) : null
+  } catch (e) { if (strict) throw e; return null }
 }
 export async function writeJsonFile(name, data, { strict = false } = {}) {
   try {
     const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem')
-    await Filesystem.writeFile({ path: name, directory: Directory.Data, data: JSON.stringify(data), encoding: Encoding.UTF8 })
+    const text = JSON.stringify(data)
+    if (typeof Filesystem.rename === 'function') {
+      try {
+        await Filesystem.writeFile({ path: nextOf(name), directory: Directory.Data, data: text, encoding: Encoding.UTF8 })
+        await Filesystem.rename({ from: nextOf(name), to: name, directory: Directory.Data, toDirectory: Directory.Data })
+        return
+      } catch (e) { /* direct write keeps compatibility with providers that reject rename */ }
+    }
+    await Filesystem.writeFile({ path: name, directory: Directory.Data, data: text, encoding: Encoding.UTF8 })
   } catch (e) { if (strict) throw e }
 }
-
 export async function loadRemoteFile() {
   try {
     const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem')

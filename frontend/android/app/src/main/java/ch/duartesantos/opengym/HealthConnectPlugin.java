@@ -167,14 +167,59 @@ public class HealthConnectPlugin extends Plugin {
         worker.execute(() -> {
             try {
                 long version = System.currentTimeMillis();
-                List<Record> records = new ArrayList<>();
-                for (int i = 0; i < sessions.length(); i++) records.add(session(sessions.getJSONObject(i), version));
-                for (int i = 0; i < weights.length(); i++) records.add(weight(weights.getJSONObject(i), version));
-                for (int from = 0; from < records.size(); from += CHUNK) {
-                    List<Record> part = records.subList(from, Math.min(records.size(), from + CHUNK));
-                    BuildersKt.runBlocking(EmptyCoroutineContext.INSTANCE, (scope, cont) -> client().insertRecords(part, cont));
+                JSArray skipped = new JSArray();
+                JSArray failed = new JSArray();
+                for (int i = 0; i < sessions.length(); i++) {
+                    org.json.JSONObject value;
+                    String id = "";
+                    try {
+                        value = sessions.getJSONObject(i);
+                        id = value.optString("id", "");
+                        long start = value.optLong("start", 0), end = value.optLong("end", 0);
+                        long now = System.currentTimeMillis();
+                        if (id.isEmpty() || start < 978307200000L || end <= start || end - start > 604800000L
+                                || end > now + 86400000L) {
+                            skipped.put(id);
+                            continue;
+                        }
+                        Record record = session(value, version);
+                        BuildersKt.runBlocking(EmptyCoroutineContext.INSTANCE,
+                                (scope, cont) -> client().insertRecords(Collections.singletonList(record), cont));
+                    } catch (SecurityException e) {
+                        throw e;
+                    } catch (Exception e) {
+                        (id.isEmpty() ? skipped : failed).put(id);
+                    } catch (LinkageError e) {
+                        (id.isEmpty() ? skipped : failed).put(id);
+                    }
                 }
-                call.resolve();
+                for (int i = 0; i < weights.length(); i++) {
+                    String id = "";
+                    try {
+                        org.json.JSONObject value = weights.getJSONObject(i);
+                        id = value.optString("id", "");
+                        long time = value.optLong("time", 0);
+                        double kg = value.optDouble("kg", Double.NaN);
+                        if (id.isEmpty() || time < 978307200000L || time > System.currentTimeMillis() + 86400000L
+                                || !(kg > 0 && kg < 1000) || Double.isInfinite(kg)) {
+                            skipped.put(id);
+                            continue;
+                        }
+                        Record record = weight(value, version);
+                        BuildersKt.runBlocking(EmptyCoroutineContext.INSTANCE,
+                                (scope, cont) -> client().insertRecords(Collections.singletonList(record), cont));
+                    } catch (SecurityException e) {
+                        throw e;
+                    } catch (Exception e) {
+                        (id.isEmpty() ? skipped : failed).put(id);
+                    } catch (LinkageError e) {
+                        (id.isEmpty() ? skipped : failed).put(id);
+                    }
+                }
+                JSObject result = new JSObject();
+                result.put("skipped", skipped);
+                result.put("failed", failed);
+                call.resolve(result);
             } catch (SecurityException e) {
                 call.reject(e.getMessage(), "permission");
             } catch (Exception e) {

@@ -2683,4 +2683,5 @@ export default {
   "hours": "小时",
   "steps": "步",
   "steps/min": "步/分钟",
+  "This phone has no print service. Turn one on in its settings and try again.": "这台手机没有打印服务。在设置里打开一个再试一次。",
 }

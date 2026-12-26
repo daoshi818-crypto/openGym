@@ -203,10 +203,12 @@ export function buzzAsAlarm(pattern) {
 // The end tone through the native side, which ducks music for it (a page cannot). Resolves true
 // once it was handed over, false anywhere it cannot (the web, iOS, a failed call) for the caller
 // to play the page's own chime instead. Never resolves with the plugin itself — see restPlugin.
-export function toneNative(kind) {
+export function toneNative(kind, { at = 0, onSilent = false } = {}) {
   if (!MOBILE) return Promise.resolve(false)
+  const args = { kind: String(kind || 'chime'), onSilent: onSilent === true }
+  if (Number.isFinite(at) && at > 0) args.at = Math.round(at)
   return restPlugin()
-    .then(plugin => (plugin ? plugin.RestAlert.tone({ kind: String(kind || 'chime') }).then(() => true) : false))
+    .then(plugin => (plugin ? plugin.RestAlert.tone(args).then(() => true) : false))
     .catch(() => false)
 }
 

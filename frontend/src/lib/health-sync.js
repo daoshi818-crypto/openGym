@@ -32,7 +32,8 @@ let cached = null
 export async function loadHealth() {
   if (cached) return cached
   const f = await readJsonFile(HEALTH_FILE)
-  cached = f && typeof f === 'object' ? { ...OFF, ...f, written: f.written && typeof f.written === 'object' ? f.written : {} } : { ...OFF }
+  if (!f || typeof f !== 'object' || Array.isArray(f)) return { ...OFF }
+  cached = { ...OFF, ...f, written: f.written && typeof f.written === 'object' && !Array.isArray(f.written) ? f.written : {} }
   return cached
 }
 const saveHealth = h => { cached = h; return writeJsonFile(HEALTH_FILE, h) }
@@ -54,6 +55,10 @@ export async function openHealthConnect() {
 }
 
 const nameOf = e => (EXIDX[e.id] ? exerciseNameFor(EXIDX[e.id]) : (e.n || e.id))
+
+// Imported workout IDs are content hashes prefixed with "iw". Their source app may already have
+// written them to Health Connect, so omit them here. planSync then removes any older openGym copy.
+const importedWorkout = w => w?.src === 'import' || /^iw[0-9a-z]+$/.test(String(w?.id || ''))
 
 // One sync at a time. A change that comes in while one runs is not lost: the running one is
 // followed by a single further pass with the newest state.
@@ -95,7 +100,10 @@ export function syncHealth(S) {
 async function syncOnce(S, h) {
   const p = await plugin()
   if (!p) return h
-  const plan = planSync(healthRecords(S, { nameOf, speedUnit: speedUnitOf(S) }), h.written)
+  const records = healthRecords(S, { nameOf, speedUnit: speedUnitOf(S) })
+  const importedIds = new Set((S?.workouts || []).filter(importedWorkout).map(w => `opengym-w-${w.id}`))
+  records.sessions = records.sessions.filter(record => !importedIds.has(record.id))
+  const plan = planSync(records, h.written)
   const nothing = !plan.sessions.length && !plan.weights.length && !plan.remove.sessions.length && !plan.remove.weights.length
   if (nothing) {
     if (!h.error) return h
@@ -172,9 +180,12 @@ export function initHealthSync(getState) {
   if (!MOBILE || started) return
   started = true
   import('@capacitor/app').then(({ App }) => {
-    App.addListener('appStateChange', ({ isActive }) => { if (isActive) syncHealth(getState()).catch(() => {}) })
+    App.addListener('appStateChange', ({ isActive }) => {
+      if (!isActive) return
+      ;(cached ? Promise.resolve() : loadHealth()).then(() => syncHealth(getState())).catch(() => {})
+    })
   }).catch(() => {})
   // Once at launch, for a workout finished just before the app was closed. Reading the file here
   // also settles whether it is on, which the saves wait for (syncHealth).
-  setTimeout(() => loadHealth().then(() => syncHealth(getState())).catch(() => {}), 3000)
+  setTimeout(() => loadHealth().then(h => { if (cached) return syncHealth(getState()); return h }).catch(() => {}), 3000)
 }
