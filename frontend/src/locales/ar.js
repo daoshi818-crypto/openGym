@@ -1,5 +1,16 @@
 // Arabic UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "الأرشيف",
+  "Folder": "مجلد",
+  "Folder name": "اسم المجلد",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "جمّع الروتينات حسب المرحلة أو الهدف. ضع القديمة في الأرشيف، فهو يبقى مطويًا.",
+  "No folder": "بلا مجلد",
+  "Routine from a past workout": "روتين من تمرين سابق",
+  "From a past workout": "من تمرين سابق",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "اختر تمرينًا قمت به، والمستورد أيضًا. تصبح تمارينه ومجموعاته روتينًا يمكنك تعديله.",
+  "That workout has no exercises to copy.": "لا يحتوي هذا التمرين على تمارين لنسخها.",
+  "Saved as a routine. Your workout stays as it was.": "حُفظ كروتين. يبقى تمرينك كما كان.",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "لا شيء مسجّل بعد. تمرّن مرة أو استورد سجلك وسيظهر هنا.",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "تُنقل التكرارات المسجّلة في آخر مرة في هذا الروتين، ومعها مجموعات الإحماء التي ضبطتها بنفسك. وعند إيقاف التدرّج، الوزن أيضًا.",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "تُضاف قبل مجموعات العمل ولا تُحتسب في الحجم أو الأرقام القياسية أو التقدّم. في جهاز المساعدة، تحمل كل مجموعة مساعدة أكبر من مجموعة العمل وتتناقص تدريجيًا نحوها، ويمكنك تعديل أي منها أثناء التمرين.",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "تُضاف قبل مجموعات العمل. تُحتسب في حجمك (الإعدادات)، لكنها لا تُحتسب في الأرقام القياسية أو التدرج. في جهاز المساعدة، تحمل كل مجموعة مساعدة أكبر من مجموعة العمل وتتناقص تدريجيًا نحوها، ويمكنك تعديل أي منها أثناء الجلسة.",

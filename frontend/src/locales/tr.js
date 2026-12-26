@@ -1,5 +1,16 @@
 // Turkish UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "Arşiv",
+  "Folder": "Klasör",
+  "Folder name": "Klasör adı",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "Rutinleri bloğa ya da hedefe göre grupla. Eskileri Arşiv’e koy, o kapalı kalır.",
+  "No folder": "Klasör yok",
+  "Routine from a past workout": "Geçmiş bir antrenmandan rutin",
+  "From a past workout": "Geçmiş bir antrenmandan",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "Yaptığın birini seç, içe aktarılanlar da olur. Egzersizleri ve setleri düzenleyebileceğin bir rutin olur.",
+  "That workout has no exercises to copy.": "Bu antrenmanda kopyalanacak egzersiz yok.",
+  "Saved as a routine. Your workout stays as it was.": "Rutin olarak kaydedildi. Antrenmanın olduğu gibi duruyor.",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "Henüz kayıt yok. Bir kez antrenman yap ya da geçmişini içe aktar, burada görünsün.",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "O rutinde geçen sefer kaydettiğin tekrarlar ve kendin ayarladığın ısınma setleri aktarılır. İlerleme kapalıysa ağırlık da.",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "Çalışma setlerinden önce eklenir; hacme, rekorlara ve ilerlemeye sayılmaz. Destekli makinede her biri çalışma setinden daha fazla destek sağlar ve ona doğru kademeli olarak azalır; antrenman sırasında hepsini yine değiştirebilirsin.",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "Çalışma setlerinden önce eklenir. Hacmine sayılır (Ayarlar), ama rekor ve ilerlemeye sayılmaz. Destekli makinede her biri çalışma setinden daha fazla destek sağlar ve ona doğru kademeli olarak azalır; antrenman sırasında hâlâ istediğini değiştirebilirsin.",

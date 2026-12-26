@@ -1,4 +1,6 @@
 import { coachAvailable } from '../lib/coach.js'
+import { isFavRoutine, toggleFavRoutine } from '../lib/routine-favs.js'
+import { RoutineFolderRow } from '../components/RoutineFolder.jsx'
 import { DEMO } from '../lib/demo.js'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useEffect } from 'react'
@@ -218,6 +220,10 @@ export default function RoutineEdit() {
         <input className="input" defaultValue={r.name} style={{ fontWeight: 600, fontSize: 20, letterSpacing: '-.021em' }}
           onChange={e => update(s => { s.routines.find(x => x.id === id).name = e.target.value.trim() || t('Routine') })} />
       </div>
+      <button className={'iconbtn fav-btn' + (isFavRoutine(r) ? ' on' : '')} aria-pressed={isFavRoutine(r)} data-routine-fav
+        aria-label={isFavRoutine(r) ? t('Remove from favourites') : t('Add to favourites')}
+        onClick={() => { let on = false; update(s => { on = toggleFavRoutine(s, id) }); toast(on ? t('Starred. It leads your routines now.') : t('No longer a favourite.')) }}>
+        <Icon name={isFavRoutine(r) ? 'starFill' : 'star'} /></button>
       <button className="iconbtn" aria-label={t('Pick an icon')} onClick={() => glyphPicker(r.emoji, g => update(s => { s.routines.find(x => x.id === id).emoji = g }))}><Icon name={glyphOf(r.emoji)} /></button>
     </div>
 
@@ -230,6 +236,7 @@ export default function RoutineEdit() {
       <SelectRow icon="chartLine" title={t('Progression')} sheetTitle={t('Progression')}
         value={r.prog || 'linear'} onChange={v => update(s => { s.routines.find(x => x.id === id).prog = v })}
         options={POLICIES_FOR.reps.map(p => ({ value: p, label: t(POLICY_NAME[p]), subtitle: t(POLICY_DESC[p]) }))} />
+      <RoutineFolderRow r={r} />
       {/* Two controls that read alike and are not (issue #294). Progression picks how this
           routine's own targets move, and "No automatic progression" keeps them where they are.
           This switch decides whether the routine's workouts count at all: a deload routine's

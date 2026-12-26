@@ -1,5 +1,16 @@
 // Polish UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "Archiwum",
+  "Folder": "Folder",
+  "Folder name": "Nazwa folderu",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "Grupuj rutyny według bloku lub celu. Stare wrzuć do Archiwum, które zostaje zwinięte.",
+  "No folder": "Bez folderu",
+  "Routine from a past workout": "Rutyna z wcześniejszego treningu",
+  "From a past workout": "Z wcześniejszego treningu",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "Wybierz trening, który zrobiłeś, także zaimportowany. Jego ćwiczenia i serie staną się rutyną do poprawienia.",
+  "That workout has no exercises to copy.": "Ten trening nie ma ćwiczeń do skopiowania.",
+  "Saved as a routine. Your workout stays as it was.": "Zapisano jako rutynę. Twój trening zostaje bez zmian.",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "Jeszcze nic nie zapisano. Zrób jeden trening albo zaimportuj historię, a pojawi się tutaj.",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "Powtórzenia z ostatniego razu w tej rutynie są przenoszone, razem z rozgrzewkami ustawionymi przez ciebie. Przy wyłączonej progresji także ciężar.",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "Dodawane przed seriami roboczymi i niewliczane do objętości, rekordów ani progresji. Na maszynie z asystą każda ma więcej pomocy niż seria robocza i stopniowo się do niej zbliża, a w trakcie treningu możesz zmienić każdą z nich.",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "Dodawane przed seriami roboczymi. Liczą się do Twojej objętości (Ustawienia), ale nie do rekordów i progresji. Na maszynie z asystą każda ma więcej pomocy niż seria robocza i stopniowo się do niej zbliża, a w trakcie treningu nadal możesz każdą zmienić.",

@@ -1,5 +1,16 @@
 // German UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "Archiv",
+  "Folder": "Ordner",
+  "Folder name": "Ordnername",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "Ordne Routinen nach Block oder Ziel. Alte kommen ins Archiv, das bleibt zugeklappt.",
+  "No folder": "Kein Ordner",
+  "Routine from a past workout": "Routine aus einem früheren Training",
+  "From a past workout": "Aus einem früheren Training",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "Such dir eins aus, importierte zählen auch. Seine Übungen und Sätze werden eine Routine, die du anpassen kannst.",
+  "That workout has no exercises to copy.": "Dieses Training hat keine Übungen zum Kopieren.",
+  "Saved as a routine. Your workout stays as it was.": "Als Routine gespeichert. Dein Training bleibt, wie es war.",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "Noch nichts eingetragen. Trainier einmal oder importier deinen Verlauf, dann steht es hier.",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "Die Wiederholungen der letzten Einheit dieser Routine werden übernommen, dazu die Aufwärmsätze, die du selbst eingerichtet hast. Bei ausgeschalteter Progression auch das Gewicht.",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "Kommen vor deine Arbeitssätze und zählen nicht für Volumen, Rekorde und Progression. An einer Assistenzmaschine hat jeder mehr Unterstützung als der Arbeitssatz und nähert sich ihm schrittweise an, und im Training kannst du jeden davon trotzdem ändern.",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "Kommen vor deine Arbeitssätze. Sie zählen in dein Volumen (Einstellungen), aber nicht für Rekorde und Progression. An einer Assistenzmaschine hat jeder mehr Unterstützung als der Arbeitssatz und nähert sich ihm schrittweise an, und im Training kannst du jeden davon trotzdem ändern.",

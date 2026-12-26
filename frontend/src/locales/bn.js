@@ -1,5 +1,16 @@
 // Bengali UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "আর্কাইভ",
+  "Folder": "ফোল্ডার",
+  "Folder name": "ফোল্ডারের নাম",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "রুটিনগুলো ব্লক বা লক্ষ্য অনুযায়ী সাজান। পুরোনোগুলো আর্কাইভে রাখুন, সেটা গুটানো থাকে।",
+  "No folder": "কোনো ফোল্ডার নেই",
+  "Routine from a past workout": "আগের ওয়ার্কআউট থেকে রুটিন",
+  "From a past workout": "আগের ওয়ার্কআউট থেকে",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "আপনার করা একটা বেছে নিন, ইমপোর্ট করাগুলোও চলবে। তার এক্সারসাইজ আর সেট একটা রুটিন হয়ে যাবে, যা আপনি বদলাতে পারবেন।",
+  "That workout has no exercises to copy.": "ওই ওয়ার্কআউটে কপি করার মতো কোনো এক্সারসাইজ নেই।",
+  "Saved as a routine. Your workout stays as it was.": "রুটিন হিসেবে সেভ হয়েছে। আপনার ওয়ার্কআউট যেমন ছিল তেমনই আছে।",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "এখনও কিছু লগ হয়নি। একবার ট্রেন করুন বা হিস্টরি ইমপোর্ট করুন, তারপর এখানে দেখাবে।",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "ওই রুটিনে গতবার লগ করা রেপ, আর আপনার নিজের সেট করা ওয়ার্ম-আপ। প্রগ্রেশন বন্ধ থাকলে ওজনও।",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "ওয়ার্কিং সেটের আগে যোগ হয় এবং ভলিউম, রেকর্ড ও প্রগ্রেশনে গণ্য হয় না। অ্যাসিস্টেড মেশিনে প্রতিটি সেটে ওয়ার্কিং সেটের চেয়ে বেশি সহায়তা থাকে এবং ধীরে ধীরে সেটির দিকে কমে আসে, আর ওয়ার্কআউটের মাঝেও যেকোনোটি বদলাতে পারো।",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "ওয়ার্ক সেটের আগে যোগ হয়। আপনার ভলিউমে গোনা হয় (সেটিংস), কিন্তু রেকর্ড আর প্রগ্রেশনে নয়। অ্যাসিস্টেড মেশিনে প্রতিটি সেটে ওয়ার্ক সেটের চেয়ে বেশি সহায়তা থাকে এবং ধীরে ধীরে সেটির দিকে কমে আসে, আর সেশনের মাঝেও যেকোনোটা বদলাতে পারবেন।",

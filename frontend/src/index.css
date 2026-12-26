@@ -2797,6 +2797,22 @@ body.totop-on.resting #app{padding-bottom:calc(232px + var(--sab))}
 .wr-home{position:relative;overflow:hidden;background:var(--surface);background:linear-gradient(135deg,color-mix(in srgb,var(--acc) 24%,var(--surface)),var(--surface) 72%)}
 .wr-home>.btn{margin-top:12px}
 .stp .val .stp-word{font-weight:600;min-width:2.5em;text-align:center;display:inline-block}
+/* Plan: routines in folders (Q11) & favourites (#327) */
+.folder-chips{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 16px}
+.folder-chips .chip{background:var(--surface-2);color:var(--label-2);text-transform:none;min-height:36px}
+.folder-chips .chip.on{background:color-mix(in srgb,var(--acc) 20%,transparent);color:var(--acc);font-weight:500}
+.plan-folder{display:flex;align-items:center;gap:10px;width:100%;padding:14px 4px 8px;color:var(--label-2);text-align:start;font-size:var(--fs-subhead);font-weight:600}
+.plan-folder .icn{flex:none}
+.plan-folder .grow{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--label)}
+.plan-folder .n{font-weight:400;font-variant-numeric:tabular-nums}
+.plan-folder .chev{transition:transform var(--fast) var(--ease)}
+.plan-folder[aria-expanded="true"] .chev{transform:rotate(90deg)}
+.plan-folder.is-static{padding-inline:4px;cursor:default}
+[dir="rtl"] .plan-folder[aria-expanded="false"] .chev{transform:rotate(180deg)}
+@media (prefers-reduced-motion:reduce){.plan-folder .chev{transition:none}}
+.plan-favs-h{display:flex;align-items:center;gap:2px;margin:4px 2px 8px}
+.fav-star{color:var(--yellow);margin-inline-end:5px;font-size:13px;vertical-align:-1px}
+.fav-btn.on{color:var(--yellow)}
 .sbar-list{display:flex;flex-direction:column}
 .sbar-row{display:grid;grid-template-columns:minmax(0,1fr) 30% minmax(6.5em,max-content);align-items:center;column-gap:10px;min-height:36px;padding:5px 0}
 .sbar-row+.sbar-row{border-top:var(--hair) solid var(--sep)}
@@ -3128,3 +3144,19 @@ body.totop-on.resting #app{padding-bottom:calc(232px + var(--sab))}
   width:max-content;max-width:88vw;text-align:center;
 }
 .stp .val .stp-word{font-weight:600;min-width:2.5em;text-align:center;display:inline-block}
+/* Plan: routines in folders (Q11) & favourites (#327) */
+.folder-chips{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 16px}
+.folder-chips .chip{background:var(--surface-2);color:var(--label-2);text-transform:none;min-height:36px}
+.folder-chips .chip.on{background:color-mix(in srgb,var(--acc) 20%,transparent);color:var(--acc);font-weight:500}
+.plan-folder{display:flex;align-items:center;gap:10px;width:100%;padding:14px 4px 8px;color:var(--label-2);text-align:start;font-size:var(--fs-subhead);font-weight:600}
+.plan-folder .icn{flex:none}
+.plan-folder .grow{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--label)}
+.plan-folder .n{font-weight:400;font-variant-numeric:tabular-nums}
+.plan-folder .chev{transition:transform var(--fast) var(--ease)}
+.plan-folder[aria-expanded="true"] .chev{transform:rotate(90deg)}
+.plan-folder.is-static{padding-inline:4px;cursor:default}
+[dir="rtl"] .plan-folder[aria-expanded="false"] .chev{transform:rotate(180deg)}
+@media (prefers-reduced-motion:reduce){.plan-folder .chev{transition:none}}
+.plan-favs-h{display:flex;align-items:center;gap:2px;margin:4px 2px 8px}
+.fav-star{color:var(--yellow);margin-inline-end:5px;font-size:13px;vertical-align:-1px}
+.fav-btn.on{color:var(--yellow)}

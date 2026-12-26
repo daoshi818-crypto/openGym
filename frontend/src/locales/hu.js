@@ -1,5 +1,16 @@
 // Hungarian UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "Archívum",
+  "Folder": "Mappa",
+  "Folder name": "Mappa neve",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "Csoportosítsd a rutinokat blokk vagy cél szerint. A régiek az Archívumba mennek, az összecsukva marad.",
+  "No folder": "Nincs mappa",
+  "Routine from a past workout": "Rutin egy korábbi edzésből",
+  "From a past workout": "Egy korábbi edzésből",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "Válassz egyet, amit csináltál, az importáltak is jók. A gyakorlatai és sorozatai rutinná válnak, amit igazíthatsz.",
+  "That workout has no exercises to copy.": "Ebben az edzésben nincs másolható gyakorlat.",
+  "Saved as a routine. Your workout stays as it was.": "Rutinként mentve. Az edzésed marad, ahogy volt.",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "Még nincs semmi rögzítve. Edz egyszer, vagy importáld az előzményeidet, és itt lesz.",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "A rutin legutóbbi ismétlései átkerülnek, és a saját magad beállított bemelegítő sorozatok is. Kikapcsolt haladásnál a súly is.",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "A munkasorozatok előtt kerülnek be, és nem számítanak bele a volumenbe, a rekordokba és a progresszióba. Segítséggel működő gépen mindegyik több segítséget ad, mint a munkasorozat, és fokozatosan közelít hozzá, az edzés közben pedig bármelyiket módosíthatod.",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "A munkasorozatok elé kerülnek. Beleszámítanak a volumenedbe (Beállítások), de a rekordokból és a progresszióból kimaradnak. Segítséggel működő gépen mindegyik több segítséget ad, mint a munkasorozat, és fokozatosan közelít hozzá, edzés közben pedig bármelyiket módosíthatod.",

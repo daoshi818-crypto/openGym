@@ -1,5 +1,16 @@
 // Spanish UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "Archivo",
+  "Folder": "Carpeta",
+  "Folder name": "Nombre de la carpeta",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "Agrupa rutinas por bloque o por objetivo. Las viejas, a Archivo, que se queda plegado.",
+  "No folder": "Sin carpeta",
+  "Routine from a past workout": "Rutina a partir de un entreno pasado",
+  "From a past workout": "A partir de un entreno pasado",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "Elige uno que hiciste, también los importados. Sus ejercicios y series se convierten en una rutina que puedes ajustar.",
+  "That workout has no exercises to copy.": "Ese entreno no tiene ejercicios que copiar.",
+  "Saved as a routine. Your workout stays as it was.": "Guardado como rutina. Tu entreno se queda como estaba.",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "Aún no hay nada registrado. Entrena una vez o importa tu historial y aparecerá aquí.",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "Se mantienen las repeticiones de la última vez en esa rutina y los calentamientos que ajustaste tú. Con la progresión desactivada, también el peso.",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "Se añaden antes de tus series de trabajo y no cuentan para el volumen, los récords ni la progresión. En una máquina de asistencia, cada una tiene más ayuda que la serie de trabajo y va bajando hacia ella, y puedes cambiar cualquiera durante la sesión.",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "Se añaden antes de tus series de trabajo. Cuentan en tu volumen (Ajustes), pero no para los récords ni la progresión. En una máquina de asistencia, cada una tiene más ayuda que la serie de trabajo y va bajando hacia ella, y puedes cambiar cualquiera durante la sesión.",

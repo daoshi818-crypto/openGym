@@ -1,5 +1,16 @@
 // Thai UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "คลัง",
+  "Folder": "โฟลเดอร์",
+  "Folder name": "ชื่อโฟลเดอร์",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "จัดกลุ่มรูทีนตามช่วงหรือเป้าหมาย อันเก่าเก็บไว้ในคลัง ซึ่งจะพับไว้",
+  "No folder": "ไม่มีโฟลเดอร์",
+  "Routine from a past workout": "รูทีนจากการเล่นครั้งก่อน",
+  "From a past workout": "จากการเล่นครั้งก่อน",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "เลือกครั้งที่คุณเคยเล่น รวมถึงที่นำเข้ามา ท่าและเซ็ตของมันจะกลายเป็นรูทีนที่ปรับแต่งได้",
+  "That workout has no exercises to copy.": "การเล่นครั้งนั้นไม่มีท่าให้คัดลอก",
+  "Saved as a routine. Your workout stays as it was.": "บันทึกเป็นรูทีนแล้ว การเล่นของคุณยังอยู่เหมือนเดิม",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "ยังไม่มีอะไรบันทึกไว้ เล่นสักครั้งหรือนำเข้าประวัติ แล้วจะขึ้นที่นี่",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "นำจำนวนครั้งที่บันทึกไว้ครั้งก่อนในรูทีนนั้นมาใช้ รวมถึงเซ็ตวอร์มอัพที่คุณตั้งเอง และถ้าปิดความก้าวหน้าก็รวมน้ำหนักด้วย",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "เพิ่มก่อนเซ็ตหลัก และไม่นับรวมในปริมาณ สถิติ และการเพิ่มน้ำหนัก ในเครื่องช่วยพยุง แต่ละเซ็ตจะช่วยมากกว่าเซ็ตหลักและค่อย ๆ ลดลงเข้าใกล้เซ็ตหลัก และยังแก้ไขแต่ละเซ็ตได้ระหว่างเล่น",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "เพิ่มไว้ก่อนเซ็ตหลัก นับรวมในปริมาณงานของคุณ (การตั้งค่า) แต่ไม่นับในสถิติหรือการเพิ่มน้ำหนัก ในเครื่องช่วยพยุง แต่ละเซ็ตจะช่วยมากกว่าเซ็ตหลักและค่อย ๆ ลดลงเข้าใกล้เซ็ตหลัก และยังปรับเปลี่ยนได้ระหว่างออกกำลังกาย",

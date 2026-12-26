@@ -1,5 +1,16 @@
 // Russian UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "Архив",
+  "Folder": "Папка",
+  "Folder name": "Название папки",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "Группируй программы по блокам или целям. Старые клади в Архив, он остаётся свёрнутым.",
+  "No folder": "Без папки",
+  "Routine from a past workout": "Программа из прошлой тренировки",
+  "From a past workout": "Из прошлой тренировки",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "Выбери тренировку, которую уже сделал, импортированные тоже подходят. Её упражнения и подходы станут программой, которую можно подправить.",
+  "That workout has no exercises to copy.": "В этой тренировке нечего копировать.",
+  "Saved as a routine. Your workout stays as it was.": "Сохранено как программа. Тренировка осталась как была.",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "Пока ничего нет. Потренируйся разок или импортируй историю, и она появится здесь.",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "Повторения с прошлого раза в этой программе переносятся, как и разминочные подходы, которые ты настроил сам. При выключенной прогрессии и вес тоже.",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "Добавляются перед рабочими подходами и не учитываются в объёме, рекордах и прогрессии. В гравитроне каждый из них даёт больше помощи, чем рабочий подход, и постепенно приближается к нему, а во время тренировки любой можно изменить.",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "Добавляются перед рабочими подходами. Они учитываются в вашем объёме (Настройки), но не в рекордах и прогрессии. В гравитроне каждый из них даёт больше помощи, чем рабочий подход, и постепенно приближается к нему, а любой из них можно изменить прямо во время тренировки.",

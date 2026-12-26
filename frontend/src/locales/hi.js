@@ -1,5 +1,16 @@
 // Hindi UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "आर्काइव",
+  "Folder": "फ़ोल्डर",
+  "Folder name": "फ़ोल्डर का नाम",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "रूटीन को ब्लॉक या लक्ष्य के हिसाब से समूह में रखें। पुराने आर्काइव में डालें, वह बंद रहता है।",
+  "No folder": "कोई फ़ोल्डर नहीं",
+  "Routine from a past workout": "पिछले वर्कआउट से रूटीन",
+  "From a past workout": "पिछले वर्कआउट से",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "कोई किया हुआ वर्कआउट चुनें, इम्पोर्ट किए हुए भी चलेंगे। उसकी एक्सरसाइज़ और सेट एक रूटीन बन जाते हैं जिसे आप बदल सकते हैं।",
+  "That workout has no exercises to copy.": "उस वर्कआउट में कॉपी करने लायक कोई एक्सरसाइज़ नहीं है।",
+  "Saved as a routine. Your workout stays as it was.": "रूटीन के रूप में सेव हो गया। आपका वर्कआउट जैसा था वैसा ही है।",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "अभी कुछ लॉग नहीं हुआ। एक बार ट्रेन करें या अपनी हिस्ट्री इम्पोर्ट करें, फिर यह यहाँ दिखेगा।",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "उस रूटीन में पिछली बार दर्ज किए गए रेप्स आगे लाए जाते हैं, साथ ही वे वॉर्म-अप सेट जो आपने खुद सेट किए। प्रगति बंद हो तो वज़न भी।",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "वर्क सेट से पहले जुड़ते हैं और वॉल्यूम, रिकॉर्ड और प्रोग्रेशन में नहीं गिने जाते। असिस्टेड मशीन पर हर सेट में वर्क सेट से ज़्यादा मदद होती है और वह धीरे-धीरे उसकी ओर घटती जाती है, और वर्कआउट के दौरान आप किसी भी सेट को बदल सकते हैं।",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "ये आपके वर्क सेट से पहले जुड़ते हैं। ये आपके वॉल्यूम में गिने जाते हैं (सेटिंग्स), लेकिन रिकॉर्ड और प्रोग्रेशन में नहीं। असिस्टेड मशीन पर हर सेट में वर्क सेट से ज़्यादा मदद होती है और वह धीरे-धीरे उसकी ओर घटती जाती है, और कसरत के बीच भी आप इनमें से किसी को बदल सकते हैं।",

@@ -1,5 +1,16 @@
 // Korean UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "보관함",
+  "Folder": "폴더",
+  "Folder name": "폴더 이름",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "루틴을 블록이나 목표별로 묶어 보세요. 오래된 건 보관함에 넣으면 접힌 채로 있어요.",
+  "No folder": "폴더 없음",
+  "Routine from a past workout": "지난 운동으로 루틴 만들기",
+  "From a past workout": "지난 운동으로",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "했던 운동 하나를 고르세요. 가져온 기록도 돼요. 그 운동의 종목과 세트가 수정할 수 있는 루틴이 돼요.",
+  "That workout has no exercises to copy.": "이 운동에는 복사할 종목이 없어요.",
+  "Saved as a routine. Your workout stays as it was.": "루틴으로 저장했어요. 운동 기록은 그대로예요.",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "아직 기록이 없어요. 한 번 운동하거나 기록을 가져오면 여기에 나와요.",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "그 루틴에서 지난번에 기록한 횟수와 직접 설정한 워밍업 세트를 그대로 가져옵니다. 진행이 꺼져 있으면 무게도 가져옵니다.",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "작업 세트 앞에 추가되며 볼륨, 기록, 점진적 증량에는 포함되지 않습니다. 어시스트 머신에서는 각 세트가 작업 세트보다 보조 무게가 크고 점차 작업 세트 쪽으로 줄어들며, 운동 중에도 언제든 바꿀 수 있습니다.",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "작업 세트 앞에 추가됩니다. 볼륨에는 포함되지만(설정), 기록과 진행에는 포함되지 않습니다. 어시스트 머신에서는 각 세트가 작업 세트보다 보조 무게가 크고 점차 작업 세트 쪽으로 줄어들며, 운동 중에도 언제든 바꿀 수 있어요.",

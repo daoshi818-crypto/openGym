@@ -1,5 +1,16 @@
 // Simplified Chinese UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  "Archive": "归档",
+  "Folder": "文件夹",
+  "Folder name": "文件夹名称",
+  "Group routines by block or by goal. Put old ones in Archive, it stays folded.": "按训练周期或目标给计划分组。旧的放进“归档”，它默认收起。",
+  "No folder": "不放文件夹",
+  "Routine from a past workout": "用以前的训练建计划",
+  "From a past workout": "用以前的训练",
+  "Pick one you did, imported ones too. Its exercises and sets become a routine you can tweak.": "选一次你练过的训练，导入的也行。它的动作和组数会变成一个可以再调整的计划。",
+  "That workout has no exercises to copy.": "这次训练没有可复制的动作。",
+  "Saved as a routine. Your workout stays as it was.": "已存为计划。你的训练记录保持原样。",
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "还没有记录。练一次或导入你的历史，它就会出现在这里。",
   "The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.": "沿用你上次在该训练日记录的次数，以及你自己设置的热身组。关闭进阶时，重量也一并沿用。",
   "Added before your work sets and left out of volume, records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "加在正式组之前，不计入训练量、纪录和进阶。在助力器械上，每组的助力都比正式组更大，并逐步向正式组靠近，训练中仍可随时调整。",
   "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "加在正式组之前。计入你的容量（设置），但不计入纪录和进阶。在助力器械上，每组的助力都比正式组更大，并逐步向正式组靠近，训练中仍可随时调整任意一组。",
