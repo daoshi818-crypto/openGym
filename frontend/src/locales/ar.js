@@ -3037,4 +3037,10 @@ export default {
   "hours": "hours",
   "steps": "steps",
   "steps/min": "steps/min",
+  "{0} rep": "{0} تكرار",
+  "{0} reps": "{0} تكرارات",
+  "Finish the {0} exercise you didn’t get to": "Finish the {0} exercise you didn’t get to",
+  "Finish the {0} exercises you didn’t get to": "Finish the {0} exercises you didn’t get to",
+  "Ticks the remaining {0} set at its planned numbers, with no rest timer.": "Ticks the remaining {0} set at its planned numbers, with no rest timer.",
+  "Ticks the remaining {0} sets at their planned numbers, with no rest timer.": "Ticks the remaining {0} sets at their planned numbers, with no rest timer.",
 }

@@ -901,10 +901,12 @@ export default function Stats() {
                 </div>}
               </> : <div className="muted small">{t('Finish your first workout and your progress curves will show up here.')}</div>}
             </div> },
-            { id: 'muscles', node: (workouts.length > 0 || Object.keys(loadOfWeeklyPlan(S)).length > 0) && <MuscleBalance S={S} /> },
+            { id: 'muscles', node: (workouts.length > 0 || Object.keys(loadOfWeeklyPlan(S)).length > 0 || S.routines.length > 0) && <>
+              {(workouts.length > 0 || Object.keys(loadOfWeeklyPlan(S)).length > 0) && <MuscleBalance S={S} />}
+              {S.routines.length > 0 && <WeeklyPlanVolume S={S} />}
+            </> },
             { id: 'strength', node: workouts.length > 0 && isOn(S, 'strength') && <StrengthLevelsCard S={S} /> },
           ]} />
-          {S.routines.length > 0 && <WeeklyPlanVolume S={S} />}
           <div className="card row between" style={{ alignItems: 'center', gap: 12 }}>
             <div style={{ minWidth: 0 }}><h2 style={{ margin: 0 }}>{t('Tools')}</h2>
               <div className="muted small" style={{ marginTop: 4 }}>{t('1RM table, RPE load, DOTS, BMI, body fat, pace.')}</div></div>

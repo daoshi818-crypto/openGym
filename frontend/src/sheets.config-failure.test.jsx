@@ -27,7 +27,13 @@ const open = (cfg, onSave) => {
 const rowNamed = (host, title) => [...host.querySelectorAll('.lrow')].find(r => r.querySelector('.lrow-t')?.textContent === title)
 const save = host => act(() => [...host.querySelectorAll('button')].find(b => b.textContent.trim() === 'Save').click())
 
-describe('exercise settings: last set to failure', () => {
+const pickFailure = (host, label) => {
+  act(() => rowNamed(host, 'Sets to failure').click())
+  const picker = render(useUI.getState().sheets.at(-1))
+  act(() => [...picker.querySelectorAll('button.lrow')].find(el => el.querySelector('.lrow-t')?.textContent === label).click())
+}
+
+describe('exercise settings: sets to failure', () => {
   beforeEach(() => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true
     bindUI(useUI)
@@ -40,15 +46,16 @@ describe('exercise settings: last set to failure', () => {
   it('is off by default and saves nothing then', () => {
     const onSave = vi.fn()
     const host = open({}, onSave)
-    expect(rowNamed(host, 'Last set to failure').querySelector('[role="switch"]').getAttribute('aria-checked')).toBe('false')
+    expect(rowNamed(host, 'Sets to failure').textContent).toContain('No sets')
     save(host)
     expect('lastToFailure' in onSave.mock.calls[0][0]).toBe(false)
+    expect('failureSets' in onSave.mock.calls[0][0]).toBe(false)
   })
 
   it('switched on, it saves the flag and says what it does', () => {
     const onSave = vi.fn()
     const host = open({}, onSave)
-    act(() => rowNamed(host, 'Last set to failure').querySelector('[role="switch"]').click())
+    pickFailure(host, 'Last set')
     expect(host.textContent).toContain('counts as all-out effort unless you rate it')
     save(host)
     expect(onSave.mock.calls[0][0].lastToFailure).toBe(true)
@@ -60,7 +67,7 @@ describe('exercise settings: last set to failure', () => {
     act(() => rowNamed(host, 'Rule').click())
     const picker = render(useUI.getState().sheets.at(-1))
     act(() => [...picker.querySelectorAll('button.lrow')].find(el => el.querySelector('.lrow-t')?.textContent === 'Greyskull LP').click())
-    expect(rowNamed(host, 'Last set to failure').querySelector('[role="switch"]').getAttribute('aria-checked')).toBe('true')
+    expect(rowNamed(host, 'Sets to failure').textContent).toContain('Last set')
     save(host)
     expect(onSave.mock.calls[0][0]).toMatchObject({ prog: 'greyskull', lastToFailure: true })
   })

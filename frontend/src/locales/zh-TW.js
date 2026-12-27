@@ -2975,4 +2975,10 @@ export default {
   "steps": "步",
   "steps/min": "步/分鐘",
   "This phone has no print service. Turn one on in its settings and try again.": "這支手機沒有列印服務。在設定裡開啟一個再試一次。",
+  "{0} rep": "{0} 次",
+  "{0} reps": "{0} 次",
+  "Finish the {0} exercise you didn’t get to": "完成上次未做的 {0} 個動作",
+  "Finish the {0} exercises you didn’t get to": "完成上次未做的 {0} 個動作",
+  "Ticks the remaining {0} set at its planned numbers, with no rest timer.": "依計畫數值勾選剩餘的 {0} 組，不啟動休息計時器。",
+  "Ticks the remaining {0} sets at their planned numbers, with no rest timer.": "依計畫數值勾選剩餘的 {0} 組，不啟動休息計時器。",
 }

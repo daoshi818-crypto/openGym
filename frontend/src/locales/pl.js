@@ -2983,4 +2983,10 @@ export default {
   "hours": "hours",
   "steps": "steps",
   "steps/min": "steps/min",
+  "{0} rep": "{0} powtórzenie",
+  "{0} reps": { one: "{0} powtórzenie", few: "{0} powtórzenia", many: "{0} powtórzeń", other: "{0} powtórzenia" },
+  "Finish the {0} exercise you didn’t get to": "Dokończ {0} pominięte ćwiczenie",
+  "Finish the {0} exercises you didn’t get to": {"one":"Dokończ {0} pominięte ćwiczenie","few":"Dokończ {0} pominięte ćwiczenia","many":"Dokończ {0} pominiętych ćwiczeń","other":"Dokończ {0} pominiętych ćwiczeń"},
+  "Ticks the remaining {0} set at its planned numbers, with no rest timer.": "Odhacza pozostałą {0} serię z planowanymi wartościami bez minutnika przerwy.",
+  "Ticks the remaining {0} sets at their planned numbers, with no rest timer.": {"one":"Odhacza pozostałą {0} serię z planowanymi wartościami bez minutnika przerwy.","few":"Odhacza pozostałe {0} serie z planowanymi wartościami bez minutnika przerwy.","many":"Odhacza pozostałe {0} serii z planowanymi wartościami bez minutnika przerwy.","other":"Odhacza pozostałe {0} serii z planowanymi wartościami bez minutnika przerwy."},
 }

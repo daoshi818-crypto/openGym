@@ -2980,4 +2980,10 @@ export default {
   "hours": "hours",
   "steps": "steps",
   "steps/min": "steps/min",
+  "{0} rep": "{0} повторення",
+  "{0} reps": { one: "{0} повторення", few: "{0} повторення", many: "{0} повторень", other: "{0} повторення" },
+  "Finish the {0} exercise you didn’t get to": "Завершити {0} вправу, до якої не дійшли",
+  "Finish the {0} exercises you didn’t get to": {"one":"Завершити {0} вправу, до якої не дійшли","few":"Завершити {0} вправи, до яких не дійшли","many":"Завершити {0} вправ, до яких не дійшли","other":"Завершити {0} вправи, до яких не дійшли"},
+  "Ticks the remaining {0} set at its planned numbers, with no rest timer.": "Позначає {0} підхід за планом без таймера відпочинку.",
+  "Ticks the remaining {0} sets at their planned numbers, with no rest timer.": {"one":"Позначає {0} підхід за планом без таймера відпочинку.","few":"Позначає {0} підходи за планом без таймера відпочинку.","many":"Позначає {0} підходів за планом без таймера відпочинку.","other":"Позначає {0} підходи за планом без таймера відпочинку."},
 }

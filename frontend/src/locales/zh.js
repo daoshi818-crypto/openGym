@@ -2984,4 +2984,10 @@ export default {
   "steps": "步",
   "steps/min": "步/分钟",
   "This phone has no print service. Turn one on in its settings and try again.": "这台手机没有打印服务。在设置里打开一个再试一次。",
+  "{0} rep": "{0} 次",
+  "{0} reps": "{0} 次",
+  "Finish the {0} exercise you didn’t get to": "完成上次未做的 {0} 个动作",
+  "Finish the {0} exercises you didn’t get to": "完成上次未做的 {0} 个动作",
+  "Ticks the remaining {0} set at its planned numbers, with no rest timer.": "按计划数值勾选剩余的 {0} 组，不启动休息计时器。",
+  "Ticks the remaining {0} sets at their planned numbers, with no rest timer.": "按计划数值勾选剩余的 {0} 组，不启动休息计时器。",
 }
