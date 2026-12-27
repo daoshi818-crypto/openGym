@@ -119,9 +119,9 @@ describe('TrainingCard BlueOS page lifecycle', () => {
     expect(timers.size).toBe(0)
     page.onShow()
     page.onShow()
-    expect(storage.getSync.mock.calls.slice(0, 4).map(([arg]) => arg.key))
-      .toEqual(['session_state', 'summary_last', 'phone_session_conflict_v1', 'last_notice'])
-    expect(storage.getSync).toHaveBeenCalledTimes(12)
+    expect(storage.getSync.mock.calls.slice(0, 5).map(([arg]) => arg.key))
+      .toEqual(['session_state', 'summary_last', 'phone_session_conflict_v1', 'last_notice', 'watch_home_card_v1'])
+    expect(storage.getSync).toHaveBeenCalledTimes(15)
     expect(setInterval.mock.calls.map(([, ms]) => ms)).toEqual([1000])
     tick(now + 74000)
     expect(page.card.restWarn).toBe(true)
@@ -154,7 +154,7 @@ describe('TrainingCard BlueOS page lifecycle', () => {
     page.onHide()
     expect(clearInterval).toHaveBeenCalledWith(0)
     callback()
-    expect(storage.getSync).toHaveBeenCalledTimes(4)
+    expect(storage.getSync).toHaveBeenCalledTimes(5)
     page.onShow()
     page.onDestroy()
     expect(clearInterval).toHaveBeenCalledWith(1)
@@ -184,5 +184,22 @@ describe('TrainingCard BlueOS page lifecycle', () => {
     router.push.mockImplementationOnce(() => { throw new Error('unsupported URI') })
     page.openApp()
     expect(router.push.mock.calls).toEqual([[{ uri }], [{ uri: route }]])
+  })
+
+  it('projects daily rhythm card from watch_home_card_v1 in kg and switches to today summary when trained today', () => {
+    const homeCard = {
+      todayRoutine: { rid: 'r-pull', name: '拉部训练', exCount: 5, setCount: 16 },
+      homeCard: { weekDays: [1, 0, 1, 0, 1, 0, 0], lastWorkout: { name: '推部训练', savedAt: now - 2 * 86400000, volumeKg: 5230, sets: 13, minutes: 64 } },
+    }
+    const oldSummary = { ...summary, savedAt: now - 2 * 86400000 }
+    const daily = projectCard({ summary: oldSummary, homeCard }, now)
+    expect(daily).toMatchObject({ mode: 'daily', status: '本周 3 练', title: '下次 · 拉部训练', weekCount: 3, route: '/Index' })
+    expect(daily.detail).toContain('5,230 kg')
+    expect(daily.detail).not.toContain('t')
+    expect(daily.weekDays).toHaveLength(7)
+
+    const todaySum = projectCard({ summary: { ...summary, prCount: 2, avgHr: 118, calories: 382 }, homeCard }, now)
+    expect(todaySum).toMatchObject({ mode: 'summary', isToday: true, prCount: 2, metricValue: '5,230 kg', route: '/Summary' })
+    expect(todaySum.subline).toContain('13 组')
   })
 })

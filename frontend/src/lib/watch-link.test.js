@@ -1075,7 +1075,7 @@ describe('WATCH GT v4 selected route', () => {
       while (heldCallbacks.length) heldCallbacks.shift()()
       await receive.idle()
       expect(S.active.entries[0].sets[0]).toMatchObject({ done: true, w: 52, r: '11' })
-      expect(rest).toHaveBeenLastCalledWith(expect.objectContaining({ sid: 'a', leftSec: 60 }))
+      expect(rest).toHaveBeenLastCalledWith(expect.objectContaining({ sid: 'a', leftSec: 0 }))
       expect(S.active.entries[0].sets.map(row => row.setId)).toEqual(['r1'])
       const live = frames.filter(frame => ['weight', 'reps', 'set', 'rest', 'add_set', 'remove_set'].includes(frame.t))
       expect(live.map(frame => frame.t)).toEqual(['weight', 'reps', 'set', 'rest', 'add_set', 'remove_set'])

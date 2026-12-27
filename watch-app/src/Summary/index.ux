@@ -16,7 +16,7 @@ export default {
     summaryZones: [], hasZones: false,
     recoveryText: '', aerobicText: '', anaerobicText: '', hasEffect: false,
     blocks: [], summaryName: '', durationLabel: '', setsLabel: '', volumeText: '', volumeUnit: '', heartText: '', caloriesText: '',
-    syncLabel: '',
+    syncLabel: '', prLabel: '',
     clockLabel: '',
     accentColor: '#A3E635',
     accentInk: '#0C0E12',
@@ -44,14 +44,15 @@ export default {
     this.setsLabel = summarySetsLabel(this.summary)
     const volume = summaryVolumeOf(this.summary), heart = summaryHeartOf(this.summary)
     this.volumeText = volume && volume.text !== '0' ? volume.text : ''
-    this.volumeUnit = volume ? volume.unit : ''
+    this.volumeUnit = volume ? (volume.unit === 't' ? (this.summary?.weightUnit || 'kg') : volume.unit) : (this.summary?.weightUnit || 'kg')
     this.summaryZones = summaryZonesOf(this.summary)
     this.hasZones = this.summaryZones.length > 0
-    this.recoveryText = summaryRecoveryLabel(this.summary)
+    this.recoveryText = this.summary?.recoveryText || summaryRecoveryLabel(this.summary)
+    this.prLabel = Number(this.summary?.prCount) > 0 ? '达成 ' + Number(this.summary.prCount) + ' 项新纪录' : ''
     const effect = summaryEffectOf(this.summary)
-    this.hasEffect = !!effect
-    this.aerobicText = effect?.aerobic || ''
-    this.anaerobicText = effect?.anaerobic || ''
+    this.aerobicText = this.summary?.aerobicText || effect?.aerobic || ''
+    this.anaerobicText = this.summary?.anaerobicText || effect?.anaerobic || ''
+    this.hasEffect = !!(effect || this.aerobicText || this.anaerobicText)
     this.heartText = heart ? heart.text : ''
     this.caloriesText = summaryCaloriesOf(this.summary) || ''
     this.accentColor = typeof this.summary?.accent === 'string' && /^#[0-9a-f]{6}$/i.test(this.summary.accent) ? this.summary.accent : '#A3E635'
@@ -123,7 +124,7 @@ export default {
   },
 }
 </script>
-<template><div class="page"><list class="scroll" id="summary" touch-focusable="true"><list-item type="summary" class="summary-content"><div class="saved"><div class="check"><image class="saved-icon" src="/common/icons/wear-check-ink.svg" /></div><text class="saved-text">训练已保存</text></div><text class="workoutname">{{ summaryName }}</text><text class="label">时间</text><text class="duration">{{ durationLabel }}</text><div class="stats"><div class="stat pair-stat"><text class="label">组数</text><text class="stat-value">{{ setsLabel }}</text></div><div class="stat pair-stat" if="{{ volumeText }}"><text class="label">总量</text><text class="stat-value {{ volumeText.length + volumeUnit.length > 8 ? 'stat-compact' : '' }}">{{ volumeText }} {{ volumeUnit }}</text></div></div><div class="heart" if="{{ heartText }}"><text class="label">心率</text><text class="heart-value">{{ heartText }}</text></div>
+<template><div class="page"><list class="scroll" id="summary" touch-focusable="true"><list-item type="summary" class="summary-content"><div class="saved"><div class="check"><image class="saved-icon" src="/common/icons/wear-check-ink.svg" /></div><text class="saved-text">训练已保存</text></div><text class="workoutname">{{ summaryName }}</text><text class="label">时间</text><text class="duration">{{ durationLabel }}</text><text class="pr-badge" if="{{ prLabel }}">{{ prLabel }}</text><div class="stats"><div class="stat pair-stat"><text class="label">组数</text><text class="stat-value">{{ setsLabel }}</text></div><div class="stat pair-stat" if="{{ volumeText }}"><text class="label">总量</text><text class="stat-value {{ volumeText.length + volumeUnit.length > 8 ? 'stat-compact' : '' }}">{{ volumeText }} {{ volumeUnit }}</text></div></div><div class="heart" if="{{ heartText }}"><text class="label">心率</text><text class="heart-value">{{ heartText }}</text></div>
 <div class="effect-row" if="{{ hasEffect }}">
   <div class="effect aerobic"><text class="label">有氧效果</text><text class="effect-value green">{{ aerobicText }}</text></div>
   <div class="effect anaerobic"><text class="label">无氧效果</text><text class="effect-value orange">{{ anaerobicText }}</text></div>
@@ -175,6 +176,7 @@ export default {
 .saved-text { margin-left: 10px; font-size: 24px; font-weight: bold; color: #FFFFFF; lines: 2; }
 .workoutname { width: 326px; font-size: 19px; color: #8D8D93; text-align: center; lines: 2; margin-top: 6px; margin-bottom: 10px; padding-bottom: 10px; border-bottom-width: 1px; border-bottom-color: #242428; line-height: 24px; }
 .label { min-height: 25px; font-size: 19px; color: #8D8D93; text-align: center; }
+.pr-badge { color: #FFD60A; font-size: 19px; font-weight: bold; margin-bottom: 8px; }
 .duration { width: 326px; height: 62px; font-size: 48px; font-weight: bold; color: #FFD60A; text-align: center; lines: 1; }
 .stats { width: 326px; min-height: 72px; flex-direction: row; justify-content: center; margin-top: 4px; margin-bottom: 8px; }
 .stat { min-width: 104px; max-width: 235px; min-height: 60px; margin-left: 11px; margin-right: 11px; flex-direction: column; align-items: center; }

@@ -131,8 +131,8 @@ describe('v1.4.5 official square Wear UI contracts', () => {
   })
   it('keeps exactly two metric pages even without HR and clamps both ends', () => {
     const {p}=training('none')
-    expect(p.metricPages.map(x=>x.key)).toEqual(['numbers','zones'])
-    p.stepMetrics(1); p.stepMetrics(1); expect(p.metricKind).toBe('zones')
+    expect(p.metricPages.map(x=>x.key)).toEqual(['numbers','zones','muscles'])
+    p.stepMetrics(1); p.stepMetrics(1); expect(p.metricKind).toBe('muscles')
     p.stepMetrics(-1); p.stepMetrics(-1); expect(p.metricKind).toBe('numbers')
   })
   it('defers persisted downlinks behind another page instead of rebuilding hidden UI', () => {

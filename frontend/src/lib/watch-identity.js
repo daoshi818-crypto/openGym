@@ -1,7 +1,6 @@
 import { fingerprint } from '../../../api/coach/core/debrief-selection.js'
-import { isWarmupRow } from './workout-model.js'
 const id = () => globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2)
-export const watchStructure = a => fingerprint((a?.entries || []).map(e => [e.entryInstanceId, e.id, e.sets.filter(r => !isWarmupRow(r)).map(r => r.setId)]))
+export const watchStructure = a => fingerprint((a?.entries || []).map(e => [e.entryInstanceId, e.id, e.sets.map(r => r.setId)]))
 // Called on the mutable training draft, so identities survive restarts and reordering.
 export function ensureWatchIdentity(active, seed) {
   if (!active?.entries || active.editingWorkoutId) return
@@ -22,7 +21,7 @@ export function resolveWatchTarget(active, event) {
   let index = event.ex
   if (event.entryInstanceId) index = active.entries.findIndex(e => e.entryInstanceId === event.entryInstanceId)
   else if (active.watchLegacyStructure && active.watchLegacyStructure !== watchStructure(active)) return null
-  const entry = active.entries[index], rows = entry?.sets.filter(r => !isWarmupRow(r))
+  const entry = active.entries[index], rows = entry?.sets
   if (!entry) return null
   const setIndex = event.setId ? rows.findIndex(r => r.setId === event.setId) : event.set - 1
   return { entry, rows, row: rows[setIndex], ex: index, set: setIndex + 1 }

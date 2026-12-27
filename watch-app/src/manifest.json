@@ -8,7 +8,8 @@
     "health"
   ],
   "deviceTypeList": [
-    "watch-square"
+    "watch-square",
+    "watch-round"
   ],
   "config": {
     "designWidth": 390
@@ -106,19 +107,12 @@
           "vivo"
         ],
         "sizes": [
-          "2x2",
           "2x1"
         ],
         "deviceTypeList": [
           "watch"
         ],
         "previewImages": [
-          {
-            "size": "2x2",
-            "images": [
-              "/widgets/TrainingCard/assets/preview-2x2.png"
-            ]
-          },
           {
             "size": "2x1",
             "images": [

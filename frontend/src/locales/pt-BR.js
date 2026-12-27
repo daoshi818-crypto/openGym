@@ -1792,6 +1792,21 @@ export const PT_BR_OVERRIDES = {
   "{0} workout updated": "{0} treino atualizado",
   "{0} workouts updated": "{0} treinos atualizados",
   "Workouts and weigh-ins go to Health Connect when you finish or change them.": "Treinos e pesagens são enviados ao Health Connect quando você os conclui ou altera.",
+
+  // --- Portuguese (Brazil) wording that must not inherit pt-PT ---
+  "Nothing logged yet. Train once, or import your history, and it shows up here.": "Nada anotado ainda. Treine uma vez ou importe seu histórico e ele aparece aqui.",
+  "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. On an assistance machine each one has more help than the work set, stepping down toward it, and you can still change any of them mid-session.": "Entram antes das suas séries de trabalho. Contam no seu volume (Ajustes), mas ficam de fora dos recordes e da progressão. Em uma máquina assistida, cada uma tem mais ajuda do que a série de trabalho e vai diminuindo até ela, e você ainda pode mudar qualquer uma no meio do treino.",
+  "Built from your work weight and rounded to this gym’s plates and dumbbells. An exercise can pick its own in its settings.": "Calculados a partir do peso de trabalho e arredondados às anilhas e halteres desta academia. Cada exercício pode escolher os seus nas configurações.",
+  "Follows Settings → Workout → Automatic warm-ups.": "Segue Configurações → Treino → Aquecimentos automáticos.",
+  "Logged sets and your routine stay as they are. The Coach is not a doctor or a physiotherapist. If something hurts, ask a professional.": "As séries registradas e sua rotina continuam como estão. O Treinador não é médico nem fisioterapeuta. Se algo doer, procure um profissional.",
+  "Routines, exercises, sets and reps, warm-ups, programmes, your weekly schedule, progression settings and what your gym can load.": "Rotinas, exercícios, séries e repetições, aquecimentos, programas, sua agenda semanal, configurações de progressão e o que sua academia consegue carregar.",
+  "What’s up? The Coach suggests a few changes to what is left of this workout. Logged sets stay as they are.": "E aí, o que houve? O Treinador sugere algumas mudanças para o que falta do treino. As séries registradas ficam como estão.",
+  "Calculators, already filled in from your log.": "Calculadoras, já preenchidas com o seu histórico.",
+  "Hips ({0})": "Quadril ({0})",
+  "Needs your height, neck and waist (and hips for women).": "Precisa da altura, pescoço e cintura (e quadril para mulheres).",
+  "“{0}” changed on another device meanwhile, so it stays as it is.": "“{0}” mudou enquanto isso em outro dispositivo, então fica como está.",
+  "“{0}” is up to date": "“{0}” está atualizada",
+  "Different from “{0}”": "Diferente de “{0}”",
 }
 
 export default { ...pt, ...PT_BR_OVERRIDES }

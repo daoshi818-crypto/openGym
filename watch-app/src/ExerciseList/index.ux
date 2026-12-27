@@ -62,7 +62,8 @@ export default {
       done += doneCount
       total += rows.length
       const weight = rows.find(r => !r.done) || rows[0]
-      const load = weight && weight.w != null && weight.w !== '' ? ' · ' + weight.w + (s.weightUnit || 'kg') : ''
+      const unit = ex.weightUnit || s.weightUnit || 'kg'
+      const load = weight && weight.w != null && weight.w !== '' ? ' · ' + weight.w + unit : ''
       return {
         name: ex.name,
         // Native text can keep an uninterrupted Latin identifier on one line.
@@ -72,6 +73,8 @@ export default {
         idx: i, sid: s.sid, entryInstanceId: ex.entryInstanceId,
         doneCount, allDone: rows.length > 0 && doneCount === rows.length,
         subText: doneCount + '/' + rows.length + ' 组' + load,
+        unit: unit !== (s.weightUnit || 'kg') ? unit.toUpperCase() : '',
+        superset: !!ex.sg,
         totalCount: rows.length,
         current: i === s.exIdx,
         rows: i === this.expanded ? this.exerciseRows(s, i) : [],
@@ -97,9 +100,9 @@ export default {
     const ex = s.workout.exercises[i]
     return (s.workout.rows[i] || []).map((row, j) => {
       const active = i === s.exIdx && j === s.setIdx
-      const no = String(j + 1)
+      const no = row.warmup ? 'W' + (j + 1) : String(j + 1)
       return {
-        no, active, label: '第 ' + no + ' 组', done: !!row.done, sid: s.sid,
+        no, active, label: row.warmup ? no : '第 ' + no + ' 组', warmup: !!row.warmup, done: !!row.done, sid: s.sid,
         entryInstanceId: ex.entryInstanceId, exIdx: i, setIdx: j, setId: row.setId,
       }
     })
@@ -317,7 +320,7 @@ export default {
   <div class="body {{ hint ? 'with-hint' : '' }}">
     <list class="scroll" id="exercises" touch-focusable="true" style="height: {{ hint ? '338px' : '366px' }};">
       <list-item type="{{ item.kind }}" for="{{ item in listRows }}" tid="key">
-        <div class="exrow {{ item.current ? 'current' : item.allDone ? 'finished' : '' }}" if="{{ item.kind === 'exercise' }}" onclick="tapExercise(item)">
+        <div class="exrow {{ item.current ? 'current' : item.allDone ? 'finished' : '' }} {{ item.superset ? 'superset' : '' }}" if="{{ item.kind === 'exercise' }}" onclick="tapExercise(item)">
           <div class="ex-line">
             <text class="exname {{ item.allDone && !item.current ? 'dim' : '' }}">{{ item.readableName }}</text>
             <div class="badge {{ item.current ? 'badge-cur' : item.allDone ? 'badge-done' : 'badge-todo' }}">
@@ -325,14 +328,14 @@ export default {
               <text class="badge-text {{ item.current ? 'cur-text' : item.allDone ? 'done-text' : '' }}">{{ item.current ? '进行中' : item.allDone ? '已完' : '剩 ' + (item.totalCount - item.doneCount) + ' 组' }}</text>
             </div>
           </div>
-          <text class="ex-sub">{{ item.subText }}</text>
+          <text class="ex-sub">{{ item.subText }}</text><text class="unit-label" if="{{ item.unit }}">{{ item.unit }}</text>
         </div>
         <div class="chip-row" if="{{ item.kind === 'set-chunk' }}">
-          <div class="set-chip {{ item.c0.active ? 'chip-active' : item.c0.done ? 'chip-done' : '' }}" if="{{ item.c0 }}" onclick="pickRow(item.c0)">
+          <div class="set-chip {{ item.c0.active ? 'chip-active' : item.c0.done ? 'chip-done' : '' }} {{ item.c0.warmup ? 'chip-warmup' : '' }}" if="{{ item.c0 }}" onclick="pickRow(item.c0)">
             <image class="badge-check" if="{{ item.c0.done && !item.c0.active }}" src="/common/icons/wear-check.svg" />
             <text class="chip-text {{ item.c0.active ? 'active-ink' : item.c0.done ? 'done-ink' : '' }}">{{ item.c0.label }}</text>
           </div>
-          <div class="set-chip {{ item.c1.active ? 'chip-active' : item.c1.done ? 'chip-done' : '' }}" if="{{ item.c1 }}" onclick="pickRow(item.c1)">
+          <div class="set-chip {{ item.c1.active ? 'chip-active' : item.c1.done ? 'chip-done' : '' }} {{ item.c1.warmup ? 'chip-warmup' : '' }}" if="{{ item.c1 }}" onclick="pickRow(item.c1)">
             <image class="badge-check" if="{{ item.c1.done && !item.c1.active }}" src="/common/icons/wear-check.svg" />
             <text class="chip-text {{ item.c1.active ? 'active-ink' : item.c1.done ? 'done-ink' : '' }}">{{ item.c1.label }}</text>
           </div>
@@ -355,9 +358,12 @@ export default {
 .hint-line { width: 354px; height: 28px; color: #FF9F0A; font-size: 16px; lines: 1; text-overflow: ellipsis; }
 .body, .scroll { width: 354px; height: 366px; }
 .with-hint { height: 338px; }
-.exrow { width: 354px; min-height: 92px; padding: 14px 16px; margin-bottom: 12px; border-radius: 24px; background-color: #141519; border-width: 1px; border-color: #20222A; flex-direction: column; justify-content: center; }
+.exrow { position: relative; width: 354px; min-height: 92px; padding: 14px 16px; margin-bottom: 12px; border-radius: 24px; background-color: #141519; border-width: 1px; border-color: #20222A; flex-direction: column; justify-content: center; }
 .current { background-color: #121B09; border-width: 2px; border-color: #A3E635; }
 .finished { background-color: #0D0E11; border-color: #17181E; }
+.superset { border-left-width: 5px; border-left-color: #A855F7; }
+.unit-label { color: #40C8E0; font-size: 14px; font-weight: bold; margin-top: 2px; }
+.chip-warmup { background-color: #3A260A; border-color: #FF9F0A; }
 .ex-line { flex-direction: row; align-items: center; justify-content: space-between; }
 .exname { flex: 1; min-width: 0px; font-size: 23px; font-weight: bold; color: #FFFFFF; lines: 0; line-height: 28px; }
 .dim { color: #6B707C; }

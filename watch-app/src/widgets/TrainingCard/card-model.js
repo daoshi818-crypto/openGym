@@ -1,9 +1,11 @@
 const ACCENT = '#A3E635'
 const INK = '#0C0E12'
 const AMBER = '#FF9F0A'
+const CYAN = '#38BDF8'
 const MUTED = '#8E8E93'
 const DAY_MS = 86400000
 const EXPIRY_MS = 6 * 3600000
+const WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日']
 
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
 const label = value => typeof value === 'string' ? value.trim() : ''
@@ -16,16 +18,25 @@ const percent = fraction => Math.round(Math.max(0, Math.min(1, fraction)) * 100)
 const unit = value => value === 'lb' ? 'lb' : 'kg'
 const grouped = value => String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 
+function dayIndexUtc(ts) {
+  const d = new Date(ts)
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
+}
+
 function relativeDay(savedAt, now) {
   if (!positive(savedAt)) return ''
   const saved = new Date(savedAt)
   if (!Number.isFinite(saved.getTime())) return ''
-  const today = new Date(now)
-  const day = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
-  const ago = day(today) - day(saved)
+  const ago = dayIndexUtc(now) - dayIndexUtc(savedAt)
   if (ago === 0) return '今天'
   if (ago === DAY_MS) return '昨天'
   return pad(saved.getMonth() + 1) + '/' + pad(saved.getDate())
+}
+
+function isSameCalendarDay(ts, now) {
+  if (!positive(ts)) return false
+  const d = new Date(ts)
+  return Number.isFinite(d.getTime()) && dayIndexUtc(ts) === dayIndexUtc(now)
 }
 
 function duration(minutes) {
@@ -34,6 +45,20 @@ function duration(minutes) {
   const rounded = Math.round(minutes)
   if (rounded < 60) return rounded + '分钟'
   return Math.floor(rounded / 60) + '小时' + pad(rounded % 60) + '分'
+}
+
+function durationCompact(minutes) {
+  if (!nonnegative(minutes)) return ''
+  const rounded = Math.max(1, Math.round(minutes))
+  return rounded + '分'
+}
+
+function buildWeekDays(rawDays, now) {
+  if (!Array.isArray(rawDays) || rawDays.length !== 7) return { weekDays: [], weekCount: 0 }
+  const todayIdx = (new Date(now).getDay() + 6) % 7
+  const weekDays = WEEK_LABELS.map((text, i) => ({ label: text, done: !!rawDays[i], today: i === todayIdx }))
+  const weekCount = weekDays.reduce((n, d) => n + (d.done ? 1 : 0), 0)
+  return { weekDays, weekCount }
 }
 
 function prescription(row, exercise, weightUnit, compact) {
@@ -45,7 +70,7 @@ function prescription(row, exercise, weightUnit, compact) {
   }
   const weight = value(row?.w ?? exercise?.weight)
   if (!weight) return reps ? reps + ' 次' : ''
-  const loaded = weight + (compact ? '' : ' ') + unit(weightUnit)
+  const loaded = weight + (compact ? '' : ' ') + unit(exercise?.weightUnit || weightUnit)
   return reps ? loaded + (compact ? '\u00d7' : ' \u00d7 ') + reps : loaded
 }
 
@@ -76,12 +101,11 @@ function inspectSets(session) {
     if (!Array.isArray(sets)) return
     sets.forEach((row, j) => {
       if (!record(row)) return
-      total++
-      if (row.done === true) {
-        done++
-        return
+      if (row.warmup !== true) {
+        total++
+        if (row.done === true) done++
       }
-      // Honor the current cursor, then contiguous superset partners, then wrap.
+      if (row.done === true) return
       let order = 4
       if (i === ex && j === set) order = 0
       else if (i !== ex && i >= low && i <= high) order = i > ex ? 1 : 2
@@ -97,7 +121,6 @@ function inspectSets(session) {
 
 function activityBadge(hr, elapsed, now) {
   const age = now - hr?.sampleAt
-  // Match Workout's one-minute live window. Keep a recent sample dim for up to five minutes.
   const hasHeart = positive(hr?.last) && positive(hr.sampleAt) && age >= 0 && age < 300000
   return {
     hasHeart,
@@ -106,12 +129,20 @@ function activityBadge(hr, elapsed, now) {
   }
 }
 
-export function projectCard({ session, summary, conflict, notice } = {}, now = Date.now()) {
+export function projectCard({ session, summary, conflict, notice, homeCard } = {}, now = Date.now()) {
+  const home = record(homeCard) ? homeCard : null
+  const storedHome = record(home?.homeCard) ? home.homeCard : home
+  const todayRoutine = record(home?.todayRoutine) ? home.todayRoutine : (record(storedHome?.todayRoutine) ? storedHome.todayRoutine : null)
+  const lastWorkout = record(storedHome?.lastWorkout) ? storedHome.lastWorkout : null
+  const { weekDays, weekCount } = buildWeekDays(storedHome?.weekDays, now)
+
   const view = {
     mode: 'idle', status: 'OPENGYM', title: '准备开练', detail: '打开手机 OpenGym 开始训练',
     badge: '', badgeColor: MUTED, hasHeart: false, group: '', prescription: '', progress: '',
     progressWidth: '0%', nextTitle: '', nextPrescription: '', countdown: '', restWarn: false,
-    metricTime: '', metricLabel: '', metricValue: '', action: '打开应用', route: '/Index',
+    metricTime: '', metricCompactTime: '', metricLabel: '', metricValue: '', setsLabel: '',
+    subline: '', isToday: false, prCount: 0, weekDays, weekCount,
+    action: '打开应用', route: '/Index',
     tone: ACCENT, accent: ACCENT, accentInk: INK, actionStyle: 'outline',
   }
   if (conflict === true || (record(conflict) && Object.keys(conflict).length > 0)) {
@@ -140,7 +171,7 @@ export function projectCard({ session, summary, conflict, notice } = {}, now = D
         ? target : (positive(session.restTargetSec) ? session.restTargetSec : 90) * 1000
       const restWarn = left <= 10
       return { ...base, ...activityBadge(session.hr, elapsed, now), mode: 'rest', restWarn,
-        status: restWarn ? '即将结束' : '组间休息', tone: restWarn ? AMBER : accent,
+        status: restWarn ? '即将结束' : '组间休息', tone: restWarn ? AMBER : CYAN,
         countdown: mmss(left), progressWidth: percent(remaining / totalMs), action: '返回训练',
         nextTitle: next ? exerciseName : (total ? '全部已完成' : ''),
         nextPrescription: next ? prescription(next.row, next.exercise, session.weightUnit, true) : '' }
@@ -162,17 +193,60 @@ export function projectCard({ session, summary, conflict, notice } = {}, now = D
     }
   }
 
-  if (record(summary) && Object.keys(summary).length) {
+  const hasSummary = record(summary) && Object.keys(summary).length > 0
+  const summaryIsToday = hasSummary && isSameCalendarDay(summary.savedAt, now)
+  const routineName = label(todayRoutine?.name)
+
+  // Daily rhythm card when not trained today and a next routine is cached from phone.
+  if (!summaryIsToday && routineName) {
+    const last = lastWorkout || (hasSummary ? {
+      name: label(summary.workout),
+      savedAt: summary.savedAt,
+      volumeKg: positive(summary.volume) ? summary.volume : 0,
+      sets: Array.isArray(summary.sets) ? summary.sets.length : summary.sets,
+      weightUnit: summary.weightUnit,
+    } : null)
+    const parts = []
+    if (label(last?.name)) parts.push('上次 ' + label(last.name))
+    const ago = relativeDay(last?.savedAt, now)
+    if (ago) parts.push(ago)
+    if (positive(last?.volumeKg)) parts.push(grouped(last.volumeKg) + ' ' + unit(last?.weightUnit))
+    else if (positive(todayRoutine.exCount)) parts.push(Math.round(todayRoutine.exCount) + ' 动作')
+    return {
+      ...view,
+      mode: 'daily',
+      status: weekCount > 0 ? '本周 ' + weekCount + ' 练' : '下次训练',
+      title: '下次 · ' + routineName,
+      detail: parts.join(' · ') || '打开手表一键开始训练',
+      route: '/Index',
+      action: '去开练',
+      actionStyle: 'solid',
+    }
+  }
+
+  if (hasSummary) {
     const accent = color(summary.accent, ACCENT)
     const volume = nonnegative(summary.volume) && summary.volume > 0
     const sets = Array.isArray(summary.sets) ? summary.sets.length : summary.sets
-    return { ...view, mode: 'summary', status: '最近训练', title: label(summary.workout) || '自由训练',
+    const mins = nonnegative(summary.totalMinutes) ? summary.totalMinutes : summary.minutes
+    const prCount = positive(summary.prCount) ? Math.round(summary.prCount) : 0
+    const setsLabel = nonnegative(sets) ? Math.round(sets) + ' 组' : ''
+    const subParts = [setsLabel]
+    if (positive(summary.avgHr)) subParts.push('均心率 ' + Math.round(summary.avgHr))
+    const kcal = positive(summary.totalCalories) ? summary.totalCalories : summary.calories
+    if (positive(kcal)) subParts.push(Math.round(kcal) + ' 千卡')
+    return { ...view, mode: 'summary',
+      status: summaryIsToday ? (prCount > 0 ? '今日完成 · ' + prCount + ' PR' : '最近训练') : '最近训练',
+      title: label(summary.workout) || '自由训练',
       detail: '', badge: relativeDay(summary.savedAt, now), accent, tone: accent,
       accentInk: color(summary.accentInk, INK), action: '查看训练总结', route: '/Summary', actionStyle: 'link',
-      metricTime: duration(nonnegative(summary.totalMinutes) ? summary.totalMinutes : summary.minutes),
+      isToday: summaryIsToday, prCount, setsLabel,
+      metricTime: duration(mins),
+      metricCompactTime: durationCompact(mins),
       metricLabel: volume ? '总量' : '完成组数',
       metricValue: volume ? grouped(summary.volume) + ' ' + unit(summary.weightUnit)
-        : nonnegative(sets) ? Math.round(sets) + ' 组' : '未记录' }
+        : nonnegative(sets) ? Math.round(sets) + ' 组' : '未记录',
+      subline: subParts.filter(Boolean).join(' · ') }
   }
 
   const note = label(notice)

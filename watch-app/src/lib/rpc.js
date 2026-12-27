@@ -892,6 +892,8 @@ export function startServer(h) {
       }
       if (msg.todayRoutine && typeof msg.todayRoutine === 'object') runtime().todayRoutine = msg.todayRoutine
       else runtime().todayRoutine = null
+      runtime().homeCard = msg.homeCard || null
+      writeStored('watch_home_card_v1', { todayRoutine: msg.todayRoutine || null, homeCard: msg.homeCard || null, updatedAt: Date.now() })
       sendPendingReportIfIdle()
       serial(resumePhoneConflict); replayPendingEvents(); flush(); return
     }
@@ -1309,7 +1311,7 @@ export function sendEvent(obj) {
     obj.entryInstanceId ||= exercise?.entryInstanceId
     obj.setId ||= row?.setId
     obj.structureRevision ||= s.structureRevision
-    obj.weightUnit ||= s.weightUnit || 'kg'
+    obj.weightUnit ||= exercise?.weightUnit || s.weightUnit || 'kg'
     if (obj.t === 'add_set') obj.newSetIds = (s.workout.rows[obj.ex] || []).map(r => r.setId)
   }
   if (s.active && s.sid === obj.sid && (['set', 'unset', 'weight', 'reps', 'add_set', 'remove_set', 'effort'].includes(obj.t) || obj.protocolVersion >= 3 && ['rest', 'pause', 'focus'].includes(obj.t))) {
@@ -1453,7 +1455,7 @@ export function sendLiveValue(value) {
     set: Number.isInteger(value.set) && value.set > 0 ? value.set : 1,
     ...(value.entryInstanceId ? { entryInstanceId: String(value.entryInstanceId).slice(0, 120) } : {}),
     ...(value.setId ? { setId: String(value.setId).slice(0, 120) } : {}),
-    ...(value.weightUnit ? { weightUnit: String(value.weightUnit).slice(0, 8) } : {}),
+    weightUnit: String(value.weightUnit || s.workout?.exercises?.[Number.isInteger(value.ex) ? value.ex : 0]?.weightUnit || s.weightUnit || 'kg').slice(0, 8),
     [value.t]: number, at: Number(value.at) || Date.now(), source: 'watch',
     phoneSessionGeneration: presence.generation, linkEpoch: r.linkEpoch }
   return sendControl(msg)
