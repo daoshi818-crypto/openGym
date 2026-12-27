@@ -1807,6 +1807,20 @@ export const PT_BR_OVERRIDES = {
   "“{0}” changed on another device meanwhile, so it stays as it is.": "“{0}” mudou enquanto isso em outro dispositivo, então fica como está.",
   "“{0}” is up to date": "“{0}” está atualizada",
   "Different from “{0}”": "Diferente de “{0}”",
+  "Added before your work sets. They count in your volume (Settings), but stay out of records and progression. Each one closes half the gap to the work weight, never below the bar on a barbell lift, and you can still change any of them mid-session.": "Entram antes das suas séries de trabalho. Contam no seu volume (Ajustes), mas ficam de fora dos recordes e da progressão. Cada uma fecha metade da distância até o peso de trabalho, nunca abaixo da barra vazia em um exercício com barra, e você ainda pode mudar qualquer uma no meio do treino.",
+  "Distance ({0})": "Distância ({0})",
+  "Medium {0} reps · heavy {1} · light {2}": "Médio {0} reps · pesado {1} · leve {2}",
+  "Move {0} down": "Descer {0}",
+  "Move {0} up": "Subir {0}",
+  "No longer a favourite.": "Não é mais favorita.",
+  "Plain http only on your home network": "http sem criptografia só na rede de casa",
+  "Plain http:// only works for an address on your home network, like 192.168.x.x, a .local name or a Tailscale 100.x address. Anything on the internet needs https://.": "O http:// sem criptografia só funciona para um endereço da sua rede de casa, como 192.168.x.x, um nome .local ou um endereço 100.x do Tailscale. Tudo o que está na internet precisa de https://.",
+  "Rest down to (s)": "Descanso até (s)",
+  "Show what you use, collapse what you rarely open and hide the rest. Hold a card to move it.": "Mostre o que você usa, recolha o que abre raramente e oculte o resto. Toque e segure um cartão para movê-lo.",
+  "Shows up when there is something to show": "Aparece quando houver algo para mostrar",
+  "Starred. It leads your routines now.": "Com estrela. Agora ela vem antes das suas rotinas.",
+  "Daily form": "Forma do dia",
+  'Time per exercise': 'Tempo por exercício',
 }
 
 export default { ...pt, ...PT_BR_OVERRIDES }
