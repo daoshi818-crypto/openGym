@@ -318,7 +318,7 @@ export default {
   </div>
   <text class="hint-line" if="{{ hint }}">{{ hint }}</text>
   <div class="body {{ hint ? 'with-hint' : '' }}">
-    <list class="scroll" id="exercises" touch-focusable="true" style="height: {{ hint ? '338px' : '366px' }};">
+    <list class="scroll" id="exercises" touch-focusable="true" style="height: {{ hint ? '328px' : '356px' }};">
       <list-item type="{{ item.kind }}" for="{{ item in listRows }}" tid="key">
         <div class="exrow {{ item.current ? 'current' : item.allDone ? 'finished' : '' }} {{ item.superset ? 'superset' : '' }}" if="{{ item.kind === 'exercise' }}" onclick="tapExercise(item)">
           <div class="ex-line">
@@ -328,7 +328,7 @@ export default {
               <text class="badge-text {{ item.current ? 'cur-text' : item.allDone ? 'done-text' : '' }}">{{ item.current ? '进行中' : item.allDone ? '已完' : '剩 ' + (item.totalCount - item.doneCount) + ' 组' }}</text>
             </div>
           </div>
-          <text class="ex-sub">{{ item.subText }}</text><text class="unit-label" if="{{ item.unit }}">{{ item.unit }}</text>
+          <div class="sub-row"><text class="ex-sub">{{ item.subText }}</text><text class="unit-label" if="{{ item.unit }}">{{ item.unit }}</text></div>
         </div>
         <div class="chip-row" if="{{ item.kind === 'set-chunk' }}">
           <div class="set-chip {{ item.c0.active ? 'chip-active' : item.c0.done ? 'chip-done' : '' }} {{ item.c0.warmup ? 'chip-warmup' : '' }}" if="{{ item.c0 }}" onclick="pickRow(item.c0)">
@@ -348,26 +348,27 @@ export default {
 
 <style>
 .page { width: 100%; height: 100%; background-color: #000000; flex-direction: column; align-items: center; }
-.list-header { width: 354px; height: 52px; margin-top: 14px; margin-bottom: 10px; flex-direction: row; align-items: center; justify-content: space-between; }
-.back-btn { padding-right: 12px; height: 52px; flex-direction: row; align-items: center; }
-.back-icon-wrap { width: 38px; height: 38px; background-color: #1B1D24; border-radius: 19px; align-items: center; justify-content: center; margin-right: 8px; }
+.list-header { width: 316px; height: 48px; margin-top: 26px; margin-bottom: 8px; flex-direction: row; align-items: center; justify-content: space-between; }
+.back-btn { padding-right: 10px; height: 48px; flex-direction: row; align-items: center; }
+.back-icon-wrap { width: 36px; height: 36px; background-color: #1B1D24; border-radius: 18px; align-items: center; justify-content: center; margin-right: 8px; }
 .back-icon { width: 22px; height: 22px; }
-.header-title { font-size: 22px; font-weight: bold; color: #FFFFFF; }
-.list-progress-pill { background-color: #142207; border-radius: 16px; padding-left: 12px; padding-right: 12px; height: 32px; justify-content: center; align-items: center; }
+.header-title { font-size: 21px; font-weight: bold; color: #FFFFFF; }
+.list-progress-pill { background-color: #142207; border-radius: 15px; padding-left: 11px; padding-right: 11px; height: 30px; justify-content: center; align-items: center; }
 .list-progress-text { font-size: 16px; font-weight: bold; color: #A3E635; }
-.hint-line { width: 354px; height: 28px; color: #FF9F0A; font-size: 16px; lines: 1; text-overflow: ellipsis; }
-.body, .scroll { width: 354px; height: 366px; }
-.with-hint { height: 338px; }
-.exrow { position: relative; width: 354px; min-height: 92px; padding: 14px 16px; margin-bottom: 12px; border-radius: 24px; background-color: #141519; border-width: 1px; border-color: #20222A; flex-direction: column; justify-content: center; }
+.hint-line { width: 344px; height: 28px; color: #FF9F0A; font-size: 16px; lines: 1; text-overflow: ellipsis; }
+.body, .scroll { width: 344px; height: 356px; padding-bottom: 32px; }
+.with-hint { height: 328px; }
+.exrow { position: relative; width: 344px; min-height: 92px; padding: 14px 16px; margin-bottom: 12px; border-radius: 24px; background-color: #141519; border-width: 1px; border-color: #20222A; flex-direction: column; justify-content: center; }
 .current { background-color: #121B09; border-width: 2px; border-color: #A3E635; }
 .finished { background-color: #0D0E11; border-color: #17181E; }
 .superset { border-left-width: 5px; border-left-color: #A855F7; }
-.unit-label { color: #40C8E0; font-size: 14px; font-weight: bold; margin-top: 2px; }
+.sub-row { flex-direction: row; align-items: center; margin-top: 5px; }
+.unit-label { color: #40C8E0; font-size: 13px; font-weight: bold; margin-left: 8px; padding: 1px 6px; border-radius: 6px; background-color: #102630; }
 .chip-warmup { background-color: #3A260A; border-color: #FF9F0A; }
 .ex-line { flex-direction: row; align-items: center; justify-content: space-between; }
 .exname { flex: 1; min-width: 0px; font-size: 23px; font-weight: bold; color: #FFFFFF; lines: 0; line-height: 28px; }
 .dim { color: #6B707C; }
-.ex-sub { font-size: 17px; color: #8E939E; margin-top: 5px; lines: 1; text-overflow: ellipsis; }
+.ex-sub { font-size: 17px; color: #8E939E; lines: 1; text-overflow: ellipsis; }
 .badge { height: 36px; border-radius: 18px; margin-left: 6px; padding: 0px 12px; flex-direction: row; align-items: center; justify-content: center; }
 .badge-cur { background-color: #233B0C; }
 .badge-done { background-color: #162410; }
@@ -376,8 +377,8 @@ export default {
 .badge-text { font-size: 15px; color: #CBD5E1; }
 .cur-text { color: #A3E635; }
 .done-text { color: #65A30D; }
-.chip-row { width: 354px; height: 72px; flex-direction: row; justify-content: space-between; padding-left: 0px; }
-.set-chip { width: 170px; height: 62px; margin-right: 0px; border-radius: 22px; background-color: #1D2028; border-width: 1px; border-color: #2C303D; flex-direction: row; align-items: center; justify-content: center; }
+.chip-row { width: 344px; height: 72px; flex-direction: row; justify-content: space-between; padding-left: 0px; }
+.set-chip { width: 166px; height: 62px; margin-right: 0px; border-radius: 22px; background-color: #1D2028; border-width: 1px; border-color: #2C303D; flex-direction: row; align-items: center; justify-content: center; }
 .chip-active { background-color: #A3E635; border-color: #A3E635; }
 .chip-done { background-color: #14220B; border-color: #2D4E13; }
 .chip-text { font-size: 20px; font-weight: bold; color: #FFFFFF; }

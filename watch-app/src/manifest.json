@@ -2,8 +2,8 @@
   "package": "com.zcode.gymtimer",
   "name": "opengym",
   "icon": "/assets/images/logo.png",
-  "versionName": "0.6.58",
-  "versionCode": 77,
+  "versionName": "0.6.59",
+  "versionCode": 78,
   "appCategory": [
     "health"
   ],
@@ -69,6 +69,13 @@
       "name": "watch.permission.READ_HEALTH_DATA"
     }
   ],
+  "customData": {
+    "publisher": "daoshi818-crypto",
+    "author": "openGym Contributors",
+    "copyright": "Copyright 2026 Duarte Santos",
+    "license": "AGPL-3.0-or-later",
+    "homepage": "github.com/daoshi818-crypto"
+  },
   "router": {
     "entry": "Index",
     "pages": {

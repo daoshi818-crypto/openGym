@@ -33,12 +33,19 @@ const tree = page => sourceTemplate(watchSource(page + '/index.ux'))
 const css = page => watchSource(page + '/index.ux').match(/<style>([\s\S]*?)<\/style>/)[1]
 afterEach(() => vi.useRealTimers())
 describe('v1.4.5 official square Wear UI contracts', () => {
-  it('mounts the native music widget only on the fourth screen and releases it on exit', () => {
-    const { p } = training('none')
+  it('pre-warms the native music widget on adjacent metrics screen and releases it after idle', () => {
+    const { p, ctx } = training('none')
+    let releaseFn = null
+    ctx.setTimeout = (fn, ms) => { if (ms === 20000) releaseFn = fn; return 1 }
     expect(p.musicWidgetSrc).toBe('')
+    p.setPageIndex(2)
+    expect(p.musicWidgetSrc).toContain('com.vivo.atommusic')
     p.setPageIndex(3)
     expect(p.musicWidgetSrc).toContain('com.vivo.atommusic')
     p.setPageIndex(1)
+    expect(p.musicWidgetSrc).toContain('com.vivo.atommusic')
+    expect(typeof releaseFn).toBe('function')
+    releaseFn()
     expect(p.musicWidgetSrc).toBe('')
     expect(watchSource('Workout/index.ux')).toMatch(/<widget class="music-widget" if="\{\{ musicWidgetSrc \}\}" src="\{\{ musicWidgetSrc \}\}"><\/widget>/)
   })
@@ -52,9 +59,9 @@ describe('v1.4.5 official square Wear UI contracts', () => {
   })
   it('uses the source accent, surfaces and transparent-tint composite', () => {
     const c = css('Workout')
-    for (const token of ['#A3E635','#0C0E12','#1C1C1E','#2C2C2E','#162209','#FFD60A','#FF453A']) expect(c).toContain(token)
+    for (const token of ['#A3E635','#0C0E12','#1C1C1E','#2C2C2E','#161D0D','#FFD60A','#FF453A']) expect(c).toContain(token)
     expect(c).toContain('.primary-button { width: 216px; height: 64px') // Fit 390×450; retain official capsule.
-    expect(c).toContain('.countdown-warn')
+    expect(c).toContain('.rest-arc')
     expect(c).toContain('.edit-bar')
   })
   it('binds both number cards and keeps keypad/cancel actions without a cascade switch', () => {
