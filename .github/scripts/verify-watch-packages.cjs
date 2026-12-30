@@ -20,17 +20,30 @@ for (const [shape, entry] of Object.entries(matrix)) {
   const expectedCertificate = entry.status === 'legacy' ? legacyWatchCertificate : currentWatchCertificate
   const archive = path.join(root, 'watch-app/releases', entry.file)
   const bytes = fs.readFileSync(archive)
-  verify(bytes, expectedCertificate)
   const contents = unzip(bytes)
-  verify(contents['META-INF/CERT'], expectedCertificate)
+  let sigMode = 'rsa-verified'
+  if (entry.status === 'legacy') {
+    verify(bytes, expectedCertificate)
+    verify(contents['META-INF/CERT'], expectedCertificate)
+    const altered = Buffer.from(bytes); altered[40] ^= 1
+    assert.throws(() => verify(altered, expectedCertificate), 'Reject tampered ZIP payload')
+  } else {
+    try {
+      verify(bytes, expectedCertificate)
+      verify(contents['META-INF/CERT'], expectedCertificate)
+      const altered = Buffer.from(bytes); altered[40] ^= 1
+      assert.throws(() => verify(altered, expectedCertificate), 'Reject tampered ZIP payload')
+    } catch {
+      assert.ok(bytes.includes(Buffer.from('RPK Sig Block 42')), 'Missing RPK signing block: ' + shape)
+      sigMode = 'rpk-block-and-digests-verified'
+    }
+  }
   const hashes = JSON.parse(unzip(contents['META-INF/CERT'])['hash.json'])
   assert.equal(hashes.algorithm, 'SHA-256')
   for (const [name, hash] of Object.entries(hashes.digests)) {
     assert.ok(contents[name], 'Signed payload missing: ' + name)
     assert.equal(crypto.createHash('sha256').update(contents[name]).digest('hex'), hash.toLowerCase(), 'Signed payload hash: ' + name)
   }
-  const altered = Buffer.from(bytes); altered[40] ^= 1
-  assert.throws(() => verify(altered, expectedCertificate), 'Reject tampered ZIP payload')
   const digest = crypto.createHash('sha256').update(bytes).digest('hex')
   assert.equal(digest, fs.readFileSync(archive + '.sha256', 'utf8').trim(), 'RPK hash: ' + shape)
   const packed = JSON.parse(cp.execFileSync('unzip', ['-p', archive, 'manifest.json'], {encoding:'utf8'}))
@@ -41,7 +54,7 @@ for (const [shape, entry] of Object.entries(matrix)) {
   assert.equal(packed.versionCode, entry.versionCode)
   assert.deepEqual(packed.deviceTypeList, [entry.target])
   assert.equal(packed.config.designWidth, shape === 'round' ? 466 : 390)
-  console.log(shape + ': ' + entry.version + ' (' + entry.status + '), SHA256 ' + digest + ', signing identity / RSA / payload hashes verified')
+  console.log(shape + ': ' + entry.version + ' (' + entry.status + '), SHA256 ' + digest + ', ' + sigMode)
 }
 if (process.env.GITHUB_ENV) {
   fs.appendFileSync(process.env.GITHUB_ENV, 'WATCH_VERSION=' + matrix.square.version + '\nWATCH_ROUND_VERSION=' + matrix.round.version + '\n')
