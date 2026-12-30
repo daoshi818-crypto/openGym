@@ -59,7 +59,7 @@ final class WatchSendGate<Q, R> {
         for (Job job : pending) if (job.priority >= wanted && (chosen == null || job.priority < chosen.priority)) chosen = job;
         if (chosen == null) chosen = pending.get(0);
         pending.remove(chosen);
-        if (chosen.slotKey != null) pendingSlots.remove(chosen.slotKey, chosen);
+        if (chosen.slotKey != null && pendingSlots.get(chosen.slotKey) == chosen) pendingSlots.remove(chosen.slotKey);
         active=chosen;
         if (!chosen.valid.getAsBoolean()) { finish(chosen, null); return; }
         if (chosen.priority == 0) highBurst++; else highBurst=0;
