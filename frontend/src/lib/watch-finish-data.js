@@ -1,10 +1,8 @@
-import { EXIDX, isCustomEx, beatsWeight, betterWeight } from './exercises.js'
-import { bestWeightFor, bestWeightForEntry, workoutVolume } from './history.js'
-import { isWarmupRow } from './workout-model.js'
-import { entryDbLoad } from './dumbbells.js'
-import { is1RMRecord } from './onerm.js'
+import { EXIDX, isCustomEx, beatsWeight } from './exercises.js'
+import { bestWeightForEntry, workoutVolume } from './history.js'
 import { exerciseMuscleSnapshot } from './muscles.js'
-import { buildCompletedWorkout, sessionEnd } from './finish-workout.js'
+import { sessionPrs, buildCompletedWorkout, sessionEnd } from './finish-workout.js'
+import { deriveSessionName } from './session-merge.js'
 import { backfillEnd, completeBackfill } from './backfill.js'
 import { saveResumedWorkout } from './session-resume.js'
 import { rebuildPrHistory } from './workout-date.js'
@@ -19,16 +17,13 @@ export function finishWorkoutData(s, endedAt, now = Date.now()) {
   const past = !!A.backfill
   const clockEnd = Number.isFinite(endedAt)
     ? Math.max(A.segmentStartedAt || A.start, Math.min(now, endedAt)) : now
-  const prs = [], e1prs = []
-  if (!past) A.entries.forEach(e => {
-    const loads = e.sets.filter(r => r.done && !isWarmupRow(r)).map(r => r.w).filter(w => w > 0)
-    const mx = loads.length ? loads.reduce((a, b) => betterWeight(e.id, a, b)) : 0
-    if (beatsWeight(e.id, mx, bestWeightFor(s, e.id, entryDbLoad(e)))) prs.push(e.id)
-    const rec = is1RMRecord(s, e.id, e)
-    if (rec && !prs.includes(e.id)) e1prs.push({ id: e.id, ...rec })
+  const { prs, e1prs } = past ? { prs: [], e1prs: [] } : sessionPrs(s, A.entries)
+  const w = buildCompletedWorkout(A, {
+    end: past ? backfillEnd(A) : sessionEnd(A, clockEnd),
+    prs,
+    snapshotFor: e => isCustomEx(EXIDX[e.id]) ? exerciseMuscleSnapshot(EXIDX[e.id]) : null,
+    nameFor: ids => deriveSessionName(ids.map(id => (s.routines || []).find(r => r && r.id === id)?.name).filter(Boolean)),
   })
-  const w = buildCompletedWorkout(A, { end: past ? backfillEnd(A) : sessionEnd(A, clockEnd), prs,
-    snapshotFor: e => isCustomEx(EXIDX[e.id]) ? exerciseMuscleSnapshot(EXIDX[e.id]) : null })
   w.vol = workoutVolume(w)
   let shown = w
   if (past) {

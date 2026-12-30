@@ -22,15 +22,19 @@ public final class WatchWorkoutService extends Service {
     }
     @Override public IBinder onBind(Intent intent) { return null; }
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        String title = intent == null ? null : intent.getStringExtra("title");
+        String subtitle = intent == null ? null : intent.getStringExtra("subtitle");
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager manager = getSystemService(NotificationManager.class);
-            manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Watch workout sync", NotificationManager.IMPORTANCE_LOW));
+            manager.createNotificationChannel(new NotificationChannel(CHANNEL, "openGym 训练同步", NotificationManager.IMPORTANCE_LOW));
             builder = new Notification.Builder(this, CHANNEL);
         } else builder = new Notification.Builder(this);
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = builder.setSmallIcon(R.drawable.ic_stat_dumbbell).setContentTitle("Watch workout sync")
-                .setContentText("Keeping your current workout in sync").setOngoing(true).setContentIntent(open).build();
+        Notification notification = builder.setSmallIcon(R.drawable.ic_stat_dumbbell)
+                .setContentTitle(title == null || title.trim().isEmpty() ? "openGym 训练同步中" : title)
+                .setContentText(subtitle == null || subtitle.trim().isEmpty() ? "正在同步手机与手表的训练进度" : subtitle)
+                .setOnlyAlertOnce(true).setOngoing(true).setContentIntent(open).build();
         if (Build.VERSION.SDK_INT >= 34) startForeground(43, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         else startForeground(43, notification);
         return START_NOT_STICKY;

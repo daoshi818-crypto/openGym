@@ -13,9 +13,9 @@ describe('active workout watch plan', () => {
     active: { start: 123, name: 'Today', entries: [{ name: 'Squat',
       sets: [{ warmup: true, w: 20, r: 10 }, { w: 60, r: 8 }, { w: 60, r: 8 }] }] } }
 
-  it('builds the current session independently of the displayed route, excluding warmups', () => {
+  it('builds the current session independently of the displayed route, including warmups', () => {
     expect(watchPlanOf(S)).toMatchObject({ sid: '123', profile: { weight: 80 },
-      workout: { name: 'Today', exercises: [{ name: 'Squat', sets: 2, weight: 60, reps: 8, restSec: 90 }] } })
+      workout: { name: 'Today', exercises: [{ name: 'Squat', sets: 3, weight: 20, reps: 10, restSec: 90 }] } })
   })
 
   it('does not publish an ended session or the historical workout editor', () => {
@@ -95,7 +95,7 @@ describe('Last time is resolved for the active workout', () => {
   it('reuses the plan builder for the reconnect snapshot instead of a second history query', () => {
     const plan = watchPlanOf(S)
     const snap = watchSnapshotOf(S, null, 1000)
-    expect(snap.exercises).toEqual(plan.workout.exercises)
+    expect(snap.exercises).toEqual(plan.workout.exercises.map(({ rows, weight, ...exercise }) => exercise))
     expect(snap.exercises[1].lastTime.sourceRoutineId).toBe('B')
   })
 
@@ -117,8 +117,8 @@ describe('Last time is resolved for the active workout', () => {
 
   it('adds lastTime without disturbing the existing fields, protocol or stable identity', () => {
     const ex = watchPlanOf(S).workout.exercises[0]
-    expect(Object.keys(ex).sort()).toEqual(['entryInstanceId', 'id', 'lastTime', 'muscles', 'name', 'reps', 'restSec',
-      'setIds', 'sets', 'weight', 'weightUnit'])
+    expect(Object.keys(ex).sort()).toEqual(['entryInstanceId', 'id', 'lastTime', 'muscles', 'name', 'prBase', 'reps', 'restSec',
+      'rows', 'setIds', 'sets', 'weight', 'weightStep', 'weightUnit'])
     const plan = watchPlanOf(S)
     expect(plan.protocolVersion).toBe(2)
     expect(plan.capabilities).toEqual({ setEffort: expect.anything() })

@@ -17,6 +17,33 @@ import { isDue } from './core/due.js';
 // Re-exported so nothing that reached it through this module has to move.
 export { isDue };
 
+/* What a failed review means for the next scheduled one (B9, idea from #983 by @radu781). A failure
+ * another try cannot fix (a refused key, no runtime, the provider saying no, a payload too big for
+ * it, a schema it cannot take) counts as this round's review: tried again every minute, it was
+ * queued, failed and spent the day's cap before the real slot, and nothing ever reached the
+ * provider. A passing one (no network, a timeout, a restart) is tried again, but not before
+ * RETRY_AFTER_MS. Kept here rather than in core/due.js because this file may only depend on the
+ * same public surface the phone shares (core/due.js is shared, cadence.js is the server tick). */
+export const FINAL_FAILURES = new Set(['auth', 'quota', 'missing', 'provider', 'unprivileged', 'schema', 'toolarge', 'unusable']);
+export const RETRY_AFTER_MS = 15 * 60000;
+
+/** When the last review that settles this round ran: answered, or failed for good. */
+export function reviewedAtOf(history) {
+  let at = 0;
+  for (const h of history || []) {
+    if (h?.kind !== 'review') continue;
+    const settled = h.outcome === 'ready' || h.outcome === 'nochange' || (h.outcome === 'failed' && FINAL_FAILURES.has(h.errorClass));
+    if (settled) at = Math.max(at, Number(h.at) || 0);
+  }
+  return at;
+}
+
+/** Whether a scheduled review that just failed for a passing reason is still waiting its turn. */
+export function retryWaiting(history, now = Date.now()) {
+  const last = [...(history || [])].reverse().find(h => h?.kind === 'review' && h.trigger === 'scheduled');
+  return !!last && last.outcome === 'failed' && !FINAL_FAILURES.has(last.errorClass) && now - (Number(last.at) || 0) < RETRY_AFTER_MS;
+}
+
 
 const TICK_MS = 60000;
 
@@ -39,10 +66,11 @@ export function startCadence(deps) {
         // Reviewed means the model read those workouts and answered — with a proposal, with
         // "nothing to change", or with an answer that failed validation and was paid for all the
         // same. A call that never reached it (timeout, no runtime, consent, switched off) is retried.
-        const reviewedAt = Math.max(0, ...jobs.readUser(user.id).history
-          .filter(h => h.kind === 'review' && (h.outcome === 'ready' || h.outcome === 'nochange'
-            || (h.outcome === 'failed' && h.errorClass === 'unusable')))
-          .map(h => h.at || 0));
+        // A failure no retry fixes (a refused key, no runtime) counts too, or the tick queued it
+        // again every minute and spent the day's cap on it (#983).
+        const history = jobs.readUser(user.id).history;
+        const reviewedAt = reviewedAtOf(history);
+        if (retryWaiting(history)) continue;
         const tz = coach.cadence?.weekly ? (S.reminder?.tz || 'UTC') : null;
         const now = tz ? deps.userNow(tz) : null;
         if (!isDue(coach, S, now, reviewedAt, tz)) continue;

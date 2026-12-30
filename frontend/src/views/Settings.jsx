@@ -47,6 +47,9 @@ import BackupFolderRow, { useBackupFolder, autoBackupSubtitle } from '../compone
 import { ServerSyncSection, KeptChangesRows, leaveServer, connectServer, passkeySignIn } from '../components/ServerSync.jsx'
 import { passwordOn, PasswordRow, openPasswordSignIn, openPasswordRegister } from '../components/PasswordAuth.jsx'
 import { usePasskeys, PasskeysRow, DeviceLinkRow, openDeviceLinkRedeem, PairSheet } from '../components/Passkeys.jsx'
+import { warmupAutoOf } from '../lib/warmup-ramp.js'
+import { STEPS, profileStep, stepOverrides, applyStepToAll, fmtStepLabel } from '../lib/weight-step.js'
+import { dailyModeOf, settleAll } from '../lib/weigh-ins.js'
 import { Section, Row, SelectRow, Switch, Segmented, Button, TextField, SearchField } from '../components/ui.jsx'
 import { PAGES, ROOT_GROUPS, pageVisible, searchSettings, pageTrail } from './settings-pages.js'
 import { THEMES, inSeason, seasonChoice, activeSeason } from '../lib/seasonal.js'
@@ -463,6 +466,18 @@ export default function Settings({ page = null, find = null, via = null }) {
 
   const pages = {
     workout: () => <>
+      {/* Warm-ups that build themselves from the work weight (#156, lib/warmup-ramp.js). Off by
+          default, so nothing changes until someone asks; an exercise can still pick Auto, its own
+          rows or none in its settings, and one with its own number of ramp sets keeps them. */}
+      <Section title={t('Warm-ups')} footer={t('Built from your work weight and rounded to this gym’s plates and dumbbells. An exercise can pick its own in its settings.')}>
+        <SelectRow icon="sunrise" iconTint="var(--orange)" title={t('Automatic warm-ups')}
+          value={warmupAutoOf(S)} onChange={v => update(s => { s.warmupAuto = v })}
+          options={[
+            { value: 'off', label: t('Off'), subtitle: t('Only the warm-ups you plan yourself.') },
+            { value: 'compounds', label: t('Compound lifts'), subtitle: t('Squats, presses, rows and friends get a ramp. Curls and raises start cold.') },
+            { value: 'all', label: t('Every loaded lift'), subtitle: t('Heavy lifts get more rungs, light ones one or none.') },
+          ]} />
+      </Section>
       <Section title={t('Rest')} footer={t('Each exercise can have its own rest too. Set it in the exercise settings of a routine.')}>
         {restRow}
         {restPauseRow}
@@ -566,7 +581,7 @@ export default function Settings({ page = null, find = null, via = null }) {
             value={S.startFrom === 'last' ? 'last' : 'plan'} onChange={v => update(s => { s.startFrom = v })}
             options={[
               { value: 'plan', label: t('Your plan'), subtitle: t('The routine’s sets and reps. Your history decides the weight.') },
-              { value: 'last', label: t('Your last session'), subtitle: t('The reps you logged last time in that routine, carried over.') },
+              { value: 'last', label: t('Your last session'), subtitle: t('The reps you logged last time in that routine, carried over, and any warm-ups you set up yourself. With progression off, the weight too.') },
             ]} />
           {/* The arrow beside a finished set (#907, lib/set-trend.js). On unless switched off; off
               also takes the sentence out of the set number's own label, so a screen reader hears
@@ -575,6 +590,18 @@ export default function Settings({ page = null, find = null, via = null }) {
             subtitle={t('A small arrow on a finished set: up, same or down against the same set last time.')}>
             <Switch aria-label={t('Compare sets with last time')} checked={S.setTrend !== false}
               onChange={v => update(s => { s.setTrend = v })} />
+          </Row>
+          <Row icon="trophy" iconTint="var(--yellow)" title={t('Record trophies')}
+            subtitle={t('A trophy and a buzz the moment a set beats a record, and the same mark in History.')}>
+            <Switch aria-label={t('Record trophies')} checked={S.liveRecords !== false} onChange={v => update(s => { s.liveRecords = v })} />
+          </Row>
+          {S.liveRecords !== false && <Row icon="bell" iconTint="var(--orange)" title={t('Cheer on a record')}
+            subtitle={t('Two happy notes after the tick, when sounds are on.')}>
+            <Switch aria-label={t('Cheer on a record')} checked={S.recordSound !== false} onChange={v => update(s => { s.recordSound = v })} />
+          </Row>}
+          <Row icon="chartLine" iconTint="var(--blue)" title={t('How close to a record')}
+            subtitle={t('Under the next set: its share of your best e1RM and the reps a record needs.')}>
+            <Switch aria-label={t('How close to a record')} checked={S.recordHints !== false} onChange={v => update(s => { s.recordHints = v })} />
           </Row>
           <Row icon="stopwatch" iconTint="var(--orange)" title={t('Keep timing after target')}
             subtitle={t('Timed sets continue up to 15 extra minutes. Tap Done to log the actual duration.')}>
@@ -656,6 +683,13 @@ export default function Settings({ page = null, find = null, via = null }) {
           <Row icon="sun" iconTint="var(--yellow)" title={t('Flash the screen')}>
             <Switch checked={!!S.timerFlash} onChange={v => update(s => { s.timerFlash = v })} />
           </Row>
+          {/* Android app (#1475): optionally keep a locked phone dark in a pocket when rest ends. */}
+          {MOBILE && android && (
+            <Row icon="sun" iconTint="var(--yellow)" title={t('Light up the screen at rest end')}
+              subtitle={t('Off keeps a locked phone dark. The buzz and the sound still come.')}>
+              <Switch aria-label={t('Light up the screen at rest end')} checked={S.restLightScreen !== false} onChange={v => update(s => { s.restLightScreen = v })} />
+            </Row>
+          )}
         </Section>
       </>
     },
@@ -735,6 +769,31 @@ export default function Settings({ page = null, find = null, via = null }) {
             options={[{ value: 1, label: t('0.5') }, { value: 2, label: t('0.25') }]}
             value={S.wdec === 2 ? 2 : 1} onChange={v => update(s => { s.wdec = v })} />
         </Row>
+        {/* One step for every exercise (lib/weight-step.js): Automatic is each lift's own default
+            (2.5 kg, 5 for the legs). Kept per unit, like the plates. An exercise's own Step still
+            wins; "Apply to all exercises" clears those after asking, naming how many change. */}
+        <SelectRow icon="steps" iconTint="var(--teal)" title={t('Weight step')} sheetTitle={t('Weight step')}
+          value={profileStep(S) ?? 0}
+          onChange={v => update(s => { s.wstep = { ...(s.wstep || {}), [S.unit === 'lb' ? 'lb' : 'kg']: v > 0 ? v : 0 } })}
+          options={[{ value: 0, label: t('Automatic'), subtitle: t('Each lift steps by its usual amount, a bigger one for legs.') },
+            ...STEPS[S.unit === 'lb' ? 'lb' : 'kg'].map(v => ({ value: v, label: fmtStepLabel(v, S.unit) }))]} />
+        {(() => {
+          const step = profileStep(S)
+          const n = step ? stepOverrides(S, step) : 0
+          if (!n) return null
+          return <Row icon="repeat" iconTint="var(--teal)" title={t('Apply to all exercises')}
+            subtitle={tn('{0} exercise has a step of its own.', '{0} exercises have a step of their own.', n)} accessory="chevron"
+            onClick={() => confirmSheet({
+              title: t('Use {0} for every exercise?', fmtStepLabel(step, S.unit)),
+              message: tn('{0} exercise in your routines changes to it. You can still give any of them its own step later.',
+                '{0} exercises in your routines change to it. You can still give any of them its own step later.', n),
+              confirmText: t('Apply to all'),
+              onConfirm: () => {
+                update(s => { Object.assign(s, applyStepToAll(s)) })
+                toast(tn('{0} exercise now steps by {1}.', '{0} exercises now step by {1}.', n, fmtStepLabel(step, S.unit)))
+              },
+            })} />
+        })()}
         {/* Cardio speed (Discord "miles per hour"). Unlike the weight unit this converts nothing:
             speeds stay stored in km/h and only what is shown and typed follows it (lib/speed.js).
             Until chosen it follows the weight unit, so a profile in pounds already reads mph. */}
@@ -756,6 +815,16 @@ export default function Settings({ page = null, find = null, via = null }) {
             { value: 'wathan', label: 'Wathan' },
             { value: 'lander', label: 'Lander' },
             { value: 'weighted', label: t('Blend of all'), subtitle: t('Averages seven formulas and reads your RIR when you log it.') },
+          ]} />
+        {/* #859: a day can hold several weigh-ins. Which one is the day's number for the chart, the
+            trend, the goal line and the Coach (lib/weigh-ins.js). Morning is the default: it is the
+            weight worth comparing from one day to the next. */}
+        <SelectRow icon="scale" iconTint="var(--teal)" title={t('Daily weigh-in value')}
+          value={dailyModeOf(S)} onChange={v => update(s => { s.bwDaily = v; settleAll(s, v) })}
+          options={[
+            { value: 'first', label: t('Morning (first)'), subtitle: t('Before breakfast is the one to compare.') },
+            { value: 'avg', label: t('Average'), subtitle: t('Every weigh-in of the day counts the same.') },
+            { value: 'last', label: t('Last'), subtitle: t('The most recent one of the day.') },
           ]} />
       </Section>
     </>,

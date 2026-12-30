@@ -249,6 +249,12 @@ paths:
                     description: >-
                       When false, the client hides "continue without account".
                       Guest mode is purely client-side and never calls this API.
+                  gzip_body:
+                    type: boolean
+                    description: >-
+                      True when `PUT /api/data` takes a gzipped body (`Content-Encoding: gzip`).
+                      Sent to a signed-in caller only. Since v1.4.6; absent on an older server,
+                      where the app sends the body plain.
                   coach:
                     description: >-
                       Present for a signed-in caller and absent otherwise; `null` when this
@@ -552,7 +558,8 @@ paths:
         Bearer token ever issued for it, on every device, including a copy someone
         walked off with. Passkeys are untouched; signing back in works immediately.
         Also clears the caller's own cookie. Unredeemed pairing codes for the account
-        are voided too.
+        are voided too, and its Web Push subscriptions are removed, so no device keeps
+        getting its notifications.
       responses:
         '200':
           description: All sessions revoked.
@@ -1491,6 +1498,17 @@ paths:
         Every accepted write also starts the grace period of each stored file (tag `media`)
         the new state no longer references, and stops it for each one it references again.
         That bookkeeping never changes the answer.
+
+        The body may be gzipped, sent with `Content-Encoding: gzip` (`GET /api/config`
+        says so with `gzip_body`; since v1.4.6). The 5 MiB limit then applies to the
+        unzipped body as well. A plain body works as it always did. Only this route
+        unzips: anywhere else a gzipped body is `invalid json`.
+      parameters:
+        - name: Content-Encoding
+          in: header
+          required: false
+          description: '`gzip` when the body is gzipped. Leave it out (or send `identity`) for a plain body.'
+          schema: { type: string, enum: [gzip, identity] }
       requestBody:
         required: true
         content:
@@ -1561,13 +1579,28 @@ paths:
             `workouts`/`routines` set to anything other than an array or null. Entries inside
             those two arrays that are not objects (`null`, numbers, nested arrays) are dropped
             before the write rather than refused, so a client with a damaged copy still syncs.
+            Also a body sent with `Content-Encoding: gzip` that is not gzip (`invalid gzip`).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               examples:
                 missing: { value: { error: "state required" } }
                 invalid: { value: { error: "invalid state" } }
+                gzip: { value: { error: "invalid gzip" } }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '413':
+          description: The body, unzipped when it came gzipped, is over 5 MiB.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "body too large" }
+        '415':
+          description: >-
+            Not sent as `application/json`, or with a `Content-Encoding` other than `gzip`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "content-encoding must be gzip or none" }
 
   /api/data/rev:
     get:
@@ -1697,6 +1730,10 @@ paths:
         names the SHA-256 of the bytes, and the file is stored only if they hash to it.
         Idempotent: uploading a file the server already has answers 200 with `existed: true`.
 
+        Optional header `X-OpenGym-Account`: the account id the upload is meant for. When it is
+        not the session's account (the browser signed in as someone else meanwhile) the upload
+        is refused with 409 `account-mismatch` and nothing is stored.
+
         What is stored is decided by the file's first bytes, not by the declared type. The
         declared type only has to be in the same category, a still (JPEG, PNG, WebP, GIF) or a
         video (MP4, MOV, WebM): a JPEG declared as a GIF is stored as the JPEG it is, a video
@@ -1747,6 +1784,14 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: "the file does not match its name", code: "hash-mismatch" }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: >-
+            The `X-OpenGym-Account` header names an account other than the session's
+            (`account-mismatch`); nothing is stored.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "signed in as another account now", code: "account-mismatch" }
         '403':
           description: A browser request from another origin (see *CSRF*).
           content:
@@ -1811,6 +1856,9 @@ paths:
         same call moves a guest's files into a new account, a phone's into its pairing, a
         backup's into the server, and re-sends a file the sweep removed while a device still
         had it. Answered from the caller's own folder only.
+
+        Takes the same optional `X-OpenGym-Account` header as the upload: another account than
+        the session's answers 409 `account-mismatch`.
       requestBody:
         required: true
         content:
@@ -1842,6 +1890,14 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: >-
+            The `X-OpenGym-Account` header names an account other than the session's
+            (`account-mismatch`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "signed in as another account now", code: "account-mismatch" }
         '403':
           description: A browser request from another origin (see *CSRF*).
           content:

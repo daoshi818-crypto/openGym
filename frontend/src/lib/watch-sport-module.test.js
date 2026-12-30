@@ -10,13 +10,21 @@ const native = {
 }
 const resident = { start: vi.fn(), stop: vi.fn() }
 const exchange = { getSync: vi.fn(() => ({ state: 'idle' })) }
-afterEach(() => { delete globalThis.requireModule; delete globalThis.$app_require$; delete globalThis.systemEvent; bindRuntime({}) })
+afterEach(() => {
+  delete globalThis.requireModule
+  delete globalThis.$app_require$
+  delete globalThis.systemEvent
+  runtime().sportModule = null
+  runtime().sportModulePending = null
+  runtime().sportModuleFinal = null
+  bindRuntime({})
+})
 
 describe('BlueOS strength sport module', () => {
   it('runs lifecycle, records sets and reads authoritative summary', async () => {
     globalThis.requireModule = name => ({ SPORT_MODULE: native, SPORT_RECORD_MODULE: {}, 'system.resident': resident, 'service.exchange': exchange })[name]
     const sport = await import('../../../watch-app/src/lib/sport-module.js')
-    expect(sport.startSportModule({ sid: 'sid' })).toBe(true)
+    expect(sport.startSportModule({ active: true, sid: 'sid' })).toBe(true)
     expect(native.jni_PrepareSport).toHaveBeenCalledWith({ key: 202 })
     expect(native.jni_PreSubHr).toHaveBeenCalledWith({ key: 202 })
     expect(native.jni_BeginSport).toHaveBeenCalledWith({ key: 202 })
@@ -42,7 +50,7 @@ describe('BlueOS strength sport module', () => {
     }) }) })) }
     globalThis.requireModule = key => ({ SPORT_MODULE: device, SPORT_REPORT_MODULE: report })[key]
     const sport = await import('../../../watch-app/src/lib/sport-module.js')
-    sport.startSportModule({ sid: 'effects' })
+    sport.startSportModule({ active: true, sid: 'effects' })
     expect(device.jni_setSportAODState).toHaveBeenCalledWith(1)
     runtime().keepSportAlive()
     runtime().playSportRemind()
@@ -61,7 +69,7 @@ describe('BlueOS strength sport module', () => {
   it('falls back without native module and aborts invalid sport', async () => {
     globalThis.requireModule = () => { throw new Error('unavailable') }
     const sport = await import('../../../watch-app/src/lib/sport-module.js')
-    expect(sport.startSportModule({ sid: 'fallback' })).toBe(false)
+    expect(sport.startSportModule({ active: true, sid: 'fallback' })).toBe(false)
     expect(sport.sportCalories()).toBeNull()
   })
   it('loads BlueOS features and consumes firmware event and report formats', async () => {
@@ -74,7 +82,7 @@ describe('BlueOS strength sport module', () => {
     globalThis.requireModule = name => name === 'SPORT_MODULE' ? sportNative : name === 'SPORT_RECORD_MODULE' ? records : undefined
     globalThis.$app_require$ = name => features[name.replace('@app-module/', '')]
     const sport = await import('../../../watch-app/src/lib/sport-module.js?firmware')
-    expect(sport.startSportModule({ sid: 'firmware' })).toBe(true)
+    expect(sport.startSportModule({ active: true, sid: 'firmware' })).toBe(true)
     callbacks.onReceive({ eventType: 'realTimeData', data: { clr: 0, hr: 137 } })
     expect(sport.sportHeartRate()).toBe(137)
     expect(sport.sportCalories()).toBeNull()
@@ -83,12 +91,29 @@ describe('BlueOS strength sport module', () => {
     expect(records.jni_GetSportReportByTag).toHaveBeenCalledWith(7, 9)
     expect(sportNative.removeListener).toHaveBeenCalledWith('onReceive', callbacks.onReceive)
   })
+  it('extracts bounded GT1 chart and full native report metrics', async () => {
+    const callbacks = {}
+    const nativeSport = { ...native, on: (name, cb) => { callbacks[name] = cb }, jni_GetSportReportSummary: vi.fn(() => null),
+      jni_EndSport: () => setTimeout(() => callbacks.onReport({ id: 88, startTime: 22 }), 1) }
+    const report = { jni_GetSportReportByTag: vi.fn(() => ({ normal_chart: [{ type: 'sport_ui_hr_chart', array: Array.from({ length: 240 }, (_, i) => 80 + i % 80) }],
+      data: JSON.stringify({ min_hr_str: '61', aerobic_training: 4, training_indicator: 77, recovery_time_hh: 1, recovery_time_mm: 5,
+        hr_section_set: [90, 110, 130, 150, 170], easy_run: 10, marathon_run: 20, lactate_threshold_intensity: 30,
+        anaerobic_endurance: 40, vo2_max_intensity: 50, fat_burn_duration: 12, fat_burn_percentage: 34, fat_burn_effect: 2 }) })) }
+    globalThis.requireModule = key => ({ SPORT_MODULE: nativeSport, SPORT_REPORT_MODULE: report })[key]
+    const sport = await import('../../../watch-app/src/lib/sport-module.js?full-gt1')
+    sport.startSportModule({ active: true, sid: 'full' })
+    const result = await sport.finishSportModule()
+    expect(result).toMatchObject({ minHr: 61, aerobicEffect: 0.4, trainingLoad: 77, recoveryMinutes: 65,
+      hrSampleCount: 240, hrZones: { bounds: [90, 110, 130, 150, 170], seconds: [10, 20, 30, 40, 50] },
+      fatBurnDuration: 12, fatBurnPercent: 34, fatBurnEffect: 2 })
+    expect(result.hrCurve).toHaveLength(120)
+  })
   it('aborts discarded sessions and makes badge open and close idempotent', async () => {
     vi.clearAllMocks()
     const nativeSport = { ...native, jni_GetSportReportSummary: vi.fn(() => ({ kcal: 0 })) }
     globalThis.requireModule = name => name === 'SPORT_MODULE' ? nativeSport : ({ 'system.resident': resident, 'service.exchange': exchange })[name]
     const sport = await import('../../../watch-app/src/lib/sport-module.js?discard')
-    expect(sport.startSportModule({ sid: 'discard' })).toBe(true)
+    expect(sport.startSportModule({ active: true, sid: 'discard' })).toBe(true)
     sport.finishSportModule({ disposition: 'discarded' })
     expect(nativeSport.jni_AbortSport).toHaveBeenCalledOnce()
     expect(nativeSport.jni_EndSport).not.toHaveBeenCalled()
@@ -108,7 +133,7 @@ describe('BlueOS strength sport module', () => {
     const sportNative = { ...native, onReceive: receive, jni_GetSportReportSummary: vi.fn(() => ({ kcal: 0 })) }
     globalThis.requireModule = name => name === 'SPORT_MODULE' ? sportNative : ({ 'system.resident': resident, 'service.exchange': exchange })[name]
     const sport = await import('../../../watch-app/src/lib/sport-module.js?zero-kcal')
-    expect(sport.startSportModule({ sid: 'zero-kcal' })).toBe(true)
+    expect(sport.startSportModule({ active: true, sid: 'zero-kcal' })).toBe(true)
     const callback = receive.mock.calls[0][0]
     callback({ data: { clr: 35 } })
     expect(sport.finishSportModule()).toMatchObject({ kcal: 35 })
@@ -117,7 +142,7 @@ describe('BlueOS strength sport module', () => {
     const sportNative = { ...native, jni_GetSportReportSummary: vi.fn(() => ({ kcal: 0 })) }
     globalThis.requireModule = name => name === 'SPORT_MODULE' ? sportNative : ({ 'system.resident': resident, 'service.exchange': exchange })[name]
     const sport = await import('../../../watch-app/src/lib/sport-module.js?set-id-dedupe')
-    expect(sport.startSportModule({ sid: 'set-id-dedupe' })).toBe(true)
+    expect(sport.startSportModule({ active: true, sid: 'set-id-dedupe' })).toBe(true)
     expect(sportNative.jni_PreSubHr).toHaveBeenCalledWith({ key: 202 })
     runtime().sportModule.active = false
     runtime().sportModulePending = { sid: 'pending', recordedSetKeys: new Set(), pendingSets: [] }
@@ -160,13 +185,13 @@ describe('BlueOS strength sport module', () => {
       globalThis.$app_require$ = name => ({ 'system.app': appF, 'system.resident': resident, 'service.exchange': exchange })[name.replace('@app-module/', '')]
       runtime().hrCapture = { stop: stopHr }
       const sport = await import('../../../watch-app/src/lib/sport-module.js?async-kill')
-      expect(sport.startSportModule({ sid: 'kill-1', startedAt: Date.now() })).toBe(false)
+      expect(sport.startSportModule({ active: true, sid: 'kill-1', startedAt: Date.now() })).toBe(false)
       expect(appF.stopService).toHaveBeenCalledWith('com.vivo.sport')
       expect(appF.finishApp).toHaveBeenCalledWith('com.vivo.sport')
       expect(appF.finishApp).toHaveBeenCalledWith({ package: 'com.vivo.sport' })
       // Calling startSportModule again while pending must not duplicate kill calls or drop queued sets.
       expect(sport.recordSportSet({ name: '卧推' }, { w: 80, r: 6 }, 25, 1, 'kg')).toBe(true)
-      expect(sport.startSportModule({ sid: 'kill-1', startedAt: Date.now() })).toBe(false)
+      expect(sport.startSportModule({ active: true, sid: 'kill-1', startedAt: Date.now() })).toBe(false)
       expect(appF.stopService).toHaveBeenCalledTimes(1)
       locked = false
       vi.advanceTimersByTime(350)
@@ -196,7 +221,7 @@ describe('BlueOS strength sport module', () => {
       globalThis.requireModule = name => name === 'SPORT_MODULE' ? sportNative : name === 'SPORT_RECORD_MODULE' ? records : ({ 'system.resident': resident, 'service.exchange': exchange })[name]
       const sport = await import('../../../watch-app/src/lib/sport-module.js?wait-report')
       const startedAt = Date.now()
-      expect(sport.startSportModule({ sid: 'wait-1', startedAt })).toBe(true)
+      expect(sport.startSportModule({ active: true, sid: 'wait-1', startedAt })).toBe(true)
       const promise = sport.finishSportModule({ save: true, reportWaitMs: 850 })
       expect(order).toEqual(['end'])
       vi.advanceTimersByTime(850)
@@ -216,7 +241,7 @@ describe('BlueOS strength sport module', () => {
       badge.showWatchfaceBadge()
       badge.showWatchfaceBadge()
       expect(publish).toHaveBeenCalledTimes(1)
-      vi.advanceTimersByTime(1001)
+      vi.advanceTimersByTime(1100)
       badge.showWatchfaceBadge()
       expect(publish).toHaveBeenCalledTimes(2)
     } finally { vi.useRealTimers() }
@@ -233,22 +258,35 @@ describe('BlueOS strength sport module', () => {
       bindRuntime({ systemEvent })
       globalThis.systemEvent = systemEvent
       runtime().systemEvent = systemEvent
+      runtime().watchfaceBadgeShown = false
+      runtime().watchfaceBadgeAt = 0
+      runtime().watchfaceBadgeRetryTimer = null
+      runtime().watchfaceBadgeGuardTimer = null
       runtime().watchfaceBadgeGuardId = null
       runtime().watchfaceBadgeGuardIds = []
       const badge = await import('../../../watch-app/src/lib/watchface-badge.js?self-heal')
       badge.showWatchfaceBadge('com.zcode.gymtimer', { force: true })
       expect(systemEvent.subscribe).toHaveBeenCalledTimes(2)
       callbacks['common.event.TEMPSTATUS_CLOSE']({ params: { appName: 'com.vivo.sportcoach' } })
-      vi.advanceTimersByTime(150)
+      vi.advanceTimersByTime(1100)
       expect(publish.mock.calls.filter(([event]) => event?.eventName === 'common.event.TEMPSTATUS_OPEN')).toHaveLength(2)
       callbacks['usual.event.SCREEN_PRE_ON_C']()
-      vi.advanceTimersByTime(150)
+      vi.advanceTimersByTime(1100)
       expect(publish.mock.calls.filter(([event]) => event?.eventName === 'common.event.TEMPSTATUS_OPEN')).toHaveLength(3)
       badge.hideWatchfaceBadge({ force: true })
       callbacks['common.event.TEMPSTATUS_CLOSE']({ params: { appName: 'com.vivo.sportcoach' } })
-      vi.advanceTimersByTime(150)
+      vi.advanceTimersByTime(1100)
       expect(publish.mock.calls.filter(([event]) => event?.eventName === 'common.event.TEMPSTATUS_OPEN')).toHaveLength(3)
       expect(systemEvent.unsubscribe).toHaveBeenCalled()
     } finally { delete globalThis.systemEvent; vi.useRealTimers() }
+  })
+  it('does not release the official sport app without an active openGym session', async () => {
+    const appF = { stopService: vi.fn(), finishApp: vi.fn() }
+    globalThis.$app_require$ = name => name === '@app-module/system.app' ? appF : undefined
+    globalThis.requireModule = () => null
+    const sport = await import('../../../watch-app/src/lib/sport-module.js?idle-gate')
+    expect(sport.startSportModule({ sid: 'idle', active: false })).toBe(false)
+    expect(appF.stopService).not.toHaveBeenCalled()
+    expect(appF.finishApp).not.toHaveBeenCalled()
   })
 })

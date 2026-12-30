@@ -107,6 +107,8 @@ public class RestAlertPlugin extends Plugin {
             return;
         }
         RestAlert.setAccentColor((int) number(call, "accent", 0xFF30D158L), (int) number(call, "ink", 0xFF000000L));
+        // Settings -> Light up the screen at rest end (#1475): on unless explicitly disabled.
+        RestAlert.setLightScreen(ctx.getApplicationContext(), !Boolean.FALSE.equals(call.getBoolean("lightScreen", Boolean.TRUE)));
         RestAlert.setLabels(
                 call.getString("pause", "Pause"),
                 call.getString("resume", "Resume"),

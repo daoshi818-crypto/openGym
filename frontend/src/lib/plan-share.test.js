@@ -22,7 +22,7 @@ describe('plan-share units', () => {
     expect(bundle.unit).toBe('kg')
     const imported = parsePlan(bundle, 'lb')
     expect(imported.unit).toBe('lb')
-    expect(imported.routines[0].ex[0]).toMatchObject({ weight: 132.5, inc: 5.5 })
+    expect(imported.routines[0].ex[0]).toMatchObject({ weight: 132.5, inc: 5 })
     expect(imported.routines[0].ex[1]).toMatchObject({ weight: 44, inc: 5 })
   })
 
@@ -34,7 +34,7 @@ describe('plan-share units', () => {
     const bundle = buildPlanBundle(source, 'Strength')
     const target = { unit: 'kg', routines: [], customEx: [], week: {} }
     mergePlan(target, bundle)
-    expect(target.routines[0].ex[0]).toMatchObject({ weight: 61.25, inc: 4.5 })
+    expect(target.routines[0].ex[0]).toMatchObject({ weight: 61.25, inc: 5 })
   })
 
   it('keeps valid legacy bundles without a unit in their destination-unit semantics', () => {
@@ -54,7 +54,7 @@ describe('plan-share units', () => {
       routines: [{ id: 'r', name: 'Strength', ex: [{ id: '0025', sets: 3, reps: 5, weight: 135, inc: 10 }] }],
     }
     const parsed = parsePlan(legacy, 'kg')
-    expect(parsed.routines[0].ex[0]).toMatchObject({ weight: 61.25, inc: 4.5 })
+    expect(parsed.routines[0].ex[0]).toMatchObject({ weight: 61.25, inc: 5 })
     expect(parsed.week).toEqual({})
     expect(parsed.customEx).toEqual([])
   })
@@ -309,5 +309,23 @@ describe('parsePlan refuses a file that is not a plan in words', () => {
   it('text that is not JSON says it is not a plan file, not the parser message', () => {
     expect(() => parsePlan('hello there')).toThrow('this isn’t an openGym plan file')
     try { parsePlan('{oops') } catch (e) { expect(e.code).toBe('not-plan') }
+  })
+})
+
+// #1742: the routine's own note travels with a shared plan (file and link) and lands on the copy.
+describe('the routine note in a shared plan', () => {
+  it('goes out, comes back cleaned, and lands on the added routine', () => {
+    const source = { routines: [{ id: 'r1', name: 'Push', note: 'Strict rests.\nDrop the last set if short.', ex: [{ id: '0025', sets: 3, reps: 5 }] }], week: {}, customEx: [] }
+    const bundle = buildPlanBundle(source, 'Plan')
+    expect(bundle.routines[0].note).toBe('Strict rests.\nDrop the last set if short.')
+    const s = { routines: [], customEx: [], week: {} }
+    mergePlan(s, parsePlan(JSON.stringify(bundle)), { schedule: false })
+    expect(s.routines[0].note).toBe('Strict rests.\nDrop the last set if short.')
+  })
+  it('a routine without one, or a hand-edited one that is not text, carries none', () => {
+    expect('note' in buildPlanBundle(stateWith({}), 'Plan').routines[0]).toBe(false)
+    const s = { routines: [], customEx: [], week: {} }
+    mergePlan(s, parsePlan(JSON.stringify({ opengym_plan: 1, name: 'x', week: {}, customEx: [], routines: [{ id: 'r', name: 'R', note: { evil: 1 }, ex: [{ id: '0025', sets: 3, reps: 5 }] }] })), { schedule: false })
+    expect('note' in s.routines[0]).toBe(false)
   })
 })

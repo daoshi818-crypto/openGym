@@ -41,6 +41,7 @@
 // workout from a past week that happens to carry this week's name must never count.
 
 import { isoOf, weekKey, weekStartOf } from './format.js'
+import { dayPicks } from './day-pick.js'
 
 const routineIdsOf = w => (Array.isArray(w.routineIds) ? w.routineIds : (w.routineId ? [w.routineId] : []))
 const nameParts = w => String(w.name || '').split(' + ')
@@ -98,10 +99,10 @@ export function queueNext(S, iso, today) {
   return nextOn(S, queueRemaining(S), on, today)
 }
 
-/** Active pins, `[{ iso, id }]`: dayPlan entries naming a session still to do, dated today or later. */
-const activePins = (S, remaining, today) => Object.entries(S.dayPlan || {})
-  .filter(([iso, id]) => iso >= today && remaining.includes(id))
-  .map(([iso, id]) => ({ iso, id }))
+/** Active pins, `[{ iso, id }]`: dated picks naming a session still to do, dated today or later. */
+const activePins = (S, remaining, today) => dayPicks(S)
+  .filter(([iso]) => iso >= today)
+  .flatMap(([iso, ids]) => ids.filter(id => remaining.includes(id)).map(id => ({ iso, id })))
 
 /** The queue's session for the date `on`: the one pinned there, else the first undone one not pinned to another day. */
 const nextOn = (S, remaining, on, today) => {

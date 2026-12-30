@@ -8,6 +8,7 @@
 import { workoutText } from './workout-text.js'
 import { modeForEntry, hasCompletedWork } from './workout-model.js'
 import { isoOf } from './format.js'
+import { readingsOf, readingAt, cleanTime } from './weigh-ins.js'
 
 const LB_PER_KG = 2.2046226218
 // Health Connect refuses a title or notes over 1000 characters (ExerciseSessionRecord).
@@ -54,6 +55,7 @@ export function sessionRecord(w, { unit, nameOf, speedUnit }) {
   return {
     id: 'opengym-w-' + w.id,
     start, end,
+    ...watchRecords(w.watchTelemetry, start, end),
     type: sessionType(w),
     title: clip(String(w.name || '').trim()),
     notes: sessionNotes(w, { unit, nameOf, speedUnit }),
@@ -61,18 +63,25 @@ export function sessionRecord(w, { unit, nameOf, speedUnit }) {
 }
 
 /**
- * One weight record per weigh-in day. `t` is when it was typed, which for a weigh-in added to an
- * earlier day is not on that day; then it is put at 08:00 local time on the day it belongs to.
+ * One weight record per weigh-in. A day from before has one, without a time: `t` is when it was
+ * typed, which for a weigh-in added to an earlier day is not on that day; then it is put at 08:00
+ * local time on the day it belongs to. A weigh-in with a time (#859, lib/weigh-ins.js) goes in at
+ * that time. The record of a day's reading '0' (every day from before) keeps the day's old id, so
+ * nothing written earlier is written twice; the others are named by day and reading.
  */
-export function weightRecord(b, unit) {
-  const w = Number(b?.w)
+export function weightRecord(b, unit, r = null) {
+  const w = Number(r ? r.w : b?.w)
   if (!b?.d || !(w > 0)) return null
-  const typed = Number(b.t)
-  const time = typed > 0 && isoOf(new Date(typed)) === b.d ? typed : localMorning(b.d)
+  const typed = Number(r ? r.t : b.t)
+  const at = r && cleanTime(r.at)
+  const time = at ? readingAt(b.d, at) : typed > 0 && isoOf(new Date(typed)) === b.d ? typed : localMorning(b.d)
   if (!(time > 0)) return null
   const kg = unit === 'lb' ? w / LB_PER_KG : w
-  return { id: 'opengym-bw-' + b.d, time, kg: Math.round(kg * 1000) / 1000 }
+  return { id: weightRecordId(b.d, r?.id), time, kg: Math.round(kg * 1000) / 1000 }
 }
+
+/** The hub's id of one weigh-in openGym wrote: its day, and its reading unless that is '0'. */
+export const weightRecordId = (d, rid) => 'opengym-bw-' + d + (rid != null && String(rid) !== '0' ? '-' + rid : '')
 
 function localMorning(iso) {
   const [y, m, d] = String(iso).split('-').map(Number)
@@ -85,7 +94,9 @@ export function healthRecords(S, { nameOf, speedUnit }) {
   const unit = S?.unit === 'lb' ? 'lb' : 'kg'
   return {
     sessions: (S?.workouts || []).map(w => sessionRecord(w, { unit, nameOf, speedUnit })).filter(Boolean),
-    weights: (S?.bodyweight || []).filter(b => !b.src || b.src === 'manual').map(b => weightRecord(b, unit)).filter(Boolean),
+    weights: (S?.bodyweight || []).flatMap(b => (Array.isArray(b?.ins)
+      ? readingsOf(b).filter(r => !r.src || r.src === 'manual').map(r => weightRecord(b, unit, r))
+      : !b?.src || b.src === 'manual' ? [weightRecord(b, unit)] : [])).filter(Boolean),
   }
 }
 
@@ -143,4 +154,22 @@ export function writtenIds(written = {}) {
     else if (was?.k === 'weight') out.weights.push(id)
   }
   return out
+}
+
+// Include measurements before planSync fingerprints the session so a late report
+// changes an already-exported workout. Keep sample times unique and ordered.
+function watchRecords(raw, start, end) {
+  if (!raw || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return {}
+  const fields = {}
+  if (Number.isFinite(raw.kcal) && raw.kcal >= 0 && raw.kcal <= 100000) fields.activeCaloriesKcal = raw.kcal
+  if (Array.isArray(raw.hrCurve)) {
+    const curve = raw.hrCurve.slice(0, Math.min(120, end - start + 1))
+    const samples = curve.flatMap((bpm, i) => {
+      if (!Number.isFinite(bpm) || bpm < 1 || bpm > 300) return []
+      const time = start + Math.round((end - start) * i / Math.max(1, curve.length - 1))
+      return [{ time, bpm: Math.round(bpm) }]
+    })
+    if (samples.length) fields.heartRateSamples = samples
+  }
+  return fields
 }

@@ -9,7 +9,9 @@ import { HashRouter, Routes, Route, Navigate, useNavigate, useLocation, useNavig
 import { useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
 import { bindUI } from './components/ui.jsx'
-import { setWeightDecimals } from './lib/format.js'
+import { setWeightDecimals, todayISO } from './lib/format.js'
+import { applyProfileSteps, profileStep } from './lib/weight-step.js'
+import { stepPlaces } from './lib/progression.js'
 import { accentValue, applyAccent } from './lib/accent.js'
 import { seasonAccent } from './lib/seasonal.js'
 import { setLang, useLang, baseLang } from './lib/i18n.js'
@@ -24,14 +26,14 @@ import { installViewportGuard } from './lib/viewport-guard.js'
 import { installChipDrag } from './lib/hchips.js'
 import { syncPushSubscription } from './lib/push.js'
 import { MOBILE, onAppActive, onAppForegroundChange } from './lib/mobile.js'
-import { bindWatchLifecycle, pushEndedToWatch, pushSyncToWatch, reconcileWatchEdits, pushAckToWatch, watchAvailable, connectWatch, onWatchConnection, watchConnection, discoverWatchDevices, probeWatchConnection, watchSessionPresenceReady, pushPhoneSessionPresence, preparePhoneWatchPresence } from './lib/watch-link.js'
-import { bindCurrentWorkoutWatchHandoff } from './lib/watch-current-workout.js'
+import { onRemoteStartRequest, bindWatchLifecycle, pushEndedToWatch, pushSyncToWatch, reconcileWatchEdits, pushAckToWatch, watchAvailable, connectWatch, onWatchConnection, watchConnection, discoverWatchDevices, probeWatchConnection, watchSessionPresenceReady, pushPhoneSessionPresence, preparePhoneWatchPresence } from './lib/watch-link.js'
+import { bindCurrentWorkoutWatchHandoff, startRemoteWatchHandoff } from './lib/watch-current-workout.js'
 import { createPhoneWatchPresence } from './lib/watch-phone-presence.js'
 import { sendToWatch, pushRestToWatch } from './lib/watch-link.js'
 import { restContextOf, restContextWire } from './lib/rest-context.js'
 import { watchSnapshotOf } from './lib/watch-workout.js'
 import { watchSidOf } from './lib/session-resume.js'
-import { effortOf } from './lib/history.js'
+import { effortOf, effectiveRoutines } from './lib/history.js'
 import { isWarmupRow } from './lib/workout-model.js'
 import { rememberClose } from './lib/watch-events.js'
 import { createDurableWatchLifecycle } from './lib/watch-commit.js'
@@ -61,6 +63,7 @@ import History from './views/History.jsx'
 import Library from './views/Library.jsx'
 import Muscles from './views/Muscles.jsx'
 import StructuralBalance from './views/StructuralBalance.jsx'
+import Tools from './views/Tools.jsx'
 import ProgressPhotos from './views/ProgressPhotos.jsx'
 import { SettingsRoute } from './views/Settings.jsx'
 import Admin from './views/Admin.jsx'
@@ -202,7 +205,31 @@ function Shell() {
       void configureLiveWatch(config).catch(() => {})
       if (config.active) void refreshNative()
     }
-    const unbind = bindWatchLifecycle(receive, { getState: () => useStore.getState().S,
+    const todayRoutine = () => {
+      const routine = effectiveRoutines(useStore.getState().S, todayISO())[0]
+      if (!routine?.id || !Array.isArray(routine.ex)) return null
+      const rid = String(routine.id)
+      if (rid.length > 100) return null
+      const summary = { rid, name: String(routine.name || '').slice(0, 48), exCount: routine.ex.length,
+        setCount: routine.ex.reduce((n, ex) => n + Math.max(0, parseInt(ex?.sets, 10) || 0), 0) }
+      const encoder = new TextEncoder()
+      while (encoder.encode(JSON.stringify(summary)).length >= 300) {
+        if (!summary.name) return null
+        summary.name = summary.name.slice(0, -1)
+      }
+      return summary
+    }
+    const seen = new Set()
+    const offRemote = onRemoteStartRequest((rid, requestId) => {
+      if (!requestId || seen.has(requestId) || !watchConnection().canStartWorkout) return
+      seen.add(requestId)
+      if (seen.size > 64) seen.delete(seen.values().next().value)
+      if (useStore.getState().S.active || !rid || rid !== todayRoutine()?.rid) return
+      // The current-workout handoff observes the new phone session and owns START_SESSION.
+      startFlow([rid])
+      startRemoteWatchHandoff()
+    })
+    const unbind = bindWatchLifecycle(receive, { todayRoutine, getState: () => useStore.getState().S,
       update: fn => useStore.getState().update(fn), getTimer: () => useUI.getState().timer,
       checkpoint: () => useStore.getState().checkpointWatchState(), liveConfig, refreshNative, currentWorkoutOnly: true })
     const offStore = useStore.subscribe(updateRoute)
@@ -222,7 +249,7 @@ function Shell() {
       })
     })
     watchAvailable().then(result => { if (result.available) connectWatch() })
-    return () => { offStore(); offActive?.(); unbind(); receive.dispose(); void configureLiveWatch({ owner: liveConfig().owner, enabled: false }).catch(() => {}) }
+    return () => { offRemote(); offStore(); offActive?.(); unbind(); receive.dispose(); void configureLiveWatch({ owner: liveConfig().owner, enabled: false }).catch(() => {}) }
   }, [ready, watchOn])
   useEffect(() => {
     if (!MOBILE || !ready || !watchOn) return
@@ -348,7 +375,13 @@ function Shell() {
   // A profile that never picked a language follows the instance default or the browser (#303) —
   // worked out here, on this device, and never written into the synced state (lib/default-lang.js).
   // Same shape as the language: a module-level display setting, pushed when it changes (#139).
-  useEffect(() => { setWeightDecimals(S.wdec) }, [S.wdec])
+  // The profile's weight step (Settings → Weight step, lib/weight-step.js) stands in for each lift's
+  // default step. Set while the shell renders, before the screens under it work out a step, and
+  // cheap enough to repeat. A step that needs two places (0.25) shows weights with two as well, or
+  // 52.25 would read 52.3.
+  applyProfileSteps(S)
+  const ownStep = profileStep(S)
+  useEffect(() => { setWeightDecimals(ownStep && stepPlaces(ownStep) >= 2 ? 2 : S.wdec) }, [S.wdec, ownStep])
   useEffect(() => { document.documentElement.lang = lang }, [langV, lang])
   // Forward navigation starts at the top; going back lands where you left off.
   // The position is recorded from scroll events rather than read at route
@@ -450,6 +483,7 @@ function Shell() {
               <Route path="/library" element={<Library />} />
               <Route path="/muscles" element={<Muscles />} />
               <Route path="/structural-balance" element={<StructuralBalance />} />
+              <Route path="/tools" element={<Tools />} />
               <Route path="/progress-photos" element={isOn(S, 'body') ? <ProgressPhotos /> : <Navigate to="/settings/modules" replace />} />
               <Route path="/measurements" element={isOn(S, 'body') ? <Measurements /> : <Navigate to="/settings/modules" replace />} />
               <Route path="/settings/modules" element={<ModulesPage />} />

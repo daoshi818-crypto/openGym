@@ -158,3 +158,17 @@ test('a rest timer belongs to the device that set it: another device cancelling 
   await new Promise(r => setTimeout(r, 2500));
   assert.equal(sends(), 3, 'a legacy timer goes to every subscription of the account');
 });
+
+// "Sign out everywhere" is what someone uses for a lost phone or a shared computer. The sessions
+// ended, but every browser the account had turned push on in kept getting its reminders and rest
+// alerts. The account's push rows go with the sessions; another account's stay.
+test('sign out everywhere drops the account\'s push subscriptions, and only its own', async t => {
+  const created = new Date().toISOString();
+  const h = await startServer(t, [
+    { userId: 'u_test_1', endpoint: 'https://push.example/shared-pc', keys, created },
+    { userId: 'u_test_1', endpoint: 'https://push.example/phone', keys, created },
+    { userId: 'u_test_2', endpoint: 'https://push.example/theirs', keys, created }
+  ]);
+  assert.equal((await post(h, '/api/logout/all', {})).status, 200);
+  assert.deepEqual(readDb(h).subs.map(s => s.endpoint), ['https://push.example/theirs']);
+});

@@ -18,13 +18,15 @@ export function applyEdit(state, ev) {
   if (!(exIndex >= 0)) return false
   const rows = workout && workout.rows[exIndex]
   if (!rows) return
+  const exercise = workout.exercises[exIndex]
+  const weightUnit = exercise.weightUnit || state.weightUnit
   if (ev.t === 'add_set' || ev.t === 'remove_set') {
     if (Array.isArray(ev.setIds)) {
       if (!ev.setIds.length || ev.setIds.length > 100 || new Set(ev.setIds).size !== ev.setIds.length) return false
-      workout.rows[exIndex] = ev.setIds.map(setId => rows.find(r => r.setId === setId) || { setId, w: ev.weight ?? '', r: ev.reps ?? '', done: false, at: 0 })
+      workout.rows[exIndex] = ev.setIds.map(setId => rows.find(r => r.setId === setId) || { setId, w: eventWeight(ev.weight ?? '', ev.weightUnit, weightUnit), r: ev.reps ?? '', done: false, at: 0 })
     } else if (ev.entryInstanceId) {
       if (ev.t === 'add_set' && Array.isArray(ev.newSetIds)) {
-        for (const setId of ev.newSetIds) if (!rows.some(r => r.setId === setId) && rows.length < 100) rows.push({ setId, w: eventWeight(ev.weight ?? '', ev.weightUnit, state.weightUnit), r: ev.reps ?? '', done: false, at: 0 })
+        for (const setId of ev.newSetIds) if (!rows.some(r => r.setId === setId) && rows.length < 100) rows.push({ setId, w: eventWeight(ev.weight ?? '', ev.weightUnit, weightUnit), r: ev.reps ?? '', done: false, at: 0 })
       } else if (ev.t === 'remove_set' && Array.isArray(ev.removedSetIds)) {
         const keep = rows.filter(r => !ev.removedSetIds.includes(r.setId) || r.done)
         if (keep.length) workout.rows[exIndex] = keep
@@ -46,7 +48,7 @@ export function applyEdit(state, ev) {
   } else {
     const row = ev.setId ? rows.find(r => r.setId === ev.setId) : rows[ev.set - 1]
     if (!row) return
-    if (ev.t === 'weight') row.w = eventWeight(ev.weight, ev.weightUnit, state.weightUnit)
+    if (ev.t === 'weight') row.w = eventWeight(ev.weight, ev.weightUnit, weightUnit)
     if (ev.t === 'reps') row.r = ev.reps
     if (ev.t === 'effort') {
       delete row.rpe; delete row.rir
@@ -55,7 +57,7 @@ export function applyEdit(state, ev) {
     }
     if (ev.t === 'set' || ev.t === 'unset') {
       row.done = ev.t === 'set'; row.at = row.done ? ev.at : 0
-      if (ev.weight != null) row.w = eventWeight(ev.weight, ev.weightUnit, state.weightUnit)
+      if (ev.weight != null) row.w = eventWeight(ev.weight, ev.weightUnit, weightUnit)
       if (ev.reps != null) row.r = ev.reps
       // Completing a set and starting its rest are one optimistic edit. Replaying only
       // done over an older snapshot would hide rest until the phone commits the set.

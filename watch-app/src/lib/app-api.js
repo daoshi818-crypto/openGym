@@ -36,6 +36,8 @@ export const resumePhoneConflict = (...args) => callApi('resumePhoneConflict', .
 export const canResolvePhoneConflict = (...args) => callApi('canResolvePhoneConflict', ...args)
 export const isPhoneConnected = (...args) => callApi('isPhoneConnected', ...args)
 export const isConnected = (...args) => callApi('isConnected', ...args)
+export const simulatePhonePacket = (...args) => callApi('simulatePhonePacket', ...args)
+export const resetMemoryTestSession = (...args) => callApi('resetMemoryTestSession', ...args)
 export const startSessionHr = (...args) => callApi('startSessionHr', ...args)
 export const stopSessionHr = (...args) => callApi('stopSessionHr', ...args)
 export const readFallbackHr = (...args) => callApi('readFallbackHr', ...args)

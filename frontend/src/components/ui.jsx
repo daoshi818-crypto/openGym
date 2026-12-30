@@ -18,6 +18,7 @@ import Icon from './Icon.jsx'
 import { sheetKeyboardInsets } from '../lib/use-sheet-keyboard.js'
 import { NATIVE_KEYBOARD_EVENT } from '../lib/native-keyboard.js'
 import { t } from '../lib/i18n.js'
+import { cleanNum } from '../lib/format.js'
 
 /* ============================ text ============================ */
 
@@ -32,7 +33,7 @@ export const numWidthCh = s => Math.max(1, [...s].reduce((n, c) => n + (c === '.
 // logged 0 is a set taken to failure). Those clear back to null instead of snapping to 0.
 // `fit` sizes the field to the digits on screen instead of filling its cell — for the big
 // weight read-out, where the unit sits right beside the number.
-export function NumberField({ value, onChange, decimal = true, nullable = false, fit = false, className = '', ...rest }) {
+export function NumberField({ value, onChange, decimal = true, nullable = false, fit = false, step, className = '', ...rest }) {
   const [draft, setDraft] = useState(null)
   const committed = useRef(null)
   // Focus selects the number so typing replaces it. In WebKit (Safari, the iOS app) the release
@@ -54,7 +55,8 @@ export function NumberField({ value, onChange, decimal = true, nullable = false,
     setDraft(s)
     onChange(n)
   }
-  const shown = draft ?? (value ?? '')
+  // Shown clean (lib/format.js cleanNum), so a stored 20.4117 never fills the field; typing replaces it.
+  const shown = draft ?? (typeof value === 'number' ? cleanNum(value, step) : (value ?? ''))
   return (
     <input
       type="text"
@@ -141,7 +143,7 @@ export function Segmented({ options, value, onChange, className = '', ariaLabell
 // `min` and `max` hold for the buttons at once, but for typing only once the field is left:
 // clamped on every keystroke, a field emptied to type a new number snapped to the minimum, and
 // the digits typed next landed after it (a 48 retyped as 75 saved 175).
-export function Stepper({ value, step = 1, min = 0, max = Infinity, onChange, decimal = true, className = '', label, unit, invalid = false, disabled = false, onStep, ariaLabel }) {
+export function Stepper({ value, step = 1, min = 0, max = Infinity, onChange, decimal = true, className = '', label, unit, invalid = false, disabled = false, onStep, ariaLabel, display, nullable = false, placeholder }) {
   const clamp = v => Math.min(max, Math.max(min, v))
   const set = v => onChange(clamp(Math.round((v || 0) * 100) / 100))
   // Holding a button repeats the step; the latest value/step live in a ref so
@@ -149,7 +151,8 @@ export function Stepper({ value, step = 1, min = 0, max = Infinity, onChange, de
   const live = useRef({ value, step, set })
   live.current = { value, step, set }
   const hold = useRef({ delay: null, tick: null, count: 0, repeated: false })
-  const bump = dir => { const { value, step, set } = live.current; set(onStep ? onStep(value, step, dir) : (+value || 0) + dir * step) }
+  // From the number on screen (cleanNum), not a stored 44.996 behind it.
+  const bump = dir => { const { value, step, set } = live.current; const v = cleanNum(+value || 0, step); set(onStep ? onStep(v, step, dir) : v + dir * step) }
   const stopHold = () => {
     const h = hold.current
     window.clearTimeout(h.delay); window.clearInterval(h.tick)
@@ -184,8 +187,11 @@ export function Stepper({ value, step = 1, min = 0, max = Infinity, onChange, de
     <div className={'stp ' + className}>
       <button {...holdProps(-1)} aria-label={ariaLabel ? `Decrease ${ariaLabel}` : t('Decrease')} disabled={disabled}><Icon name="minus" /></button>
       <span className="val" onBlur={() => { const v = +value || 0; if (clamp(v) !== v) onChange(clamp(v)) }}>
-        <NumberField value={value} decimal={decimal} onChange={onChange} disabled={disabled} aria-invalid={invalid ? 'true' : undefined} />
-        {unit && <i>{unit}</i>}
+        {/* `display`: a word instead of the number at a special value ("Bar" for an empty bar), the
+            +/- still step from `value`. */}
+        {display != null ? <span className="stp-word">{display}</span>
+          : <NumberField value={value} decimal={decimal} step={step} onChange={onChange} disabled={disabled} aria-invalid={invalid ? 'true' : undefined} nullable={nullable} placeholder={placeholder} />}
+        {display == null && unit && <i>{unit}</i>}
       </span>
       <button {...holdProps(1)} aria-label={ariaLabel ? `Increase ${ariaLabel}` : t('Increase')} disabled={disabled}><Icon name="plus" /></button>
     </div>
@@ -336,14 +342,14 @@ export function Row({ icon, iconTint, title, subtitle, value, accessory = 'none'
 // theme entirely — on dark mode it flashes a white sheet — and can't show more
 // than a bare label per option. This opens our own sheet with a checkmark on the
 // current value, which is also how iOS itself handles a long option list.
+export function openSelectSheet({ title, value, options, onChange, search }) {
+  const { openSheet } = require_ui()
+  return openSheet(close => <SelectSheet title={title} value={value} options={options} onChange={onChange} search={search} close={close} />)
+}
+
 export function SelectRow({ icon, iconTint, title, value, options, onChange, sheetTitle, stackedValue = false, search }) {
   const cur = options.find(o => o.value === value)
-  const open = () => {
-    const { openSheet } = require_ui()
-    const h = openSheet(close => <SelectSheet title={sheetTitle || title} value={value} options={options}
-      onChange={onChange} search={search} close={close} />)
-    return h
-  }
+  const open = () => openSelectSheet({ title: sheetTitle || title, value, options, onChange, search })
   return (
     <Row icon={icon} iconTint={iconTint} title={title} value={cur ? cur.label : value} accessory="chevron" onClick={open}
       className={stackedValue ? 'lrow-stack-value' : ''} />
@@ -441,33 +447,48 @@ function SelectSheet({ title, value, options, onChange, search, close }) {
 
 /** Multi-select row for additive exercise metadata. The sheet mirrors selection locally so
  * each tap updates its checkmark immediately while the caller persists the value. */
-export function MultiSelectRow({ icon, iconTint, title, values, options, onToggle, sheetTitle, noneLabel, doneLabel }) {
+// `summary` replaces the joined labels on the row (a count, when the names would run long);
+// `hint` is a line under the sheet's title; `search` filters the list, as SelectRow's does.
+export function MultiSelectRow({ icon, iconTint, title, values, options, onToggle, sheetTitle, noneLabel, doneLabel, summary, hint, search, max, className = '' }) {
   const selected = options.filter(o => values.includes(o.value))
-  const summary = selected.length ? selected.map(o => o.label).join(', ') : (noneLabel || '')
+  const shown = selected.length ? (summary ?? selected.map(o => o.label).join(', ')) : (noneLabel || '')
   const open = () => {
     const { openSheet } = require_ui()
     openSheet(close => <MultiSelectSheet values={values} options={options} onToggle={onToggle}
-      title={sheetTitle || title} doneLabel={doneLabel} close={close} />)
+      title={sheetTitle || title} doneLabel={doneLabel} hint={hint} search={search} max={max} close={close} />)
   }
   return (
-    <Row icon={icon} iconTint={iconTint} title={title} value={summary} accessory="chevron" onClick={open} />
+    <Row icon={icon} iconTint={iconTint} title={title} value={shown} accessory="chevron" onClick={open} className={className} />
   )
 }
 
-function MultiSelectSheet({ values, options, onToggle, title, doneLabel, close }) {
+function MultiSelectSheet({ values, options, onToggle, title, doneLabel, hint, search, max, close }) {
   const [sel, setSel] = useState(values)
+  const [query, setQuery] = useState('')
+  const full = max > 0 && sel.length >= max
   const toggle = value => {
+    if (full && !sel.includes(value)) return
     setSel(current => current.includes(value) ? current.filter(x => x !== value) : [...current, value])
     onToggle(value)
   }
+  const matcher = typeof search === 'function' ? search : search?.match
+  const visible = matcher && query.trim() ? options.filter(o => matcher(o, query)) : options
   return (
     <>
       <h3>{title}</h3>
+      {hint && <p className="small dim" style={{ margin: '0 0 12px' }}>{hint}</p>}
+      {search && <div className="picker-search">
+        <SearchField value={query} onChange={e => setQuery(e.target.value)} onInput={e => setQuery(e.target.value)}
+          onClear={() => setQuery('')} placeholder={search.placeholder} aria-label={search.label || search.placeholder} />
+      </div>}
       <div className="sect-b">
-        {options.map(o => {
+        {!visible.length && search && <div className="empty">
+          <div className="ico"><Icon name="magnifier" /></div>{search.emptyLabel}
+        </div>}
+        {visible.map(o => {
           const on = sel.includes(o.value)
           return (
-            <button key={o.value} className={'lrow tap' + (on ? ' on' : '')} onClick={() => toggle(o.value)}>
+            <button key={o.value} className={'lrow tap' + (on ? ' on' : '')} aria-pressed={on} disabled={full && !on} onClick={() => toggle(o.value)}>
               <span className="lrow-m"><span className="lrow-t">{o.label}</span>
                 {o.subtitle && <span className="lrow-s">{o.subtitle}</span>}</span>
               {on && <Icon name="check" className="lrow-k" />}

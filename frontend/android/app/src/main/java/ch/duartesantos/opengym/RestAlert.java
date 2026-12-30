@@ -37,6 +37,7 @@ public final class RestAlert {
     static final String ACTION_ACCENT = "ch.duartesantos.opengym.rest.ACCENT";
     static final String ACTION_HOLD = "ch.duartesantos.opengym.rest.HOLD";
     static final String ACTION_CONTEXT = "ch.duartesantos.opengym.rest.CONTEXT";
+    private static final String LAST_PREFS = "opengym_rest_last";
     static final String CHANNEL_ID = "rest-over";
     /**
      * Settings → Vibrate off. Android keeps a channel's vibration as it was when the channel was
@@ -50,6 +51,7 @@ public final class RestAlert {
     private static boolean lastVibrate = true;
     private static boolean lastAlarmBuzz = false;
     private static String lastChannel = CHANNEL_ID;
+    private static boolean haveLast = false;
     private static String labPause = "Pause";
     private static String labResume = "Resume";
     private static String labMinus = "\u2212 15s";
@@ -67,7 +69,9 @@ public final class RestAlert {
     private static final long[] VIBRATE = new long[] {0, 200, 100, 200, 100, 400};
 
     private static AudioTrack current;
-    private static long firedFor;
+    private static final RestCountdownPlan.EndLedger ledger = new RestCountdownPlan.EndLedger();
+    // The end booked last. An alarm for another end is a leftover from an adjusted rest.
+    private static volatile long bookedAt;
 
     private RestAlert() {}
 
@@ -96,6 +100,7 @@ public final class RestAlert {
         intent.putExtra("importance", importance == null ? "high" : importance);
         intent.putExtra("localOnly", localOnly);
         intent.putExtra("at", at);
+        bookedAt = at;
         PendingIntent pi = PendingIntent.getBroadcast(ctx, id, intent, FLAGS);
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         boolean exact = canExact(am);
@@ -118,7 +123,47 @@ public final class RestAlert {
         lastVibrate = vibrate;
         lastAlarmBuzz = alarmBuzz;
         lastChannel = channelId;
+        haveLast = true;
+        remember(ctx, title, sound, tone, vibrate, alarmBuzz, channelId, visibility, importance, localOnly, countdownTitle);
         startCountdown(ctx, at, totalMs, countdownTitle, lastRestId, lastContext);
+    }
+
+    private static void remember(Context ctx, String title, boolean sound, String tone, boolean vibrate,
+                                 boolean alarmBuzz, String channelId, String visibility, String importance,
+                                 boolean localOnly, String countdownTitle) {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("title", title == null ? "" : title);
+            o.put("sound", sound);
+            o.put("tone", tone == null ? "chime" : tone);
+            o.put("vibrate", vibrate);
+            o.put("alarmBuzz", alarmBuzz);
+            o.put("channelId", channelId);
+            o.put("visibility", visibility == null ? "public" : visibility);
+            o.put("importance", importance == null ? "high" : importance);
+            o.put("localOnly", localOnly);
+            o.put("countdownTitle", countdownTitle == null ? "" : countdownTitle);
+            ctx.getApplicationContext().getSharedPreferences(LAST_PREFS, Context.MODE_PRIVATE)
+                    .edit().putString("last", o.toString()).apply();
+        } catch (Exception ignored) { /* defaults remain */ }
+    }
+
+    private static void loadLast(Context ctx) {
+        if (haveLast) return;
+        try {
+            String s = ctx.getApplicationContext().getSharedPreferences(LAST_PREFS, Context.MODE_PRIVATE)
+                    .getString("last", null);
+            if (s == null) return;
+            org.json.JSONObject o = new org.json.JSONObject(s);
+            String title = o.optString("title", "");
+            if (!title.isEmpty()) lastAlertTitle = title;
+            lastSound = o.optBoolean("sound", lastSound);
+            lastTone = o.optString("tone", lastTone);
+            lastVibrate = o.optBoolean("vibrate", lastVibrate);
+            lastAlarmBuzz = o.optBoolean("alarmBuzz", lastAlarmBuzz);
+            lastChannel = o.optString("channelId", lastChannel);
+            haveLast = true;
+        } catch (Exception ignored) { /* defaults remain */ }
     }
 
     /**
@@ -152,6 +197,7 @@ public final class RestAlert {
     }
 
     public static void cancel(Context ctx, int id) {
+        bookedAt = 0;
         stopCountdown(ctx);
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         PendingIntent pi = PendingIntent.getBroadcast(ctx, id, alarmIntent(ctx), FLAGS);
@@ -168,6 +214,7 @@ public final class RestAlert {
      * and the alarm is only the fallback for a countdown that was not running.
      */
     static void fireFromCountdown(Context ctx, long at) {
+        loadLast(ctx);
         cancelAlarmOnly(ctx, NOTIFICATION_ID);
         Intent intent = alarmIntent(ctx);
         intent.putExtra("id", NOTIFICATION_ID);
@@ -178,35 +225,57 @@ public final class RestAlert {
         intent.putExtra("alarmBuzz", lastAlarmBuzz);
         intent.putExtra("channelId", lastChannel);
         intent.putExtra("at", at);
+        intent.putExtra("fromCountdown", true);
         new Thread(() -> fire(ctx, intent), "opengym-rest").start();
     }
 
+    /** Settings -> Light up the screen at rest end (#1475). Persisted so countdown/rebooked alarms respect it. */
+    static void setLightScreen(Context ctx, boolean on) {
+        ctx.getSharedPreferences(LAST_PREFS, Context.MODE_PRIVATE).edit().putBoolean("lightScreen", on).apply();
+    }
+
+    private static boolean lightScreen(Context ctx) {
+        return ctx.getSharedPreferences(LAST_PREFS, Context.MODE_PRIVATE).getBoolean("lightScreen", true);
+    }
+
     /** One alert per end: the countdown and an exact alarm reach the same end in the same instant. */
-    private static synchronized boolean claim(long at) {
-        if (at > 0 && at == firedFor) return false;
-        firedFor = at;
-        return true;
+    private static synchronized boolean claim(long at, boolean appInFront) {
+        return ledger.claimNative(at, appInFront);
     }
 
     /** Runs off the main thread. Holds the CPU until the tone has finished. */
     public static void fire(Context ctx, Intent intent) {
-        if (!claim(intent.getLongExtra("at", 0))) return;
+        long at = intent.getLongExtra("at", 0);
+        int verdict = RestCountdownPlan.alarmVerdict(at, System.currentTimeMillis(), bookedAt,
+                intent.getBooleanExtra("fromCountdown", false));
+        if (verdict == RestCountdownPlan.STALE) return;
+        if (verdict == RestCountdownPlan.REBOOK) {
+            rebook(ctx, intent, at);
+            return;
+        }
         PowerManager.WakeLock cpu = null;
         try {
             PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
             cpu = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "opengym:rest");
-            cpu.acquire(10_000);
+            cpu.acquire(10_000 + RestCountdownPlan.WAIT_MAX_MS);
         } catch (Exception ignored) { /* tone still attempts without the lock */ }
         try {
+            if (verdict == RestCountdownPlan.WAIT) {
+                long booked = bookedAt;
+                try { Thread.sleep(Math.max(0, at - System.currentTimeMillis())); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                if (booked > 0 && bookedAt != booked) return;
+            }
             // The app is on screen: the page has chimed, buzzed and flashed the end itself, and
             // its bar says Ready. A tone and a banner on top would say it twice. Asking the page
             // to hush this alarm instead raced it: the page's last tick and this alarm land in
             // the same few milliseconds, and whichever came first decided.
-            if (RestAlertPlugin.appInFront()) {
-                stopCountdown(ctx);
+            boolean inFront = RestAlertPlugin.appInFront();
+            if (!claim(at, inFront)) {
+                if (inFront) stopCountdown(ctx);
                 return;
             }
-            pokeScreen(ctx);
+            if (lightScreen(ctx)) pokeScreen(ctx);
             boolean vibrate = intent.getBooleanExtra("vibrate", true);
             boolean alarmBuzz = vibrate && intent.getBooleanExtra("alarmBuzz", false);
             boolean shown = showNotification(ctx, intent, alarmBuzz);
@@ -228,6 +297,18 @@ public final class RestAlert {
         } finally {
             if (cpu != null && cpu.isHeld()) cpu.release();
         }
+    }
+
+    private static void rebook(Context ctx, Intent fired, long at) {
+        Intent again = alarmIntent(ctx);
+        if (fired.getExtras() != null) again.putExtras(fired.getExtras());
+        int id = fired.getIntExtra("id", NOTIFICATION_ID);
+        PendingIntent pi = PendingIntent.getBroadcast(ctx, id, again, FLAGS);
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        try {
+            if (canExact(am)) am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, openApp(ctx)), pi);
+            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+        } catch (SecurityException e) { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi); }
     }
 
     private static Intent alarmIntent(Context ctx) {
@@ -384,6 +465,7 @@ public final class RestAlert {
             cancelAlarmOnly(ctx, NOTIFICATION_ID);
             return;
         }
+        loadLast(ctx);
         Intent intent = alarmIntent(ctx);
         intent.putExtra("id", NOTIFICATION_ID);
         intent.putExtra("title", lastAlertTitle);
@@ -396,6 +478,7 @@ public final class RestAlert {
         intent.putExtra("importance", "high");
         intent.putExtra("localOnly", false);
         intent.putExtra("at", at);
+        bookedAt = at;
         PendingIntent pi = PendingIntent.getBroadcast(ctx, NOTIFICATION_ID, intent, FLAGS);
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         try {

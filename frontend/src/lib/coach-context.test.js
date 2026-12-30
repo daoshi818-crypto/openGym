@@ -20,3 +20,10 @@ describe('the running session the Coach is given', () => {
     expect(todayForCoach({ active: { ...active, editingWorkoutId: 'w0' } })).toBeNull()
   })
 })
+
+it('only shares compact watch measurements when present', () => {
+  expect(todayForCoach({ active })).not.toHaveProperty('watchMetrics')
+  const watchTelemetry = { kcal: 231, avgHr: 132, aerobicEffect: 0, maxHr: null, hrCurve: [140], sid: 'private' }
+  expect(todayForCoach({ active: { ...active, watchTelemetry } }).watchMetrics)
+    .toEqual({ kcal: 231, avgHr: 132, aerobicEffect: 0 })
+})

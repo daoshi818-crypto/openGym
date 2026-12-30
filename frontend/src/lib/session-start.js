@@ -3,12 +3,17 @@
 // to identical entries, or the two paths drift apart the first time a prescription rule changes.
 // Imports both history.js and progression.js (which itself imports history.js); nothing in
 // either imports this file, so there is no cycle.
-import { buildSets, applyIntensifierPlan, modeOf, barFloor } from './history.js'
-import { isWarmupRow } from './workout-model.js'
+import { buildSets, applyIntensifierPlan, modeOf, barFloor, lastEntryFor, insertWarmupRow } from './history.js'
+import { isWarmupRow, isSideSet, syncSideAggregate } from './workout-model.js'
 import { nextPrescription, applyPrescription, defaultIncrement, weightIncrement, plannedOf } from './progression.js'
 import { dropGrid } from './plates.js'
-import { backoffStepOf, applyBackoff } from './backoff.js'
-import { dbLoadFor, historyAs, ownedWeightsFor } from './dumbbells.js'
+import { backoffStepOf, applyBackoff, backoffPctOf, backoffRepsOf, applyBackoffReps } from './backoff.js'
+import { isTmPolicy } from './training-max.js'
+import { dbLoadFor, historyAs, ownedWeightsFor, withMeaning } from './dumbbells.js'
+import { isAssisted } from './exercises.js'
+import { sessionHistory } from './backfill.js'
+import { warmupSource, warmupModeOf, withWarmupBlock } from './warmup-ramp.js'
+import { exConverted, exView, viewTarget, storedTarget, storedRow } from './ex-unit.js'
 
 /**
  * Where a planned session's reps come from (Settings → During a workout). 'plan', the default:
@@ -20,6 +25,61 @@ import { dbLoadFor, historyAs, ownedWeightsFor } from './dumbbells.js'
 export const startsFromLast = st => st?.startFrom === 'last'
 
 /**
+ * One carried warm-up row: the load and reps (or duration) the last session logged, reset for
+ * the new one. Nothing else survives — not done, not effort, not the tick time, not drops or
+ * bursts. A per-side row keeps each side's own numbers and resyncs its aggregate. `edited`
+ * stays, so a warm-up you set by hand is carried again next time.
+ */
+const carriedWarmupRow = (row, mode) => {
+  if (isSideSet(row)) {
+    const side = s => ({ w: Number(s?.w) || 0, r: Number(s?.r) || 0, done: false })
+    return syncSideAggregate({ phase: 'warmup', warmup: true, edited: true, sides: { L: side(row.sides.L), R: side(row.sides.R) } })
+  }
+  if (mode === 'time') return { sec: row.sec, w: Number(row.w) || 0, done: false, phase: 'warmup', warmup: true, edited: true }
+  return { w: Number(row.w) || 0, r: Number(row.r) || 0, done: false, phase: 'warmup', warmup: true, edited: true }
+}
+
+/**
+ * Puts a carried warm-up block in front of the finished work rows. Only the rows you set by hand
+ * (`edited`, lib/workout-model.js markWarmupEdited) keep last time's numbers; an automatic rung in
+ * the block is built again with insertWarmupRow, so it still ramps toward today's work weight
+ * instead of freezing at the one it was made for. The block's length is last time's.
+ */
+function withCarriedWarmups(rows, carry, mode, cfg, step, floor) {
+  let out = rows
+  for (const row of carry) {
+    if (!row.edited) { out = insertWarmupRow(out, mode, cfg, step, floor); continue }
+    const at = out.findIndex(x => !isWarmupRow(x))
+    out = at === -1 ? [...out, carriedWarmupRow(row, mode)] : [...out.slice(0, at), carriedWarmupRow(row, mode), ...out.slice(at)]
+  }
+  return out
+}
+
+/**
+ * The warm-up block "Your last session" carries into a planned build (#525), or null when
+ * there is nothing to carry — no last entry, no warm-up rows in it, or rows that no longer fit
+ * the exercise's mode (a rep count for an exercise that is timed now, or none for one that is
+ * reps now). Null means the ramp is built from the routine's `warmupSets` exactly as before.
+ * A block with no row set by hand is an automatic ramp, so that is null too: carrying it would
+ * freeze the first session's 50/75% rungs while the work weight climbs, and the routine's own
+ * warm-up count would stop mattering. Rows from before the `edited` mark read as automatic.
+ */
+function carriedWarmups(st, cfg, routine, noProg) {
+  if (!startsFromLast(st) || noProg || cfg.intensifier?.type === 'restpause') return null
+  // A slot that chose its warm-ups (auto, its own saved rows, none) keeps that choice: today's
+  // tweaks are today's, and the saved block is not overwritten by them (#525).
+  if (warmupModeOf(cfg)) return null
+  const mode = modeOf(cfg)
+  // Cardio has no carried warm-up block. A rep exercise with progression off still carries
+  // marked warm-ups when it starts its work rows from the last session.
+  if (mode === 'cardio') return null
+  const rows = lastEntryFor(st, cfg.id, routine?.id)?.warmups || []
+  if (!rows.some(row => row.edited)) return null
+  const fits = row => (mode === 'time' ? row.sec > 0 : isSideSet(row) || row.r > 0)
+  return rows.every(fits) ? rows : null
+}
+
+/**
  * One planned exercise, built the way a session builds it: the prescription, the rows it opens
  * with and the target it is judged against. The session start, a mid-session edit of the
  * exercise, and an exercise added to or swapped into a planned session all build through here,
@@ -27,51 +87,86 @@ export const startsFromLast = st => st?.startFrom === 'last'
  * the exercise is planned in: its own history comes first (#216) and its policy applies.
  * `noProg` builds the routine's own numbers with no prescription, as an excluded routine does.
  */
-export function buildPlannedEntry(stored, cfg, routine, { noProg = false } = {}) {
+export function buildPlannedEntry(stored, cfg, routine, opts) {
+  return inExUnit(stored, cfg, (st, c) => planEntry(st, c, routine, opts))
+}
+
+function planEntry(stored, cfg, routine, { noProg = false } = {}) {
   // What a dumbbell weight means for this exercise today (lib/dumbbells.js): the history it
   // progresses from is read in that meaning, so a switch from "40 total" to per bell opens at
   // 20, not at 40 a hand. Only a switch between the two explicit meanings converts anything.
   const meaning = dbLoadFor(stored, cfg)
   const st = historyAs(stored, cfg.id, meaning)
-  // `plan` is kept on the entry purely so the workout can explain the number it chose.
   const plan = noProg ? { policy: 'off', kind: 'off' } : nextPrescription(st, cfg, routine)
-  // The warm-up ramp and the prescription snap to the exercise's own increment (1.25 kg
-  // plates exist), not the unit default; a timed exercise's `inc` is seconds, so it keeps the
-  // default for its optional load.
+  const tmRule = isTmPolicy(plan.policy) && plan.tm > 0
+  const rowCfg = tmRule && plan.sets > 0 ? { ...cfg, sets: plan.sets } : cfg
   const step = modeOf(cfg) === 'reps' ? weightIncrement(cfg, st.unit) : defaultIncrement(cfg.id, st.unit)
   const planReps = !startsFromLast(st)
-  // Warm-ups ramp over the dumbbells you own when the profile lists them (issue #376): a rung
-  // lands on the heaviest bell under it, never on a weight in between that no rack holds.
+  const fromLast = plan.kind === 'off' && !noProg && startsFromLast(st)
   const ramp = (modeOf(cfg) === 'reps' && ownedWeightsFor(st, cfg)) || step
-  // Back-off sets step down from the top set by the exercise's own step (lib/backoff.js).
-  const backoffStep = modeOf(cfg) === 'reps' && backoffStepOf(cfg, st.unit) ? step : 0
-  const built = applyPrescription(buildSets(st, cfg, { step: ramp, rid: routine?.id, useTarget: plan.kind === 'off', planReps }), plan, ramp, barFloor(st, cfg.id))
-  const rows = backoffStep ? applyBackoff(built, backoffStep) : built
-  const sets = applyIntensifierPlan(rows, cfg, dropGrid(st, cfg))
+  const backoffStep = !tmRule && modeOf(cfg) === 'reps' && backoffStepOf(cfg, st.unit) ? step : 0
+  const backoffPct = backoffStep ? backoffPctOf(cfg) : 0
+  const backoffReps = backoffPct && !Array.isArray(plan.rowReps) ? backoffRepsOf(cfg) : 0
+  const warmCarry = carriedWarmups(st, cfg, routine, noProg)
+  const block = !warmCarry && ['auto', 'own'].includes(warmupSource(st, cfg).kind)
+  const built = applyPrescription(buildSets(st, warmCarry || block ? { ...rowCfg, warmupSets: 0 } : rowCfg, { step: ramp, rid: routine?.id, useTarget: plan.kind === 'off' && !fromLast, planReps }), plan, ramp, barFloor(st, cfg.id), isAssisted(cfg))
+  const stepped = withAmrap(backoffStep ? applyBackoff(built, backoffStep, backoffPct, backoffPct ? dropGrid(st, cfg) : null) : built, plan.rowAmrap)
+  const rows = backoffReps ? applyBackoffReps(stepped, backoffReps) : stepped
+  const shaped = applyIntensifierPlan(rows, cfg, dropGrid(st, cfg))
+  const sets = warmCarry ? withCarriedWarmups(shaped, warmCarry, modeOf(cfg), cfg, ramp, barFloor(st, cfg.id))
+    : block ? withWarmupBlock(st, cfg, shaped, { grid: dropGrid(st, cfg), floor: barFloor(st, cfg.id), unit: st.unit })
+      : shaped
   const target = { ...cfg }
-  // Stamped on the session, so the meaning it was logged with stays with it (dumbbells.js).
   if (meaning !== 'as') target.dbLoad = meaning
   if (plan.weight != null) target.weight = plan.weight
   if (plan.reps != null) target.reps = plan.reps
   if (plan.sec != null) target.sec = plan.sec
   if (plan.sets != null) target.sets = plan.sets
-  // Triple progression's per-set aim (progression.js readSession grades by it). Only a session
-  // whose prescription set it carries one: a config that picked one up from a copied target
-  // must not have a later session graded against an old day's aims.
   if (Array.isArray(plan.rowReps)) target.rowReps = plan.rowReps
+  else if (backoffReps) target.rowReps = rows.filter(s => !isWarmupRow(s)).map(s => Number(s.r) || 0)
   else delete target.rowReps
-  // The step the back-off sets were built with, kept on the session so reading it back
-  // (progression.js readSession) holds each set to its own weight even after the plan changes.
-  if (backoffStep) target.backoffStep = backoffStep
+  if (backoffStep && !backoffPct) target.backoffStep = backoffStep
   else delete target.backoffStep
-  // Rows that opened at last session's reps rather than the plan's ("Your last session", and no
-  // policy that decided reps), so the workout card can say where the number came from. Written
-  // only when true, and never saved with the finished workout.
-  const carried = !planReps && plan.kind !== 'off' && plan.reps == null && modeOf(cfg) === 'reps'
-    && rows.some(s => !isWarmupRow(s) && s.r !== cfg.reps)
-  // `planned` is what the routine asked for, kept apart from the target the prescription moved,
-  // so the next session can tell an edited plan from a progressed one (nextPrescription).
+  if (backoffPct) target.backoffPct = backoffPct
+  if (tmRule) { target.tm = plan.tm; target.tmU = st.unit === 'lb' ? 'lb' : 'kg' } else { delete target.tm; delete target.tmU }
+  if (tmRule && Number.isInteger(plan.wk)) target.wk = plan.wk
+  else delete target.wk
+  if (tmRule && (plan.ph === 'acc' || plan.ph === 'int')) target.ph = plan.ph
+  else delete target.ph
+  if ((tmRule && Array.isArray(plan.rowWeights)) || backoffPct) target.rowWeights = rows.filter(s => !isWarmupRow(s)).map(s => Number(s.w) || 0)
+  else delete target.rowWeights
+  if (Number.isInteger(plan.dup)) target.dup = plan.dup
+  else delete target.dup
+  if (plan.rest > 0 && !target.restOff) target.restSec = plan.rest
+  const carried = !planReps && (plan.kind !== 'off' || fromLast) && plan.reps == null && modeOf(cfg) === 'reps'
+    && stepped.some(s => !isWarmupRow(s) && s.r !== cfg.reps)
   return { target, plan, sets, planned: plannedOf(cfg), ...(carried ? { carried: true } : {}) }
+}
+
+// An exercise with a weight unit of its own (#657, lib/ex-unit.js) is built in that unit: on the
+// state as it sees it, so the progression's step, the warm-up ramp, and the plates land on that
+// unit's grid. What comes out is stored back in the profile's unit, the numbers of the config it
+// was built from kept as they were.
+function inExUnit(stored, cfg, build) {
+  const id = cfg?.id
+  if (!exConverted(stored, id)) return build(stored, cfg)
+  const out = build(exView(stored, id), viewTarget(stored, id, cfg))
+  return {
+    ...out,
+    target: storedTarget(stored, id, out.target, cfg),
+    ...(out.planned ? { planned: storedTarget(stored, id, out.planned, plannedOf(cfg)) } : {}),
+    sets: (out.sets || []).map(s => storedRow(stored, id, s)),
+  }
+}
+
+function withAmrap(rows, amrap) {
+  if (!Array.isArray(amrap) || !amrap.some(Boolean)) return rows
+  let k = -1
+  return rows.map(s => {
+    if (isWarmupRow(s)) return s
+    k++
+    return amrap[k] && !s.done ? { ...s, failure: true } : s
+  })
 }
 
 /**
@@ -94,6 +189,15 @@ export function plannedConfigOf(entry) {
     // A plan with no range has no bottom to keep.
     else if (key === 'repsMin') delete out.repsMin
   }
+  const stamped = out.wk != null || out.ph != null
+  if (planned.tm != null) {
+    out.tm = planned.tm
+    if (planned.tmU) out.tmU = planned.tmU
+    else delete out.tmU
+  } else if (stamped) { delete out.tm; delete out.tmU }
+  delete out.wk
+  delete out.ph
+  delete out.rowWeights
   return out
 }
 
@@ -109,6 +213,30 @@ export function plannedConfigOf(entry) {
  * an entry whose routine is itself kept out is built that way.
  */
 export const builtOutOfProgression = (entry, routine) => entry?.noProg === true && routine?.excludeFromProgression === true
+
+/**
+ * An exercise added to or swapped into a running session, beside `slot`: a planned slot builds
+ * it the way its routine would; freestyle reproduces what you did last time (the config sheet
+ * can set sets/reps first). Read from before the session's day when it is logged into the past.
+ */
+export function buildSessionEntry(st, id, cfg, routine, slot) {
+  const full = { ...cfg, id }
+  const past = sessionHistory(st)
+  if (routine) return buildPlannedEntry(past, full, routine, { noProg: builtOutOfProgression(slot, routine) })
+  return inExUnit(st, full, v => freestyleEntry(v, id, viewTarget(st, id, cfg)))
+}
+
+function freestyleEntry(st, id, cfg) {
+  const full = { ...cfg, id }
+  const past = sessionHistory(st)
+  // Freestyle stamps the meaning of a dumbbell weight and reads last time in it, the way
+  // buildPlannedEntry does for a planned exercise (lib/dumbbells.js).
+  const step = modeOf(full) === 'reps' ? (ownedWeightsFor(past, full) || weightIncrement(full, past.unit)) : defaultIncrement(id, past.unit)
+  const block = ['auto', 'own'].includes(warmupSource(past, full).kind)
+  const rows = applyIntensifierPlan(buildSets(historyAs(past, id, dbLoadFor(past, full)), block ? { ...full, warmupSets: 0 } : full, { step, preferLast: true }), full, dropGrid(past, full))
+  const sets = block ? withWarmupBlock(past, full, rows, { grid: dropGrid(past, full), floor: barFloor(past, id), unit: past.unit }) : rows
+  return { target: withMeaning(st, cfg, id), plan: null, sets }
+}
 
 // Returns a bare array of session entries. "Excluded from progression" is per-entry now
 // (`entry.noProg`, written only when true) rather than a wrapper flag — a rehab routine merged

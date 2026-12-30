@@ -1,14 +1,18 @@
 import { isOn } from './modules.js'
 // Pure helpers over the state object S (ported 1:1 from the vanilla app).
 import { syncSupersetMeta } from './superset-meta.js'
+import { dayPick, dayPickList } from './day-pick.js'
 import { todayISO, isoOf, weekKey, weekStartOf, fmtNum } from './format.js'
 import { fmtSpeed } from './speed.js'
 import { hasIncline, inclineFrom } from './incline.js'
 import { isCardio, isBodyweightEq, isAssisted, betterWeight } from './exercises.js'
 import { barWeightFor } from './bar.js'
 import { phaseForSet, modeForSet, modeForEntry, isWarmupRow, isFailureSet, isDropSet, isRestPauseSet, normalizeMode, completedVolumeOf, hasCompletedWork, nextDropWeight, splitBurstReps, makeSideSet, isSideSet, syncSideAggregate, WEIGHT_ORIGIN_MANUAL, dropsOf, clustersOf } from './workout-model.js'
-import { backoffAt, backoffStepOf, backoffWeights } from './backoff.js'
+import { backoffAt, backoffStepOf, backoffWeights, backoffPctOf, backoffRepsOf } from './backoff.js'
+import { failureSetSelected, failureSuffix, hasFailurePlan } from './failure-selection.js'
+import { WENDLER_CYCLE, TM_DEFAULTS } from './training-max.js'
 import { dbLoadOf, bellsIn, volumeFactor, historyAs, ownedFloor } from './dumbbells.js'
+import { isRungRow, rungWeight } from './warmup-snap.js'
 const objectOf = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 // Completed-state-independent work rows whose authoritative mode matches the requested mode.
 const workRowsForMode = (entry = {}, mode = 'reps') => {
@@ -183,7 +187,9 @@ export function setLabel(id, s, cfg, speedUnit) {
     const reps = side.r || 0
     const bursts = clustersOf(side).map(b => Number(b?.r) || 0).filter(r => r > 0)
     const sum = bursts.reduce((a, b) => a + b, 0)
-    if (!bursts.length || sum > reps || (planned && sum !== reps)) return reps
+    // A row planned since 1.4.6 carries its activation set in `r` (`act`, #1252), so what the
+    // bursts leave over is that set, however it was edited.
+    if (!bursts.length || sum > reps || (planned && side.act !== true && sum !== reps)) return reps
     return (reps > sum ? [reps - sum, ...bursts] : bursts).join('+')
   }
   // One side's "weight×reps" (or bodyweight "reps" / "+belt × reps"), the same shape a whole
@@ -235,24 +241,53 @@ export function setsRepsOf(cfg) {
   return `${sets} × ${repsOf(cfg)}`
 }
 
+const isTmRule = (cfg, at) => (cfg.prog === 'wendler' || cfg.prog === 'accumulation') && (Number(cfg.tm) > 0 || Number(at?.tm) > 0)
+
+function tmTarget(cfg, at = {}) {
+  if (cfg.prog === 'wendler') {
+    const wk = Number.isInteger(at.wk) && at.wk >= 0 && at.wk < WENDLER_CYCLE.length ? WENDLER_CYCLE[at.wk] : WENDLER_CYCLE[0]
+    const sets = wk.length
+    const reps = wk.map(s => String(s.reps) + (s.amrap ? '+' : ''))
+    const allSame = reps.every(r => r === reps[0])
+    return { text: allSame ? `${sets} × ${reps[0]}` : reps.join(' / '), sets, side: null }
+  }
+  if (at.ph === 'int') {
+    const sets = Math.max(1, Math.round(Number(cfg.intSets) || TM_DEFAULTS.intSets))
+    const reps = Math.max(1, Math.round(Number(cfg.intReps) || TM_DEFAULTS.intReps))
+    return { text: `${sets} × ${reps}` + failureSuffix(cfg, sets), sets, side: fmtNum(sideReps(reps)) }
+  }
+  const sets = cfg.sets || 1
+  const lo = Number(cfg.repsMin) > 0 ? Math.round(Number(cfg.repsMin)) : 8
+  const hi = Number(cfg.reps) > lo ? Math.round(Number(cfg.reps)) : Math.max(lo, 12)
+  return { text: `${sets} × ${lo}–${hi}` + failureSuffix(cfg, sets), sets, side: `${fmtNum(sideReps(lo))}–${fmtNum(sideReps(hi))}` }
+}
+
+const tmTag = (cfg, unit, at) => {
+  const own = Number(at?.tm) > 0 ? { tm: Number(at.tm), tmU: at.tmU } : { tm: cfg.tm, tmU: cfg.tmU }
+  return ' · ' + t('TM {0}', fmtNum(own.tm) + ' ' + (own.tmU === 'kg' || own.tmU === 'lb' ? own.tmU : unit))
+}
+
 // One-line summary of a planned exercise ("3 × 10 · 60 kg"), shared by the routine editor
 // and the plan export so a mode is described the same way everywhere. `speedUnit` as setLabel.
-export function exLine(cfg, unit, speedUnit) {
+export function exLine(cfg, unit, speedUnit, at) {
   const mode = modeOf(cfg)
   const n = cfg.sets || 1
-  // Added weight reads as added: "+10 kg" on a dip belt, "60 kg" on a barbell.
-  // Back-off sets read as the sequence they open at: "3 × 6 · 26 → 24 → 22 kg".
   const backoff = mode === 'reps' && cfg.weight > 0 ? backoffStepOf(cfg, unit) : 0
-  const load = !cfg.weight ? ''
-    : backoff ? ' · ' + (isBw(cfg) ? '+' : '') + backoffWeights(cfg.weight, n, backoff).map(fmtNum).join(' → ') + ' ' + unit
-      : ' · ' + (isBw(cfg) ? '+' : '') + fmtNum(cfg.weight) + ' ' + unit
+  const backoffPct = backoff ? backoffPctOf(cfg) : 0
+  const pctReps = backoffPct ? backoffRepsOf(cfg) : 0
+  const backoffLoads = backoff ? backoffWeights(cfg.weight, n, backoff, backoffPct) : []
+  const rule = mode === 'reps' && isTmRule(cfg, at) ? tmTarget(cfg, at) : null
+  const tm = rule ? tmTag(cfg, unit, at) : ''
+  const load = tm || (!cfg.weight ? ''
+    : backoff ? ' · ' + (isBw(cfg) ? '+' : '') + backoffLoads.map(fmtNum).join(' → ') + ' ' + unit
+      : ' · ' + (isBw(cfg) ? '+' : '') + fmtNum(cfg.weight) + ' ' + unit)
   if (mode === 'cardio') return `${n} × ${cfg.min || 20} min @ ${fmtSpeed(cfg.speed || 8, speedUnit)}`
-  // A timed hold has no rep count to spell a split out of ("8/side" below) — "per side" says it
-  // happens twice, once each side (buildWorkSets), rather than trying to divide a duration.
-  if (mode === 'time') return `${setsRepsOf(cfg)}${load}${isPerSide(cfg) ? ' · ' + t('per side') : ''}`
-  // This is the line with room for it, so the split is spelled out: "3 × 16 · 8/side".
-  const split = isPerSide(cfg) ? ' · ' + t('{0}/side', repsOf(cfg, v => fmtNum(sideReps(v)))) : ''
-  return `${setsRepsOf(cfg)}${load}${split}`
+  const count = isPyramid(cfg) ? cfg.pyramid.length : Math.max(n, cfg.setsMax || 0)
+  const plain = pctReps && !rule && !isPyramid(cfg) && !(cfg.setsMax > n) ? `1 × ${repsOf(cfg)} + ${n - 1} × ${pctReps}` : setsRepsOf(cfg)
+  const target = rule ? rule.text : plain + failureSuffix(cfg, count)
+  if (mode === 'time') return `${target}${load}${isPerSide(cfg) ? ' · ' + t('per side') : ''}`
+  const split = isPerSide(cfg) && (!rule || rule.side) ? ' · ' + t('{0}/side', rule ? rule.side : repsOf(cfg, v => fmtNum(sideReps(v)))) : ''
+  return `${target}${load}${split}`
 }
 
 // Drop superset ids that no longer have an adjacent partner (after unlink/reorder/remove).
@@ -388,7 +423,11 @@ function lastEntryIn(S, exId, rid) {
     // none — modeOf() falls back to the body part for them, which is what they were.
     if (done.length) {
       const slot = entryRoutineId(w, en)
-      return { d: w.d, sets: done, target: en.target || null, ...(slot ? { rid: slot } : {}), ...(en.planned ? { planned: en.planned } : {}) }
+      // The entry's warm-up rows ride along (done or not — a warm-up that was in the finished
+      // session is one the lifter set up) so "start from your last session" can carry them
+      // over. `sets` stays work-only: every existing caller reads what it always read.
+      const warmups = en.sets.filter(isWarmupRow)
+      return { d: w.d, sets: done, target: en.target || null, ...(slot ? { rid: slot } : {}), ...(en.planned ? { planned: en.planned } : {}), ...(warmups.length ? { warmups } : {}) }
     }
   }
   return null
@@ -478,8 +517,13 @@ export function bestWeightFor(S, exId, as) {
  * other days. Once the session is done the pin is fulfilled and the day reads as if unpinned.
  */
 export function effectiveRoutineIds(S, iso, today = todayISO()) {
-  const ov = S.dayPlan[iso]
+  const ov = S.dayPlan?.[iso]
   if (ov === 'rest') return []
+  const list = dayPickList(S, iso)
+  if (list) {
+    const left = list.filter(id => S.routines.some(r => r.id === id) && pinState(S, id) !== 'done')
+    if (left.length) return left
+  }
   const pin = pinState(S, ov)
   if (!pin && ov && S.routines.some(r => r.id === ov)) return [ov]
   const wd = new Date(iso + 'T12:00:00').getDay()
@@ -489,6 +533,13 @@ export function effectiveRoutineIds(S, iso, today = todayISO()) {
   // it (every remaining one pinned to another day): those sessions have their days.
   const own = q || queueLiveOn(S, iso, today) ? weekday.filter(id => !S.queue.ids.includes(id)) : weekday
   return q ? [q, ...own] : own
+}
+export function dayOverridden(S, iso) {
+  const ov = S.dayPlan?.[iso]
+  if (ov === undefined) return false
+  if (ov === 'rest') return true
+  const held = dayPick(S, iso).filter(id => S.routines.some(r => r.id === id))
+  return (held.length > 1 ? held : [ov]).some(id => pinState(S, id) !== 'done')
 }
 export function effectiveRoutines(S, iso) {
   return effectiveRoutineIds(S, iso).map(id => S.routines.find(r => r.id === id)).filter(Boolean)
@@ -674,13 +725,16 @@ export function applyIntensifierPlan(sets, cfg, grid) {
  * the step every way of building an exercise's rows ends with, so none of them can forget it.
  */
 export function applyFailurePlan(sets, cfg) {
-  if (!cfg || cfg.lastToFailure !== true || modeOf(cfg) === 'cardio') return sets
-  let last = -1
-  sets.forEach((s, i) => { if (!isWarmupRow(s)) last = i })
-  // A timed per-side hold is an L row and an R row that read as one set: both halves are the set.
-  const from = last > 0 && sets[last]?.side === 'R' && sets[last - 1]?.side === 'L' ? last - 1 : last
-  if (last < 0) return sets
-  return sets.map((s, i) => (i >= from && i <= last && !s.done ? { ...s, failure: true } : s))
+  if (!cfg || !hasFailurePlan(cfg) || modeOf(cfg) === 'cardio') return sets
+  const groups = []
+  for (let i = 0; i < sets.length; i++) {
+    if (isWarmupRow(sets[i])) continue
+    const pair = sets[i]?.side === 'L' && sets[i + 1]?.side === 'R' && !isWarmupRow(sets[i + 1])
+    groups.push(pair ? [i, ++i] : [i])
+  }
+  const marked = new Set(groups.filter((_, n) => failureSetSelected(cfg, n, groups.length)).flat())
+  if (!marked.size) return sets
+  return sets.map((s, i) => (marked.has(i) && !s.done ? { ...s, failure: true } : s))
 }
 
 function shapeRows(sets, cfg, grid) {
@@ -697,40 +751,53 @@ function shapeRows(sets, cfg, grid) {
       for (let k = 0; k < count; k++) { w = nextDropWeight(w, pct, grid); drops.push({ w, r: row.r }) }
       return { ...row, type: 'dropset', drops }
     }
-    return sets.map(s => {
-      if (isWarmupRow(s)) return s
+    const lastOnly = cfg.intensifier.on === 'last'
+    let lastWork = -1
+    sets.forEach((s, i) => { if (!isWarmupRow(s)) lastWork = i })
+    return sets.map((s, i) => {
+      if (isWarmupRow(s) || (lastOnly && i !== lastWork)) return s
       // A unilateral set drops per side (issue #60): stamp each side, then resync the aggregate.
       if (isSideSet(s)) return syncSideAggregate({ ...s, sides: { L: withDrops(s.sides.L), R: withDrops(s.sides.R) } })
       return withDrops(s)
     })
   }
-  // Rest-pause trains as exactly two sets, not one per configured `sets` count: a warm-up at
-  // the exercise's own configured reps, then a single rest-pause work set. Doing the full
-  // activation+bursts protocol several times over isn't how rest-pause is actually trained, so
-  // planning it replaces whatever buildSets built rather than stamping each of those rows.
-  // The work row's own reps are the total — not "the total minus what the bursts carry" — and
-  // the bursts are the full breakdown of that same total, down to the last one. See
-  // extraVolumeOf/setTonnage: a rest-pause row's `clusters` are read-only display of how `r`
-  // breaks down, not extra volume on top of it, precisely so this doesn't double-count.
+  // #1252 (rebuilt from @jclainezr's #1253): the activation set used to be a row of its own,
+  // marked as a warm-up at the full working weight, so it left volume, records and progression,
+  // and read "Warm-up". It is the start of the one work row now: `r` is the activation set plus
+  // the bursts, `clusters` the bursts alone, and `act` says the leftover in front of the bursts
+  // is that activation set (the label reads "60×8+4+2+1+1"). That is the shape bursts added live
+  // already have. Warm-ups the plan asks for stay in front of it.
   const restSec = Math.max(5, cfg.intensifier.restSec || 15)
-  const totalReps = Math.max(1, Math.round(cfg.intensifier.totalReps) || 1)
-  const w = (sets.find(s => !isWarmupRow(s)) || sets[0] || {}).w || 0
-  const warmup = { w, r: Math.max(1, Math.round(cfg.reps) || 1), done: false, phase: 'warmup' }
-  const work = { w, r: totalReps, done: false, type: 'restpause', clusters: splitBurstReps(totalReps).map(r => ({ r, restSec })) }
+  const burstReps = Math.max(1, Math.round(cfg.intensifier.totalReps) || 1)
+  const activation = Math.max(1, Math.round(cfg.reps) || 1)
+  const warm = sets.filter(isWarmupRow)
+  const source = sets.find(s => !isWarmupRow(s))
+  const w = (source || sets[0] || {}).w || 0
+  const rowOf = (weight, a, b) => ({ w: weight, r: a + b, done: false, type: 'restpause', act: true, clusters: splitBurstReps(b).map(r => ({ r, restSec })) })
   if (isPerSide(cfg)) {
-    const source = sets.find(s => !isWarmupRow(s))
-    // The configured total covers both limbs; preserve it even for an odd total.
-    const side = (key, reps) => ({
-      w: source?.sides?.[key]?.w ?? w, r: reps, done: false, type: 'restpause',
-      clusters: splitBurstReps(reps).map(r => ({ r, restSec })),
-    })
-    // The warm-up is per side too (issue #60): makeSideSet splits its combined reps the same
-    // way the work set's are, each side its own reps/weight/effort and done tick.
-    return [makeSideSet(warmup), syncSideAggregate({ ...work, sides: {
-      L: side('L', Math.ceil(totalReps / 2)), R: side('R', Math.floor(totalReps / 2)),
+    // Both numbers cover both limbs (issue #60), split the way makeSideSet splits a row's reps.
+    const sideW = key => source?.sides?.[key]?.w ?? w
+    const row = rowOf(w, activation, burstReps)
+    return [...warm, syncSideAggregate({ ...row, sides: {
+      L: rowOf(sideW('L'), Math.ceil(activation / 2), Math.ceil(burstReps / 2)),
+      R: rowOf(sideW('R'), Math.floor(activation / 2), Math.floor(burstReps / 2)),
     } })]
   }
-  return [warmup, work]
+  return [...warm, rowOf(w, activation, burstReps)]
+}
+
+/**
+ * The reps a rest-pause row asks for (#1252): its activation set and its bursts. A row planned
+ * since 1.4.6 carries both in `r` (`act`); an older one was the bursts alone, behind a warm-up.
+ */
+export function restPauseGoal(target, row) {
+  const bursts = Math.max(1, Math.round(target?.intensifier?.totalReps) || 1)
+  const activation = Math.max(1, Math.round(target?.reps) || 1)
+  if (isSideSet(row)) {
+    const act = row.sides?.L?.act === true || row.act === true
+    return (act ? activation : 0) + bursts
+  }
+  return (row?.act === true ? activation : 0) + bursts
 }
 export function workoutVolume(w) {
   let v = 0
@@ -921,13 +988,21 @@ export function streakWeeks(S) {
  * `backoffStep` (an entry built with back-off sets, lib/backoff.js): each later work row lands
  * one more step below the edited one rather than at the same load, so 26 → 27.5 on the top set
  * makes the back-off sets 25.5 and 23.5, not 27.5 three times.
+ *
+ * `opts.prev` (#1166): the edited row's weight before the edit. With it, only a later row that
+ * still holds that same weight is inherited and follows; a row with a load of its own (a pyramid's
+ * 70/85/100/110, or each set's weight carried from last time) keeps it. Without it, every later
+ * undone row follows, as before. Back-off rows always follow, since they hang off the edited one.
  */
-export function cascadeWeight(rows, from, value, side, backoffStep = 0) {
+export function cascadeWeight(rows, from, value, side, backoffStep = 0, opts = {}) {
   const source = rows[from]
   if (!source || isWarmupRow(source)) return rows.slice()
   const sides = isSideSet(source) ? (side ? [side] : ['L', 'R']) : null
   const next = rows.slice()
   const stepDown = backoffStep > 0 && value != null
+  const byPrev = !stepDown && opts != null && Object.prototype.hasOwnProperty.call(opts, 'prev')
+  const sameW = (a, b) => (a == null || a === '' ? b == null || b === '' : Number(a) === Number(b))
+  const inherits = w => !byPrev || sameW(w, opts.prev)
   let k = 0
   const setWeight = row => {
     const out = { ...row }
@@ -937,7 +1012,7 @@ export function cascadeWeight(rows, from, value, side, backoffStep = 0) {
   }
   const setSideWeight = (row, key) => {
     const current = row.sides?.[key]
-    if (!current || current.done === true || current.weightOrigin === WEIGHT_ORIGIN_MANUAL) return row
+    if (!current || current.done === true || current.weightOrigin === WEIGHT_ORIGIN_MANUAL || !inherits(current.w)) return row
     const nextSide = setWeight(current)
     return syncSideAggregate({ ...row, sides: { ...row.sides, [key]: nextSide } })
   }
@@ -952,7 +1027,7 @@ export function cascadeWeight(rows, from, value, side, backoffStep = 0) {
       let out = row
       for (const key of sides) out = setSideWeight(out, key)
       next[j] = out
-    } else if (!isSideSet(row) && !row.done && row.weightOrigin !== WEIGHT_ORIGIN_MANUAL) {
+    } else if (!isSideSet(row) && !row.done && row.weightOrigin !== WEIGHT_ORIGIN_MANUAL && inherits(row.w)) {
       next[j] = setWeight(row)
     }
   }
@@ -989,9 +1064,27 @@ export function cascadeWeight(rows, from, value, side, backoffStep = 0) {
 // A warm-up rung rounded down to something loadable: the step's grid, or — when `step` is the
 // list of dumbbells the profile owns (lib/dumbbells.js ownedWeightsFor, issue #376) — the
 // heaviest bell at or under it.
-const rungDown = (x, step) => (Array.isArray(step) ? ownedFloor(step, x) : Math.floor(x / step) * step)
+// A function is the gym's own plates (plates.js dropGrid), the heaviest load at or under `x`.
+// 1e-9 and the rounding: with a 0.1 step, 52.3 / 0.1 is 522.999… and 3 × 0.1 is 0.30000000000000004.
+const rungDown = (x, step) => (typeof step === 'function' ? step(x) : Array.isArray(step) ? ownedFloor(step, x) : Math.round(Math.floor(x / step + 1e-9) * step * 1000) / 1000)
 
-export function rerampWarmups(rows, step = 2.5, floor = 0) {
+// An assistance machine (exercises.js isAssisted) ramps from the other side: the stack carries
+// part of your body weight, so less load is harder, and halving it made the warm-up harder than
+// the work sets. Its warm-ups give MORE help instead: the first at 1.5× the work weight, each
+// next one halving what is left down to it, rounded UP to the step (a notch more help is still a
+// warm-up). `from` is the warm-up before it, 0 for the first. The step is never a dumbbell list
+// here (ownedWeightsFor), but should one arrive the rung is kept as is rather than snapped down.
+function assistedRung(from, to, step) {
+  const top = from > 0 ? from : 2 * to
+  if (!(top > to)) return to
+  const x = to + (top - to) / 2
+  if (Array.isArray(step) || typeof step === 'function') return x
+  return Math.max(to, Math.round(Math.ceil(x / step - 1e-9) * step * 1000) / 1000)   // 1e-9: 37.5 / 2.5 must stay 15, not 16
+}
+
+// `keep` says which rows stay as they are: a logged one always (rewriting performed work is data
+// loss), and during a workout a rung you typed yourself too (liveReramp below).
+export function rerampWarmups(rows, step = 2.5, floor = 0, assisted = false, keep = row => row.done) {
   const firstWork = rows.findIndex(x => !isWarmupRow(x))
   if (firstWork <= 0) return rows
   const target = rows[firstWork].w || 0
@@ -999,10 +1092,16 @@ export function rerampWarmups(rows, step = 2.5, floor = 0) {
   const out = rows.slice()
   let from = 0
   for (let i = 0; i < firstWork; i++) {
-    if (out[i].done) { from = out[i].w || 0; continue }
-    const w = target > from
-      ? Math.min(target, Math.max(0, floor, rungDown(from + (target - from) / 2, step)))
-      : target
+    if (keep(out[i])) { from = out[i].w || 0; continue }
+    // A rung of a generated or saved block (lib/warmup-ramp.js) keeps its own share of the work
+    // weight instead of halving the gap: 60% stays 60% of whatever the work set now weighs.
+    const w = isRungRow(out[i]) && !assisted
+      ? rungWeight(out[i], target, step, floor)
+      : assisted
+      ? assistedRung(from, target, step)
+      : target > from
+        ? Math.min(target, Math.max(0, floor, rungDown(from + (target - from) / 2, step)))
+        : target
     // A per-side warm-up ramps the same bar for both limbs: set each side's weight and resync
     // the aggregate, so the L/R rows and the row's own `w` agree. A straight row sets `w` alone.
     out[i] = isSideSet(out[i])
@@ -1013,6 +1112,14 @@ export function rerampWarmups(rows, step = 2.5, floor = 0) {
   return out
 }
 
+/**
+ * The open warm-ups re-aimed at the work weight after it changed mid-workout (#156): bump the first
+ * work set from 100 to 110 and the rungs you have not done yet follow it. A warm-up already
+ * logged, or one you set yourself, stays exactly as it is.
+ */
+export const liveReramp = (rows, step, floor = 0, assisted = false) =>
+  rerampWarmups(rows, step, floor, assisted, row => row.done || hasCompletedWork(row) || row.edited === true)
+
 export function insertWarmupRow(rows, mode, target, step = 2.5, floor = 0) {
   const firstWork = rows.findIndex(x => !isWarmupRow(x))
   const at = firstWork === -1 ? rows.length : firstWork
@@ -1022,6 +1129,7 @@ export function insertWarmupRow(rows, mode, target, step = 2.5, floor = 0) {
     const from = prev ? (prev.w || 0) : 0
     // Nothing to ramp toward: bodyweight, cardio, a timed hold with no load.
     if (!(to > 0)) return 0
+    if (isAssisted(target)) return assistedRung(from, to, step)
     // Already at or past the work weight — which happens when a warm-up was edited by hand
     // above it. Returning `from` here handed the next warm-up that same too-heavy number and
     // let it propagate down the block. A warm-up is never heavier than the set it warms up for.
@@ -1065,6 +1173,7 @@ export function insertWarmupRow(rows, mode, target, step = 2.5, floor = 0) {
 // warm-up (its weight, reps and tick kept; drops, bursts, sides and effort dropped, since a
 // warm-up has none) and moves to the end of the warm-ups, so it is numbered, rested and left out
 // of progression and records like any other warm-up. A row that is one already is left alone.
+// It is a warm-up you chose, so it is marked `edited` (workout-model.js markWarmupEdited).
 // Only a plain straight set: a warm-up is one weight times one rep count, so a drop set would
 // lose its drops, a rest-pause row would add its bursts into one inflated rep count, and a
 // per-side row would merge both sides with no way back (a per-side warm-up is never made a work
@@ -1074,7 +1183,7 @@ export const canBeWarmup = row => !!row && !isWarmupRow(row) && !isSideSet(row) 
 export function makeWarmupAt(rows, i) {
   const src = rows[i]
   if (!canBeWarmup(src)) return rows
-  const warm = { w: src.w || 0, r: src.r, done: !!src.done, phase: 'warmup', warmup: true }
+  const warm = { w: src.w || 0, r: src.r, done: !!src.done, phase: 'warmup', warmup: true, edited: true }
   if (src.at != null) warm.at = src.at
   return placeRow(rows, i, warm)
 }
@@ -1082,7 +1191,7 @@ export function makeWarmupAt(rows, i) {
 export function makeWorkAt(rows, i) {
   const src = rows[i]
   if (!src || !isWarmupRow(src)) return rows
-  const { phase, warmup, ...work } = src
+  const { phase, warmup, edited: _edited, ...work } = src
   return placeRow(rows, i, work)
 }
 // Takes row i out and puts `row` where the work sets begin.

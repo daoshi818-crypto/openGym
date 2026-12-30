@@ -2,13 +2,14 @@
   "package": "com.zcode.gymtimer",
   "name": "opengym",
   "icon": "/assets/images/logo.png",
-  "versionName": "0.6.58",
-  "versionCode": 77,
+  "versionName": "0.6.59",
+  "versionCode": 78,
   "appCategory": [
     "health"
   ],
   "deviceTypeList": [
-    "watch"
+    "watch-square",
+    "watch-round"
   ],
   "config": {
     "designWidth": 390
@@ -68,6 +69,13 @@
       "name": "watch.permission.READ_HEALTH_DATA"
     }
   ],
+  "customData": {
+    "publisher": "daoshi818-crypto",
+    "author": "openGym Contributors",
+    "copyright": "Copyright 2026 Duarte Santos",
+    "license": "AGPL-3.0-or-later",
+    "homepage": "github.com/daoshi818-crypto"
+  },
   "router": {
     "entry": "Index",
     "pages": {
@@ -106,19 +114,12 @@
           "vivo"
         ],
         "sizes": [
-          "2x2",
           "2x1"
         ],
         "deviceTypeList": [
           "watch"
         ],
         "previewImages": [
-          {
-            "size": "2x2",
-            "images": [
-              "/widgets/TrainingCard/assets/preview-2x2.png"
-            ]
-          },
           {
             "size": "2x1",
             "images": [

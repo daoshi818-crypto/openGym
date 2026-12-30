@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { insertionIndexAfterCurrentUnit, nextUnfinishedUnit, setProgressHighWater, supersetFlowStep, restAfterSet, restOnRecheck, restSecFor, warmupRestSecFor } from './supersetFlow.js'
+import { insertionIndexAfterCurrentUnit, nextUnfinishedUnit, setProgressHighWater, supersetFlowStep, restAfterSet, restOnRecheck, restSecFor, warmupRestSecFor, ownSetRest, sideRestFor } from './supersetFlow.js'
 
 const entry = done => ({ sets: done.map(value => ({ done: value })) })
 
@@ -90,6 +90,16 @@ describe('rest on a re-check', () => {
 
   it('rests after closing an exercise that is not the last one', () => {
     expect(restOnRecheck({ timerRunning: false, unitDone: true, lastUnit: false })).toBe(true)
+  })
+
+  // #1623 (@kurktchiev): a superset member ticked again mid-round started the round's rest.
+  it('owes no rest for a superset member ticked again in the middle of a round', () => {
+    expect(restOnRecheck({ timerRunning: false, unitDone: false, lastUnit: false, roundDone: false })).toBe(false)
+  })
+
+  it('rests after the round’s last member and when the superset is done', () => {
+    expect(restOnRecheck({ timerRunning: false, unitDone: false, lastUnit: false, roundDone: true })).toBe(true)
+    expect(restOnRecheck({ timerRunning: false, unitDone: true, lastUnit: false, roundDone: false })).toBe(true)
   })
 })
 
@@ -191,5 +201,34 @@ describe('restSecFor with a pyramid set’s own rest', () => {
   it('a superset still takes the longest of the group', () => {
     expect(restSecFor(entries, [0, 1], 120, { idx: 1, sec: 30 })).toBe(90)
     expect(restSecFor(entries, [0, 1], 120, { idx: 1, sec: 200 })).toBe(200)
+  })
+})
+
+// Discord: rest for warm-ups and between sides (#609, #636, #853).
+describe('set-specific rests (rest for warm-ups and between sides)', () => {
+  it('reads a set’s own rest, and null when it has none', () => {
+    expect(ownSetRest({ restSec: 45 })).toBe(45)
+    expect(ownSetRest({ restSec: 0 })).toBe(0)
+    for (const v of [undefined, null, -5, '60', NaN]) expect(ownSetRest({ restSec: v }), String(v)).toBeNull()
+    expect(ownSetRest(undefined)).toBeNull()
+  })
+
+  it('a set\'s own rest is its pause between sides too, before the exercise\'s (#853)', () => {
+    expect(sideRestFor({ sideRestSec: 20 }, { timed: false, ownSec: 45 })).toBe(45)
+    expect(sideRestFor({}, { timed: false, ownSec: 30 })).toBe(30)
+    expect(sideRestFor({ sideRestOff: true }, { timed: false, ownSec: 30 })).toBe(30)
+    expect(sideRestFor({ sideRestSec: 20 }, { timed: false, ownSec: 0 })).toBeNull()
+    expect(sideRestFor({ sideRestSec: 20 }, { timed: false, ownSec: null })).toBe(20)
+  })
+
+  it('"no timer" between sides turns a hold\'s switch pause off, set rest or not (#636)', () => {
+    expect(sideRestFor({ sideRestOff: true }, { timed: true, restAfter: 90, switchSec: 10 })).toBeNull()
+    expect(sideRestFor({ sideRestOff: true, sideRestSec: 20 }, { timed: true, restAfter: 90, switchSec: 10 })).toBeNull()
+  })
+
+  it('a reps set has no break between its sides unless one is configured', () => {
+    expect(sideRestFor({}, { timed: false, ownSec: null })).toBeNull()
+    expect(sideRestFor({}, { timed: true, restAfter: 90, switchSec: 10 })).toBe(10)
+    expect(sideRestFor({}, { timed: true, restAfter: 0, switchSec: 10 })).toBeNull()
   })
 })

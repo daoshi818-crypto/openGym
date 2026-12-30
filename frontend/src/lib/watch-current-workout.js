@@ -8,6 +8,7 @@ let handoff, status = idle
 const publish = value => { status = value; for (const cb of subscribers) cb() }
 export const currentWorkoutWatchStatus = () => status
 export const onCurrentWorkoutWatchStatus = cb => { subscribers.add(cb); return () => subscribers.delete(cb) }
+export const startRemoteWatchHandoff = () => handoff?.remoteStart()
 export const retryCurrentWorkoutOnWatch = () => handoff?.retry()
 
 const currentPhoneSid = state => {
@@ -130,6 +131,20 @@ export function createCurrentWorkoutWatchHandoff({ getState, getConnection, getS
   }
   return {
     refresh,
+    remoteStart() {
+      // Foreground starts are already handled by the synchronous store subscription.
+      if (foreground || disposed || !sid || attempt || startAttempted || !getConnection().canStartWorkout) return
+      const snapshot = getSnapshot()
+      if (snapshot?.sid !== sid) return
+      const token = attempt = { device: getConnection().selectedId, abort: new AbortController(), starting: true }
+      startAttempted = true
+      report('starting')
+      Promise.resolve(start(snapshot, token.abort.signal)).then(ok => {
+        if (!current(token)) return
+        if (ok) settle(token, 'synced')
+        else fail(token, 'unconfirmed')
+      }).catch(() => fail(token, 'unconfirmed'))
+    },
     setForeground(next) {
       if (foreground === next) return
       foreground = next

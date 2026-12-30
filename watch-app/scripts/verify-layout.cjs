@@ -5,7 +5,7 @@ assert.equal(target,'watch-square','Current official UI adaptation is validated 
 const build = process.env.BLUEOS_BUILD_ROOT ? path.resolve(process.env.BLUEOS_BUILD_ROOT,target) : path.resolve(__dirname,'../build',target)
 const read = name => JSON.parse(fs.readFileSync(path.join(build,name),'utf8'))
 const manifest=read('manifest.json'), nodes=n=>[n,...(n.children||[]).flatMap(nodes)]
-assert.deepEqual(manifest.deviceTypeList,[target]); assert.equal(manifest.config.designWidth,390)
+assert.ok(Array.isArray(manifest.deviceTypeList) && manifest.deviceTypeList.includes(target)); assert.equal(manifest.config.designWidth,390)
 assert.ok(!manifest.features.some(f=>f.name==='blueos.storage.file'))
 for(const page of Object.keys(manifest.router.pages)) {
   const template=read(page+'/index.template.json'), sheet=Object.values(read(page+'/index.css.json'))[0], tree=nodes(template)
@@ -24,7 +24,7 @@ for(const page of Object.keys(manifest.router.pages)) {
   }
   if(page==='Workout') {
     const metrics = nodes(has('screen metrics-screen'))
-    assert.deepEqual(metrics.filter(n => ['metrics-main','zone-page'].includes(n.class)).map(n => n.class), ['metrics-main','zone-page'])
+    assert.deepEqual(metrics.filter(n => ['metrics-main','zone-page','muscle-page'].includes(n.class)).map(n => n.class), ['metrics-main','zone-page','muscle-page'])
     assert.ok(!/metric-efforts|muscles-page|pulse-min/.test(JSON.stringify(metrics)))
     assert.equal(has('vertical-dots').children[0].repeat.$exp, 'metricPages')
     assert.equal(template.attr.rotationSensitivity,'1','Crown input must use native low sensitivity')
@@ -52,22 +52,24 @@ for(const page of Object.keys(manifest.router.pages)) {
       assert.ok(tree.some(n => (n.events?.click || n.events?.$click || '').includes(action)), 'Missing set manager entry: ' + action)
     }
     assert.ok(has('music-widget'), '4th screen must host native music widget')
-    assert.equal(has('page-dots').children.length,3);assert.equal(has('navrow').children.length,3)
+    assert.equal(has('page-dots').children.length,4);assert.equal(has('navrow').children.length,3)
     for(const [sel,color] of [['.primary-button','#A3E635'],['.field','#141519']])assert.equal(sheet[sel].backgroundColor,color)
     assert.equal(sheet['.rest'].color,'#FFFFFF');assert.equal(sheet['.metric-time'].color,'#FFD60A')
     assert.equal(px('.primary-button','height'),64);assert.equal(px('.primary-button','borderRadius'),32)
     assert.equal(px('.pager','top'),0); assert.equal(px('.pager','height'),450)
     assert.equal(px('.screen','height'),450); assert.equal(px('.page-dots','top'),414)
-    const restBudget=px('.countdown-row','minHeight')+px('.time-track','height')+px('.time-track','marginBottom')+px('.rrow','height')+px('.rrow','marginBottom')+px('.effort-slot','height')+px('.effort-slot','marginBottom')+px('.up-next','height')
-    assert.ok(restBudget<=px('.rest-content','height'),'Native intrinsic rest blocks must fit without shrinking')
-    assert.ok(px('.rest','height')<=px('.countdown-row','minHeight'),'Countdown text must not overflow its minimum row')
+    const restBudget=px('.live-pr','height')+px('.live-pr','marginBottom')+px('.rest-dial','height')+px('.rrow','height')+px('.rrow','marginTop')+px('.rrow','marginBottom')+px('.effort-slot','height')+px('.effort-slot','marginBottom')+px('.up-next','height')+px('.up-next','marginBottom')
+    assert.ok(restBudget<=px('.rest-content','height'),'Native intrinsic rest blocks must fit without shrinking: ' + restBudget + ' > ' + px('.rest-content','height'))
+    assert.ok(px('.rest','height')<=px('.rest-dial-center','height'),'Countdown text must not overflow its centered dial')
+    assert.equal(has('rest-arc')?.type, 'progress', 'Rest countdown must use native progress arc')
+    assert.equal(has('rest-arc')?.attr?.type, 'arc', 'Rest countdown progress must be arc type')
+    assert.equal(has('rest-arc')?.attr?.$percent, 'restArcPercent', 'Rest arc percent must bind restArcPercent')
     assert.ok(px('.training-content','width')<=390)
     assert.ok(px('.ex-name','height') <= px('.ex-title-btn','height') && px('.ex-title-btn','height') <= px('.ex-head','height'))
     const fixed=px('.ex-head','height')+2*22+px('.place','marginTop')+px('.place','marginBottom')+px('.inputs','height')+px('.last-text','height')+px('.last-text','marginTop')+px('.done-effort','height')
     assert.ok(fixed<=px('.set-lines','height'),'Two-line notices, history and done effort fit above fixed buttons')
     assert.ok(px('.set-lines','height')+px('.navrow','height')+px('.navrow','marginTop')<=px('.training-content','height'))
     assert.deepEqual(has('rrow').children.map(n=>n.events.click),['onRestMinus','onSkipRest','onRestPlus'])
-    assert.ok(has('time-fill').inlineStyle?.$width)
     assert.equal(tree.filter(n=>n.events?.click==='askEnd').length,2)
     const dialog = nodes(has('modal-content end-modal-content'))
     assert.ok(!dialog.some(n => n.type === 'list' || n.type === 'list-item'))
@@ -102,7 +104,8 @@ for(const page of Object.keys(manifest.router.pages)) {
     assert.equal(nodes(has('sum-zones')).filter(n => n.class === 'sum-zone-fill').length, 5)
     assert.ok(!nodes(has('summary-content')).some(n => n.repeat))
     assert.equal(px('.sum-zone','width'),326)
-    assert.equal(has('scroll').type,'list');assert.equal(sheet['.duration'].color,'#FFD60A');assert.equal(px('.duration','fontSize'),48)
+    assert.equal(has('scroll').type,'list');assert.equal(sheet['.duration'].color,'#FFD60A');assert.equal(px('.duration','fontSize'),56)
+    assert.equal(nodes(has('stats-grid')).filter(n => n.class === 'stat-cell').length, 3)
     assert.equal(sheet['.done'].backgroundColor,'#A3E635');assert.ok(tree.some(n=>n.events?.click==='onBack'))
   } else if(page==='ExerciseList') {
     const scroll = has('scroll')
@@ -130,13 +133,12 @@ for(const page of Object.keys(manifest.router.pages)) {
 const widget = 'widgets/TrainingCard'
 const widgetConfig = manifest.router.widgets?.[widget]
 assert.equal(widgetConfig?.type, 'js', 'TrainingCard must be registered as a standard widget')
-assert.deepEqual(widgetConfig.sizes, ['2x2', '2x1'])
+assert.deepEqual(widgetConfig.sizes, ['2x1'])
 const widgetJson = read(widget + '/index.template.json')
 const widgetTemplate = widgetJson['#entry']?.template || widgetJson
 const widgetSheet = Object.values(read(widget + '/index.css.json'))[0]
 assert.ok(widgetSheet['.card-shell'] && widgetSheet['.surface'], 'Missing compiled widget styles')
-assert.ok(widgetSheet['@MEDIA']?.some(m => /max-height\s*:\s*210(?:px)?\b/.test(m.condition)),
-  'Missing compact widget media query')
+assert.ok(widgetSheet['.cta-circle'], 'Missing 2x1 circular CTA style')
 assert.ok(!/[\p{Extended_Pictographic}\uFE0F✓▶♥↶]/u.test(JSON.stringify(widgetTemplate)), 'Use vector glyphs')
 
 const privateAsset = /^\/widgets\/TrainingCard\/assets\/[\w-]+\.(svg|png)$/

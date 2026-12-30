@@ -9,7 +9,7 @@ import { EXIDX, canonicalExId } from './exercises.js'
 import { uid } from './format.js'
 import { isWarmupRow } from './workout-model.js'
 import { HEVY_ID_MAP, HEVY_TITLE_MAP } from './hevy-id-map.js'
-import { daysBetween, importId, priorCustom } from './import-csv.js'
+import { bpFromName, daysBetween, importId, priorCustom } from './import-csv.js'
 
 export { HEVY_ID_MAP, HEVY_TITLE_MAP }
 export const HEVY_API = 'https://api.hevyapp.com'
@@ -112,7 +112,7 @@ const HEVY_BP = Object.assign(Object.create(null), {
   abdominals: 'waist', abs: 'waist', obliques: 'waist',
   quadriceps: 'upper legs', hamstrings: 'upper legs', glutes: 'upper legs',
   abductors: 'upper legs', adductors: 'upper legs', calves: 'lower legs',
-  cardio: 'cardio', full_body: 'upper legs', other: 'upper legs', neck: 'neck',
+  cardio: 'cardio', neck: 'neck',
 })
 
 /**
@@ -155,7 +155,7 @@ export function localWhen(iso) {
 
 function bpOfTemplate(t) {
   const g = String(t?.primary_muscle_group || '').toLowerCase()
-  return HEVY_BP[g] || 'upper legs'
+  return HEVY_BP[g] || null
 }
 
 /**
@@ -185,8 +185,10 @@ function makeResolver(templates, customEx) {
       const name = (t?.title || fallbackTitle || 'exercise').toLowerCase()
       c = {
         id: importId('im', 'Hevy|' + key), n: name, custom: true, eq: 'custom', tg: '', desc: '',
+        // A muscle group Hevy has no body part for ("full_body", "other") reads the name, and a
+        // name that says nothing leaves it without one: no muscle gets its sets (#1618).
         bp: bpOfTemplate(t) || (t?.type === 'distance_duration' || t?.type === 'duration' ? 'cardio' : null)
-          || 'upper legs',
+          || bpFromName(name) || null,
       }
       created.set(key, c)
       titleOf.set(c.id, t?.title || fallbackTitle || name)
@@ -449,8 +451,8 @@ export function parseHevyBodyweight(measurements, { unit = 'kg' } = {}) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue
     let w = Number(m.weight_kg)
     if (!isFinite(w) || w <= 0) continue
-    if (unit === 'lb') w = Math.round(w / LB_TO_KG * 10) / 10
-    else w = Math.round(w * 10) / 10
+    if (unit === 'lb') w = Math.round(w / LB_TO_KG * 100) / 100
+    else w = Math.round(w * 100) / 100
     const t = m.created_at ? new Date(m.created_at).getTime() : new Date(d + 'T12:00:00').getTime()
     out.set(d, { d, w, t: isFinite(t) ? t : new Date(d + 'T12:00:00').getTime() })
   }

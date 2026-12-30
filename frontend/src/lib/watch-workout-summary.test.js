@@ -15,6 +15,7 @@ describe('summarizeWorkoutRows', () => {
       doneSets: 2,
       completedVolume: 160,
       completed: { exIdx: 1, setIdx: 0, at: 200 },
+      prCount: 0,
     })
   })
 

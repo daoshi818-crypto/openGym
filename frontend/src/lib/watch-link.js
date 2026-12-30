@@ -9,9 +9,12 @@ import { persistentSender } from '../../../watch-app/src/lib/persistent-transfer
 // SDK 已绑定/发送成功与当前手表应用的双向确认是两种不同状态。
 // 协议仍是 plan / set / end / rest / weight / unset / ack，只是底层从 GATT 换成 RPC。
 import { MOBILE, isAndroid } from './mobile.js'
-import { isWarmupRow } from './workout-model.js'
+import { exUnitOf } from './ex-unit.js'
+import { workoutAt } from './history.js'
+import { isWarmupRow, completedVolumeOf } from './workout-model.js'
 import { splitWire, compactWire, canonicalWire, wireHash, v4StateHash } from '../../../watch-app/src/lib/sync-wire.js'
 import { watchPlanOf, watchSnapshotOf, watchWorkoutDTOOf } from './watch-workout.js'
+import { applyWatchReportToState } from './watch-telemetry.js'
 
 let pluginP = null
 const watchPlugin = () => pluginP || (pluginP = (async () => {
@@ -32,6 +35,7 @@ const devices = createWatchDevices()
 const connectionListeners = new Set()
 let peerId = '', identifiedPeer = false, lastVerifiedAt = 0, connectionProbe = null
 let currentPeerProof = null, keepaliveTimer = null
+let lastLinkActivityAt = Date.now(), lastIdleProbeAt = 0
 let lastDiscoveryAt = -Infinity
 function requestCurrentDiscovery() {
   if (!['ready', 'connected'].includes(state) || Date.now() - lastDiscoveryAt < 1500) return
@@ -127,6 +131,11 @@ const v4QueryId = () => 'state-' + (globalThis.crypto?.randomUUID?.() || Date.no
 const v4Control = new Set(['hello_ack', 'STATE_QUERY', 'STATE_SNAPSHOT_ACK', 'START_SESSION', 'SYNC_STATE'])
 
 let peerNegotiated = false
+let remoteStartRequestHandler = null
+export function onRemoteStartRequest(handler) {
+  remoteStartRequestHandler = typeof handler === 'function' ? handler : null
+  return () => { if (remoteStartRequestHandler === handler) remoteStartRequestHandler = null }
+}
 let sessionPresenceSupported = false
 let negotiationKey = ''
 let syncProtocol = 2
@@ -289,7 +298,8 @@ const commandStates = createCommandStateCache()
 let commandReceiptsEnabled = false
 let coveredCommandPlan = null
 function planContentKey(workout, sid, profile) {
-  return JSON.stringify({ sid, name: workout.name, exercises: workout.exercises, profile,
+  const exercises = (workout.exercises || []).map(({ rows, weight, ...exercise }) => exercise)
+  return JSON.stringify({ sid, name: workout.name, exercises, profile,
     weightUnit: workout.weightUnit, structureRevision: workout.structureRevision,
     effortScale: workout.effortScale, capabilities: workout.capabilities })
 }
@@ -528,7 +538,10 @@ async function bindNative() {
   if (!MOBILE) return
   keepaliveTimer ||= setInterval(() => {
     if (!peerNegotiated || !peerId) requestCurrentDiscovery()
-    else if (state === 'connected' && devices.read().selectedId && targetReady() && !currentPeerProof) probeWatchConnection().catch(() => {})
+    else if (state === 'connected' && devices.read().selectedId && targetReady() && !currentPeerProof &&
+      Date.now() - lastLinkActivityAt >= 15000 && Date.now() - lastIdleProbeAt >= 15000) {
+      lastIdleProbeAt = Date.now(); probeWatchConnection().catch(() => {})
+    }
   }, 5000)
   keepaliveTimer.unref?.()
   if (listenerHandles.length) return
@@ -576,8 +589,27 @@ function onNativeWatchState(ev) {
 }
 
 function onNativeWatchEvent(ev, fromInbox = false) {
+  lastLinkActivityAt = Date.now()
   try {
     if (!ev || (disconnectRequested && ['hello', 'link_probe_ack', 'STATE_SNAPSHOT', 'SESSION_ACCEPTED'].includes(ev.t))) return
+    if (ev.t === 'REQUEST_START' && ev.protocolVersion === 4 && ev.v41 === true && typeof ev.requestId === 'string') {
+      const source = ev.sourceInstallationId || ev.installationId
+      if (disconnectRequested || !peerNegotiated || !targetReady() || !source || source !== peerId || source !== devices.read().selectedId) return
+      try { remoteStartRequestHandler?.(String(ev.rid || ''), ev.requestId) }
+      catch (error) { listenerError = 'remote start: ' + (error?.message || 'failed') }
+      return
+    }
+    if (ev.t === 'SESSION_REPORT' && ev.protocolVersion === 4 && ev.v41 === true && ev.sid && ev.report &&
+        peerNegotiated && targetReady() && syncProtocol === 4) {
+      let result = { matched: false, workoutId: null }
+      if (typeof trainingStore?.update === 'function') {
+        trainingStore.update(S => { result = applyWatchReportToState(S, ev.sid, ev.report) })
+      } else {
+        result = applyWatchReportToState(trainingStore?.getState?.(), ev.sid, ev.report)
+      }
+      if (result.matched) void sendWatchEvent({ t: 'REPORT_ACK', sid: ev.sid, protocolVersion: 4, v41: true })
+      return
+    }
     const source = ev.sourceInstallationId || ev.installationId
     if (fromInbox && ev.protocolVersion >= 4 && ev.t === 'hello') {
       completeLinkInbox(ev)
@@ -656,7 +688,51 @@ function onNativeWatchEvent(ev, fromInbox = false) {
       watchReceiptsSupported = ev.receipts === true
       persistentEnabled = !trainingStore?.currentWorkoutOnly && !modern && ev.protocolVersion >= 3 && ev.capabilities?.durableCommit === true && ev.capabilities?.snapshotChunks === true && ev.capabilities?.selectiveChunkAck === true && ev.capabilities?.persistentTransfers === true
       commandReceiptsEnabled = !modern && ev.protocolVersion >= 3 && ev.capabilities?.commandReceipts === true && ev.capabilities?.durableCommit === true
-      const helloAck = { t: 'hello_ack', protocolVersion: modern ? 4 : 3, capabilities: { stateSnapshot: modern, liveCommitReceipt: modern && !!trainingStore?.refreshNative, sessionConflict: true, inlineSnapshots: !modern && inlineSnapshots, deviceSelection: ev.capabilities?.deviceSelection === true, planCatalogChunks: false, snapshotGenerations, narrowDependencies: ev.capabilities?.narrowDependencies === true, causalFrontier: ev.capabilities?.causalFrontier === true, durableCommit: true, snapshotChunks: !modern, watchEventChunks: true, commandReceipts: commandReceiptsEnabled, sessionPresence: true, dependencyEvents: ev.capabilities?.dependencyEvents === true, selectiveChunkAck: ev.capabilities?.selectiveChunkAck === true, persistentTransfers: !modern && ev.capabilities?.persistentTransfers === true } }
+      const routineSource = trainingStore?.todayRoutine?.() || trainingStore?.getTodayRoutine?.() || trainingStore?.todayRoutine || null
+      const todayRoutine = routineSource?.rid ? { rid: String(routineSource.rid).slice(0, 100), name: String(routineSource.name || '').slice(0, 48),
+        exCount: Math.max(0, Number(routineSource.exCount ?? routineSource.exercises?.length) || 0), setCount: Math.max(0, Number(routineSource.setCount) || 0) } : null
+      const phoneState = trainingStore?.getState?.()
+      const completedWorkouts = (phoneState?.workouts || []).filter(w => w && typeof w === 'object')
+      const weekDays = Array(7).fill(0)
+      const weekStart = new Date(); weekStart.setHours(0, 0, 0, 0); weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7))
+      const workoutStamp = w => {
+        const direct = Number(w.end || w.finishedAt || w.savedAt || w.endedAt || w.at)
+        if (Number.isFinite(direct) && direct > 0) return direct
+        const fromHistory = workoutAt(w)
+        if (Number.isFinite(fromHistory)) return fromHistory
+        const parsed = Date.parse(w.savedAt || w.date || '')
+        return Number.isFinite(parsed) ? parsed : 0
+      }
+      let last = null, lastAt = 0
+      for (const w of completedWorkouts) {
+        const at = workoutStamp(w)
+        if (at >= weekStart.getTime()) weekDays[(new Date(at).getDay() + 6) % 7] = 1
+        if (at >= lastAt) { last = w; lastAt = at }
+      }
+      let volumeKg = 0, setCount = 0, rowPrCount = 0
+      const unitFactor = (last?.weightUnit || last?.unit || phoneState?.unit) === 'lb' ? 0.45359237 : 1
+      for (const entry of last?.entries || []) for (const row of entry.sets || []) {
+        if (row.done === false || isWarmupRow(row)) continue
+        const rowVol = row.done === true ? completedVolumeOf(row)
+          : (Number(row.w ?? row.weight) || 0) * (Number(row.r ?? row.reps) || 0)
+        volumeKg += rowVol * unitFactor
+        setCount++
+        rowPrCount += Array.isArray(row.pr) ? row.pr.length : 0
+      }
+      const prCount = Array.isArray(last?.prs) ? last.prs.length : rowPrCount
+      const endTs = Number(last?.end || last?.endedAt)
+      const startTs = Number(last?.start)
+      const lastMinutes = Number(last?.minutes) > 0 ? Number(last.minutes)
+        : Number(last?.durationMs) > 0 ? Number(last.durationMs) / 60000
+        : (Number.isFinite(endTs) && Number.isFinite(startTs) && endTs > startTs ? (endTs - startTs) / 60000 : 0)
+      const homeCard = { weekDays, lastWorkout: last ? {
+        name: String(last.name || '').slice(0, 24), savedAt: lastAt,
+        volumeKg: Math.round(volumeKg), sets: setCount,
+        minutes: Math.max(0, Math.round(lastMinutes)), prCount,
+      } : null }
+      const helloAck = { t: 'hello_ack', protocolVersion: modern ? 4 : 3, v41: modern, phoneTs: Date.now(),
+        active: !!phoneState?.active, todayRoutine, homeCard,
+        capabilities: { stateSnapshot: modern, liveCommitReceipt: modern && !!trainingStore?.refreshNative, sessionConflict: true, inlineSnapshots: !modern && inlineSnapshots, deviceSelection: ev.capabilities?.deviceSelection === true, planCatalogChunks: false, snapshotGenerations, narrowDependencies: ev.capabilities?.narrowDependencies === true, causalFrontier: ev.capabilities?.causalFrontier === true, durableCommit: true, snapshotChunks: !modern, watchEventChunks: true, commandReceipts: commandReceiptsEnabled, sessionPresence: true, dependencyEvents: ev.capabilities?.dependencyEvents === true, selectiveChunkAck: ev.capabilities?.selectiveChunkAck === true, persistentTransfers: !modern && ev.capabilities?.persistentTransfers === true } }
       if (!modern) void sendWatchEvent(helloAck)
       if (fresh && persistentEnabled) snapshotSender().resume().then(() => kickPersistent()).catch(error => { lastError = error.message; kickPersistent(6000) })
       else if (!persistentEnabled) clearTimeout(persistentPumpTimer)
@@ -672,8 +748,6 @@ function onNativeWatchEvent(ev, fromInbox = false) {
 
         if (pendingPlan?.delivery !== 'queued' || pendingPlan.automatic || pendingPlan.legacyShortcut) pendingPlan = null
         void routeConfig.then(async () => {
-          if (!v4Current(link)) return
-          await trainingStore?.checkpoint?.()
           if (!v4Current(link)) return
           if (await sendWatchEvent(helloAck, () => v4Current(link))) queryV4(link)
           else link.ackFailed = true
@@ -1137,6 +1211,8 @@ async function flushPendingPlan() {
         capabilities: next.workout.capabilities,
         exercises: (next.workout.exercises || []).map(e => ({
           ...(e.id ? { id: e.id } : {}), entryInstanceId: e.entryInstanceId, setIds: e.setIds, weightUnit: e.weightUnit,
+          ...(e.weightStep != null ? { weightStep: e.weightStep } : {}), ...(e.sg ? { sg: e.sg, sgGap: e.sgGap || 0, sgRest: e.sgRest || 0 } : {}),
+          ...(e.warmupRestSec != null ? { warmupRestSec: e.warmupRestSec } : {}), ...(e.sideRestSec != null ? { sideRestSec: e.sideRestSec } : {}), ...(e.sideRestOff ? { sideRestOff: true } : {}), ...(e.prBase ? { prBase: e.prBase } : {}), ...(e.rows ? { rows: e.rows } : {}),
           name: e.name || '',
           lastTime: e.lastTime,
           ...(e.muscles ? { muscles: e.muscles } : {}),
@@ -1197,6 +1273,7 @@ export function reconcileWatchEdits() {
 }
 
 async function transmitWatchEvent(obj, stillCurrent = () => true, workoutStartToken) {
+  lastLinkActivityAt = Date.now()
   if (!MOBILE || !obj || !stillCurrent()) return false
   if (obj.t === 'plan_catalog' || obj.transferId?.startsWith('c:')) return false
   if (!targetReady() && !['link_probe', 'link_discover'].includes(obj.t)) return false
@@ -1214,9 +1291,9 @@ async function transmitWatchEvent(obj, stillCurrent = () => true, workoutStartTo
   if (modern && (legacySessionWire(obj) || (live && (!v4Current(link) || !v4MatchesSession(obj.sid))))) return false
   if (A?.watchPhoneSession && !['session_presence', 'START_SESSION', 'SYNC_STATE', 'STATE_SNAPSHOT_ACK'].includes(obj.t) && obj.sid === String(A.watchSid || A.start)) obj = { ...obj, phoneSessionGeneration: A.watchSessionGeneration }
   if (A && obj.sid === String(A.watchSid || A.start) && Number.isInteger(obj.ex)) {
-    const entry = A.entries[obj.ex], rows = entry?.sets.filter(r => !isWarmupRow(r)) || [], row = rows[obj.set - 1]
+    const entry = A.entries[obj.ex], rows = entry?.sets || [], row = rows[obj.set - 1]
     obj = { ...obj, protocolVersion: modern ? 4 : 2, entryInstanceId: entry?.entryInstanceId, setId: row?.setId,
-      weightUnit: S.unit || 'kg', structureRevision: A.structureRevision, at: obj.editAt || obj.at || Date.now() }
+      weightUnit: entry ? exUnitOf(S, entry.id) : S.unit || 'kg', structureRevision: A.structureRevision, at: obj.editAt || obj.at || Date.now() }
     if (['add_set','remove_set'].includes(obj.t)) obj.setIds = rows.map(r => r.setId)
     const field = obj.t === 'weight' ? 'weight' : obj.t === 'reps' ? 'reps' : ['set','unset'].includes(obj.t) ? 'done' : null
     if (field && row) trainingStore.update(s => { const a = s.active; if (!a || a.start !== A.start) return; a.watchVersions ||= {}; a.watchVersions[[entry.entryInstanceId || obj.ex, row.setId || obj.set, field].join(':')] = obj.at })
@@ -1391,7 +1468,10 @@ export async function pushV4SyncState(sid, restore = false) {
   const requestId = 'syncv4-' + Date.now().toString(36) + '-' + (++planSequence)
   const baseDto = watchWorkoutDTOOf({ ...snapshot, name: snapshot.workout }, sid, requestId)
   if (!baseDto) return false
-  const dto = { ...baseDto, t: 'SYNC_STATE', exIdx: snapshot.exIdx, setIdx: snapshot.setIdx,
+  const structureChanged = link.lastStructureRevision !== snapshot.structureRevision
+  const compactExercises = structureChanged ? baseDto.exercises : baseDto.exercises.map(({ name, muscles, exerciseId, ...exercise }) => exercise)
+  const dto = { ...baseDto, ...(structureChanged ? {} : { accent: undefined, accentInk: undefined, profile: undefined }),
+    exercises: compactExercises, t: 'SYNC_STATE', exIdx: snapshot.exIdx, setIdx: snapshot.setIdx,
     focusAt: snapshot.focusAt, startedAt: snapshot.startedAt, segmentStartedAt: snapshot.segmentStartedAt,
     pausedAt: snapshot.pausedAt, pausedMs: snapshot.pausedMs, pauseVersion: snapshot.pauseVersion, rest: snapshot.rest }
   let frames
@@ -1405,6 +1485,7 @@ export async function pushV4SyncState(sid, restore = false) {
   }
   if (!current()) return false
   if (pendingEdit?.sid === sid && dirtyEdit === pendingEdit) dirtyEdit = null
+  link.lastStructureRevision = snapshot.structureRevision
   if (restore) refreshV4(link)
   return true
 }

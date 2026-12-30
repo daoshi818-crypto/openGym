@@ -7,6 +7,7 @@
 // leaves it out), so a question asked mid-workout ("how long between these sets?") would
 // otherwise be answered without the workout it is about. Only the numbers go: exercise ids,
 // planned or extra, targets and logged sets — no notes, media or device bookkeeping.
+import { watchFields } from '../../../api/coach/core/watch-metrics.js'
 import { isWarmupRow } from './workout-model.js'
 
 const SET_KEYS = ['w', 'r', 'sec', 'min', 'speed', 'rir', 'rpe']
@@ -16,6 +17,7 @@ export function todayForCoach(S, now = Date.now()) {
   const a = S?.active
   if (!a || a.editingWorkoutId != null || !Array.isArray(a.entries) || !a.entries.length) return null
   return {
+    ...watchFields(a.watchTelemetry),
     d: a.d || null,
     name: a.name || null,
     minutes: a.start ? Math.max(0, Math.round((now - a.start) / 60000)) : null,

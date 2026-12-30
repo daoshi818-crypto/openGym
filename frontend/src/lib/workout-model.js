@@ -195,6 +195,16 @@ export function isSideSet(set) {
 // existed. The marker is deliberately tiny and preserved on a side through aggregate resync.
 export const WEIGHT_ORIGIN_MANUAL = 'manual'
 
+// A warm-up you set up yourself (#525): its load, reps or length typed or stepped, or the row
+// added by hand. "Planned sessions start from: Your last session" carries only these rows; a
+// rung the ramp made stays automatic and is built again for the next session's work weight.
+// Effort and ticks are not setup, so they leave the mark alone. Work rows never get it.
+export const WARMUP_SETUP_FIELDS = ['w', 'r', 'sec', 'min', 'speed', 'incline']
+export function markWarmupEdited(row, field) {
+  if (!isWarmupRow(row) || (field != null && !WARMUP_SETUP_FIELDS.includes(field))) return row
+  return row.edited ? row : { ...row, edited: true }
+}
+
 /** Includes a completed limb even when its partner is still unchecked. */
 export const hasCompletedWork = set => isSideSet(set)
   ? set.sides.L.done === true || set.sides.R.done === true
@@ -217,6 +227,7 @@ const sideOf = value => {
   // per limb, exactly like the main set, so the same {type, drops, clusters} shape rides on the
   // side. Reuses the row-level helpers below (addDrop/dropsOf/…), which read this very shape.
   if (v.type === 'dropset' || v.type === 'restpause') out.type = v.type
+  if (v.act === true && v.type === 'restpause') out.act = true
   if (Array.isArray(v.drops)) out.drops = v.drops
   if (Array.isArray(v.clusters)) out.clusters = v.clusters
   return out
@@ -372,6 +383,11 @@ function inferredMode(source) {
 /** Resolve one row's mode: explicit row, parent target, then legacy result fields. */
 export function modeForSet(set, target = {}) {
   return explicitMode(set) || inferredMode(target) || inferredMode(set) || 'reps'
+}
+
+/** A logged row can outlive an edit to its target. Use that target only if the row has no mode evidence. */
+export function modeForLoggedSet(set, target = {}) {
+  return inferredMode(set) || inferredMode(target) || 'reps'
 }
 
 /** Resolve a single mode for an entry; mixed work-row modes intentionally return null. */

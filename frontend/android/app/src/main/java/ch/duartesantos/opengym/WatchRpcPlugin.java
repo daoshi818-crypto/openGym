@@ -139,16 +139,19 @@ public class WatchRpcPlugin extends Plugin {
         sendRpc(request, callback, priority, false, "");
     }
     private void sendRpc(Request request, Callback callback, int priority, boolean workout, String token) {
-        String target = "", epoch = "", proof = "";
+        String target = "", epoch = "", proof = "", slotKey = null;
         if (Constant.Action.ACTION_DEVICE_BUSINESS_DATA.equals(request.getAction())) {
             try {
                 JSONObject payload = new JSONObject(request.getData());
                 target = payload.optString("targetInstallationId"); epoch = payload.optString("linkEpoch");
+                String type = payload.optString("t");
+                if ("SYNC_STATE".equals(type) || "STATE_SNAPSHOT".equals(type)) slotKey = "state";
+                else if ("link_probe".equals(type) || "STATE_QUERY".equals(type)) slotKey = "probe";
                 if ("STATE_QUERY".equals(payload.optString("t"))) proof = payload.optString("requestId");
             } catch (Exception ignored) { }
         }
-        final String expectedPeer = target, expectedEpoch = epoch, expectedProof = proof;
-        sendHandler.post(() -> sendGate.offer(request, priority, callback::onResponse,
+        final String expectedPeer = target, expectedEpoch = epoch, expectedProof = proof, expectedSlot = slotKey;
+        sendHandler.post(() -> sendGate.offerSlot(expectedSlot, request, priority, callback::onResponse,
                 () -> (expectedEpoch.isEmpty() || (isConnectedInternal() && business().matches(expectedPeer, expectedEpoch) &&
                             (expectedProof.isEmpty() || business().beginProof(expectedPeer, expectedEpoch, expectedProof)))) &&
                     (!workout || (isConnectedInternal() && getBridge().getApp().isActive() && !cancelledWorkoutStarts.contains(token)))));

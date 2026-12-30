@@ -29,6 +29,15 @@ const DEFAULT_TIMEOUT_MS = 5 * 60000;
 // only then become the job's failure. Never on a 4xx that means "the request is wrong".
 export const RETRY_STATUSES = new Set([429, 500, 502, 503, 504, 529]);
 const RETRY_DELAYS_MS = [2000, 5000];
+// A connection that broke before any answer came back, fast: iOS drops a reused connection with
+// "The network connection was lost" (NSURLErrorNetworkConnectionLost), Node and Android with a
+// reset. Asked again on a fresh connection it usually goes through (Discord: Gemini on an iPhone
+// failed at once, every time). A refused connection, an unknown host or a bad certificate is a
+// setup problem and is not asked again.
+const DROPPED = /network connection was lost|connection (was )?reset|econnreset|socket hang up|epipe|other side closed|connection closed/i;
+// Longer than this without any answer, and a transport error is the connection giving up while
+// the model was thinking, not an endpoint that was never there.
+const WAITED_MS = 20000;
 const sleep = (ms, signal) => new Promise(resolve => {
   const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
   const timer = setTimeout(done, Math.max(0, ms));
@@ -97,6 +106,40 @@ const substituteKey = (id, base, model) => `${id} ${base} ${model}`;
 /** The model used in place of `model` after the provider refused it, or null. */
 export const modelSubstitute = (id, cfg, model) => substitutes.get(substituteKey(id, baseUrlFor(id, cfg), model)) || null;
 
+/* The compatibility ladder (#804). An OpenAI-compatible endpoint is any gateway at all, and
+ * several (one-api/new-api resellers, Azure fronts, some LiteLLM setups) refuse a request with
+ * one generic 400, "please check the request parameters", that names nothing. Each rung is one
+ * change to the request a server that refuses it is known to want, in the order that gives up
+ * least: close the schema (#701), drop the schema for plain JSON mode, swap the output-limit
+ * field (reasoning models want max_completion_tokens, older servers only know max_tokens), drop
+ * temperature (reasoning models take only their default), and last ask for JSON in the prompt
+ * alone. A 400 that names the parameter goes to its rung directly; a generic one takes the next
+ * rung that changes anything, and only on a spec that opts in (`compatLadder`), since OpenAI and
+ * the other hosted APIs always say what is wrong. The rungs that worked are remembered per
+ * provider, endpoint and model, here for the server and in the device file on the phone. */
+export const COMPAT_STEPS = Object.freeze(['strict', 'json_object', 'tokens', 'temperature', 'plain']);
+const compatProfiles = new Map();
+const compatKey = (id, base, model) => `${id} ${base} ${model}`;
+const cleanSteps = steps => (Array.isArray(steps) ? COMPAT_STEPS.filter(s => steps.includes(s)) : []);
+/** The rungs an endpoint and model needed last time, or null. */
+export const compatProfile = (id, cfg, model) => compatProfiles.get(compatKey(id, baseUrlFor(id, cfg), model)) || null;
+/** Seed (or clear, with an empty list) what an endpoint needs, e.g. from the phone's device file. */
+export function rememberCompatProfile(id, cfg, model, steps) {
+  const key = compatKey(id, baseUrlFor(id, cfg), model);
+  const clean = cleanSteps(steps);
+  if (clean.length) compatProfiles.set(key, clean); else compatProfiles.delete(key);
+}
+// What a 400 says about the request, matched on the provider's words. Order matters: a schema
+// complaint usually also says "response_format".
+function namedRungs(msg) {
+  if (/additionalProperties|must be explicitly set/i.test(msg)) return ['strict', 'json_object', 'plain'];
+  if (/max_(?:completion_)?tokens/i.test(msg)) return ['tokens'];
+  if (/temperature/i.test(msg)) return ['temperature'];
+  if (/response_format|json_schema|json_object|json mode|structured|\bschema\b/i.test(msg)) return ['json_object', 'plain'];
+  return null;
+}
+const applySteps = (spec, body, steps) => steps.reduce((b, s) => spec.compat[s](b), body);
+
 /** A fetch, bounded by AbortController. Never throws for HTTP status; throws for transport. */
 async function call(fetchImpl, url, init, timeoutMs, signal) {
   const ctl = new AbortController();
@@ -111,8 +154,15 @@ async function call(fetchImpl, url, init, timeoutMs, signal) {
     return await Promise.race([(async () => {
       if (ctl.signal.aborted) throw aborted();
       const res = await fetchImpl(url, { ...init, signal: ctl.signal });
-      const text = await boundedText(res);
-      return { status: res.status, ok: res.ok, text: async () => text };
+      try {
+        const text = await boundedText(res);
+        return { status: res.status, ok: res.ok, text: async () => text };
+      } catch (e) {
+        // The response came, then reading its body failed (a CDN or phone cutting a long wait,
+        // #546): remember that the status was already known so the caller can recover.
+        try { e.afterResponse = { status: res.status, ok: res.ok }; } catch { /* frozen error */ }
+        throw e;
+      }
     })(), cancelled]);
   } finally {
     clearTimeout(timer);
@@ -135,6 +185,52 @@ async function boundedText(res) {
 async function readJson(res) {
   const text = await res.text();
   try { return { data: JSON.parse(text), text }; } catch { return { data: null, text }; }
+}
+
+/* The status an answer failed with, or 0 when it is an answer. Usually that is the HTTP status,
+ * but a gateway that holds a slow request open (OpenRouter keeps a non-streamed call alive with
+ * whitespace) has already sent "200 OK" by the time the model behind it refuses, so the refusal
+ * arrives as a 200 whose body is { error: { message, code } } and has no answer in it (#973).
+ * That is read as the error it is, with the code it names (502 when it names none), so the
+ * fallbacks below (the schema rungs above all) run instead of "the answer had no choices". */
+export function embeddedErrorStatus(res, data) {
+  if (!res.ok) return res.status;
+  if (!data || typeof data !== 'object' || !data.error || data.choices || data.candidates || data.content) return 0;
+  const code = Number(data.error.code ?? data.error.status);
+  return Number.isInteger(code) && code >= 400 && code < 600 ? code : 502;
+}
+
+/* Endpoints (and models) whose answer was cut off mid-wait: a CDN in front of a slow reasoning
+ * model closes a connection that carries no bytes for 60 s (DeepSeek behind CloudFront, #546).
+ * Those are asked to stream from then on, so bytes keep flowing. Only those: a strict gateway
+ * that sees an unknown `stream` field refuses the request (#804). */
+const streamed = new Set();
+
+/* A streamed Chat Completions answer (#546, idea and first version by @jijichen), folded back into
+ * the one-shot shape readText reads. Still read with text(), so the phones' native fetch works as
+ * it is; a server that ignores `stream` answers plain JSON, read as before. An error event after
+ * the 200 comes back as { error }, which embeddedErrorStatus treats like any embedded error. */
+async function readStream(res) {
+  const text = await res.text();
+  if (!/^\s*(?:data|event|id|retry|:)/.test(text)) {
+    try { return { data: JSON.parse(text), text }; } catch { return { data: null, text }; }
+  }
+  let content = '', finish = null, any = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    let ev;
+    try { ev = JSON.parse(payload); } catch { continue; }
+    if (ev && ev.error) return { data: { error: ev.error }, text };
+    const choice = ev && Array.isArray(ev.choices) ? ev.choices[0] : null;
+    if (!choice) continue;
+    any = true;
+    const piece = choice.delta ? choice.delta.content : choice.message && choice.message.content;
+    if (typeof piece === 'string') content += piece;
+    if (choice.finish_reason) finish = choice.finish_reason;
+  }
+  return { data: any ? { choices: [{ message: { content }, finish_reason: finish }] } : null, text };
 }
 
 export function httpAdapter(spec) {
@@ -219,14 +315,39 @@ export function httpAdapter(spec) {
       if (!asked) return { code: 1, text: '', stderr: `no model chosen for ${id} (pick one from the list the endpoint serves)` };
       let chosen = substitutes.get(substituteKey(id, base, asked)) || asked;
 
+      const streamKey = () => `${id} ${base} ${chosen}`;
+      let useStream = !!spec.streamOnCut && streamed.has(streamKey());
+      const build = () => {
+        const b = spec.body({ model: chosen, prompt, system: system || null, schema: schema || null, maxTokens, base });
+        return useStream ? { ...b, stream: true } : b;
+      };
+      let steps = spec.compat ? (compatProfiles.get(compatKey(id, base, chosen)) || []) : [];
+      let body = spec.compat ? applySteps(spec, build(), steps) : build();
       const deadlineAt = opts.deadlineAt || Date.now() + timeoutMs;
-      let body = spec.body({ model: chosen, prompt, system: system || null, schema: schema || null, maxTokens });
       let triedOtherModel = false;
-      let retriedWithStrictSchema = false;
-      let retriedWithoutJsonMode = false;
       let transientRetries = 0;
+      let firstRefusal = null;
+      // Every request shape sent in this call, so no rung ever asks the same thing twice.
+      const sent = new Set();
+      // The next rung out of `rungs` that changes the request at all, or null. A 400 that names a
+      // token field already swapped (`undo`) swaps it back: a remembered "tokens" step that the
+      // first guess of the field (#869) has made the wrong way round.
+      const nextRung = (rungs, undo = false) => {
+        if (!spec.compat) return null;
+        const now = JSON.stringify(body);
+        for (const r of rungs) {
+          if (steps.includes(r) && !(undo && r === 'tokens')) continue;
+          const next = steps.includes(r) ? steps.filter(x => x !== r) : cleanSteps([...steps, r]);
+          const tried = applySteps(spec, build(), next);
+          const key = JSON.stringify(tried);
+          if (key !== now && !sent.has(key)) return { steps: next, body: tried };
+        }
+        return null;
+      };
       for (;;) {
+        sent.add(JSON.stringify(body));
         let res;
+        const sentAt = Date.now();
         try {
           res = await reach(spec, base, spec.path(chosen), url => call(fetchImpl, url, {
             method: 'POST',
@@ -235,62 +356,100 @@ export function httpAdapter(spec) {
           }, Math.max(0, deadlineAt - Date.now()), signal));
         } catch (e) {
           if (e.name === 'AbortError') return signal?.aborted ? { code: -1, text: '', stderr: 'cancelled', cancelled: true } : { code: -1, text: '', stderr: 'timed out', timedOut: true };
-          return { code: 1, text: '', stderr: `could not reach ${hostOf(base)}: ${trim(e.message, 200)}` };
-        }
-        const { data, text } = await readJson(res);
-        if (!res.ok) {
-          const msg = spec.errorMessage(data) || trim(text, 200);
-          if (RETRY_STATUSES.has(res.status) && transientRetries < RETRY_DELAYS_MS.length && !(signal && signal.aborted)) {
+          if (e.afterResponse) {
+            // The 200 came, then the connection dropped while the model was still thinking: once
+            // more as a stream, remembered for this endpoint and model (#546).
+            if (spec.streamOnCut && e.afterResponse.ok && !useStream && !(signal && signal.aborted)) {
+              useStream = true;
+              streamed.add(streamKey());
+              body = spec.compat ? applySteps(spec, build(), steps) : build();
+              continue;
+            }
+            return { code: 1, text: '', stderr: `the connection to ${hostOf(base)} dropped mid-answer: ${trim(e.message, 200)}` };
+          }
+          const waited = Math.round((Date.now() - sentAt) / 1000);
+          if (Date.now() - sentAt >= WAITED_MS) return { code: 1, text: '', stderr: `the connection to ${hostOf(base)} dropped while waiting for the answer (after ${waited} s): ${trim(e.message, 200)}` };
+          const why = `${e.message || ''} ${e.cause && (e.cause.code || e.cause.message) || ''}`;
+          if (DROPPED.test(why) && transientRetries < RETRY_DELAYS_MS.length && !(signal && signal.aborted)) {
             await sleep(Math.min(opts.retryDelayMs != null ? opts.retryDelayMs : RETRY_DELAYS_MS[transientRetries], Math.max(0, deadlineAt - Date.now())), signal);
             transientRetries++;
             continue;
           }
-          // A hosted validator that enforces strict JSON Schema refuses the flat schemas on
-          // additionalProperties (OpenRouter, #701). The strict copy is a wire-only change —
-          // local grammar-sampling servers keep getting the flat shape they can convert — and
-          // only after the endpoint itself said no to it, so Ollama, LM Studio and vLLM never
-          // see a request they did not already ask for.
-          if (res.status === 400 && spec.withStrictSchema && !retriedWithStrictSchema
-            && body.response_format && body.response_format.type === 'json_schema'
-            && /additionalProperties|must be explicitly set/i.test(msg)) {
-            body = spec.withStrictSchema(body);
-            retriedWithStrictSchema = true;
+          return { code: 1, text: '', stderr: `could not reach ${hostOf(base)}: ${trim(e.message, 200)}` };
+        }
+        let read;
+        try { read = await (body.stream && res.ok ? readStream(res) : readJson(res)); }
+        catch (e) {
+          if (e.name === 'AbortError') return signal?.aborted ? { code: -1, text: '', stderr: 'cancelled', cancelled: true } : { code: -1, text: '', stderr: 'timed out', timedOut: true };
+          return { code: 1, text: '', stderr: `the connection to ${hostOf(base)} dropped mid-answer: ${trim(e.message, 200)}` };
+        }
+        const { data, text } = read;
+        const status = embeddedErrorStatus(res, data);
+        if (status) {
+          const msg = spec.errorMessage(data) || trim(text, 200);
+          // An endpoint that will not stream after all: back to one answer, and forgotten.
+          if (status === 400 && useStream && /\bstream/i.test(msg) && !(signal && signal.aborted)) {
+            useStream = false;
+            streamed.delete(streamKey());
+            body = spec.compat ? applySteps(spec, build(), steps) : build();
             continue;
           }
-          // Some OpenAI-compatible servers reject the JSON-mode flag outright, and some providers
-          // reject a schema they cannot serve (Gemini: "the specified schema produces a constraint
-          // that has too many states"). Once, without it: the validator still judges the answer.
-          if (res.status === 400 && spec.withoutJsonMode && !retriedWithoutJsonMode && /response_format|json_schema|json_object|json mode|structured|\bschema\b/i.test(msg)) {
-            body = spec.withoutJsonMode(body);
-            retriedWithoutJsonMode = true;
+          if (RETRY_STATUSES.has(status) && transientRetries < RETRY_DELAYS_MS.length && !(signal && signal.aborted)) {
+            await sleep(Math.min(opts.retryDelayMs != null ? opts.retryDelayMs : RETRY_DELAYS_MS[transientRetries], Math.max(0, deadlineAt - Date.now())), signal);
+            transientRetries++;
+            continue;
+          }
+          // A 400 that names what it refuses (OpenRouter's strict-schema validator, #701; a server
+          // without JSON mode; a reasoning model's output-limit field or temperature) goes to the
+          // rung for it. A rung that changes nothing (a complaint about a temperature this request
+          // never sent) is no retry: asking again would be asking the same wrong thing.
+          const named = status === 400 ? namedRungs(msg) : null;
+          let rung = named ? nextRung(named, true) : null;
+          // A 400 that names nothing walks the ladder, on an endpoint that opted in (#804).
+          if (!rung && status === 400 && !named && spec.compatLadder && !isModelGone(status, msg)) rung = nextRung(COMPAT_STEPS);
+          if (rung && !(signal && signal.aborted)) {
+            if (!firstRefusal) firstRefusal = `${status} ${trim(msg, 280)}`;
+            steps = rung.steps;
+            body = rung.body;
+            transientRetries = 0;
             continue;
           }
           // The model is gone for this key: once, with one it can use. The provider's own
           // default when the key serves it (or the list could not be read), else the first text
           // model the key lists. Only then is it the job's failure, naming the model.
-          if (isModelGone(res.status, msg) && !triedOtherModel && !(signal && signal.aborted)) {
+          if (isModelGone(status, msg) && !triedOtherModel && !(signal && signal.aborted)) {
             triedOtherModel = true;
             const next = await usableModel(chosen, { cfg, env, fetchImpl, signal });
             if (next) {
               substitutes.set(substituteKey(id, base, asked), next);
               chosen = next;
               if ('model' in body) body = { ...body, model: next };
+              // What the refused model needed says nothing about this one.
+              if (spec.compat) { steps = compatProfiles.get(compatKey(id, base, next)) || []; body = applySteps(spec, build(), steps); }
               transientRetries = 0;
               continue;
             }
           }
-          if (isModelGone(res.status, msg)) {
+          if (isModelGone(status, msg)) {
             substitutes.delete(substituteKey(id, base, asked));
             const tried = chosen !== asked ? ` (and neither is "${chosen}")` : '';
-            return { code: 1, text: '', stderr: `${res.status} the model "${asked}" is not available to this key${tried}: ${trim(msg, 200)}. Pick another one in the Coach settings.` };
+            return { code: 1, text: '', stderr: `${status} the model "${asked}" is not available to this key${tried}: ${trim(msg, 200)}. Pick another one in the Coach settings.` };
           }
-          return { code: 1, text: '', stderr: `${res.status} ${trim(msg, 280)}` };
+          // Every rung refused too: the gateway's own first words are the ones worth reading, and
+          // what was learnt for this endpoint is dropped rather than kept half-right.
+          if (spec.compat && firstRefusal) {
+            compatProfiles.delete(compatKey(id, base, chosen));
+            const last = `${status} ${trim(msg, 200)}`;
+            return { code: 1, text: '', stderr: last === firstRefusal ? `${firstRefusal} (also tried ${steps.length} compatibility fallbacks)` : `${firstRefusal} (fallbacks tried: ${steps.join(', ')}; last answer: ${last})`.slice(0, 600) };
+          }
+          return { code: 1, text: '', stderr: `${status} ${trim(msg, 280)}` };
 
         }
         let out;
         try { out = spec.readText(data); } catch (e) { out = { error: `unexpected response shape: ${trim(e.message, 100)}` }; }
         if (out.error) return { code: 1, text: '', stderr: out.error };
         if (out.truncated) return { code: 1, text: '', stderr: 'the answer was cut off at the output limit; try a smaller plan or a bigger model' };
+        if (spec.compat) rememberCompatProfile(id, cfg, chosen, steps);
         return { code: 0, text: String(out.text || '').trim(), stderr: '', ...(chosen !== asked ? { model: chosen } : {}) };
       }
     }

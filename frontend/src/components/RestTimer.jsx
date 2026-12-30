@@ -89,6 +89,17 @@ export default function RestTimer() {
     document.body.classList.toggle('resting', !!on)
     return () => document.body.classList.remove('resting')
   }, [!!on])
+  // A rest that ran out counts on from its end (#1979): "+0:23" says how long you have been
+  // standing around, Ready says it under the clock. Its own once-a-second tick, since the
+  // rest's clock stops at Ready.
+  const readyAt = timer?.ready && !work ? timer.endsAt : null
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (readyAt == null) return
+    setNow(Date.now())
+    const id = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [readyAt])
   if (!on) return null
   const pct = Math.max(0, Math.min(100, (on.left / on.total) * 100))
 
@@ -112,7 +123,8 @@ export default function RestTimer() {
   // (both labels share one cell, one of them hidden), and the clock keeps room for the other of
   // its two faces (data-alt, a hidden line in index.css): the row never reflows when the rest
   // turns Ready, so a thumb on +15 never lands on −15.
-  const label = timer.kind === 'switch' ? t('Switch sides') : timer.paused ? t('Paused') : t('Rest')
+  const label = timer.kind === 'switch' ? t('Switch sides') : timer.ready ? t('Ready') : timer.paused ? t('Paused') : t('Rest')
+  const over = timer.ready && Number.isFinite(timer.endsAt) ? Math.max(0, Math.floor((now - timer.endsAt) / 1000)) : 0
   return (
     <div id="timer" className={'rest' + (timer.paused ? ' paused' : '') + (timer.kind === 'switch' ? ' switch' : '') + (timer.ready ? ' ready' : '')}>
       <div className="bar" aria-hidden="true"><i style={{ width: pct + '%' }} /></div>
@@ -120,8 +132,8 @@ export default function RestTimer() {
 
       <button type="button" className="tclock" onClick={adjustRestSheet}
         aria-label={(timer.ready ? t('Ready') : clock(timer.left)) + '. ' + t('Change the time left')}>
-        <span className="t" role={timer.ready ? 'status' : undefined} data-alt={timer.ready ? '0:00' : t('Ready')}>{timer.ready ? t('Ready') : clock(timer.left)}</span>
-        <span className="lbl">{timer.ready || timer.paused || timer.kind === 'switch' ? label : t('Time left')}<Icon name="chevronDown" /></span>
+        <span className="t" aria-hidden={timer.ready ? 'true' : undefined} data-alt={timer.ready ? '0:00' : '+0:00'}>{timer.ready ? '+' + clock(over) : clock(timer.left)}</span>
+        <span className="lbl" role={timer.ready ? 'status' : undefined}>{timer.ready || timer.paused || timer.kind === 'switch' ? label : t('Time left')}<Icon name="chevronDown" /></span>
         <span className="lbl" aria-label={t('Time left') + ' ' + clock(timer.left)}>{t('Rest')} {clock(timer.total)}</span>
       </button>
       <div className="acts" ref={actsRef}>

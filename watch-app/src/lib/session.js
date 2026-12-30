@@ -57,8 +57,8 @@ function sameHrSession(a, b) {
 }
 // Counts, unlike wall-clock timestamps, distinguish samples in the same millisecond.
 function newerHr(a, b) { return (b?.count || 0) > (a?.count || 0) ? b : a }
-function latestHr(state) {
-  const stored = readStored(K_STATE, hrFields), buffered = runtime().sessionHr
+function latestHr(state, stored = readStored(K_STATE, hrFields)) {
+  const buffered = runtime().sessionHr
   let hr = state.hr || { sum: 0, count: 0, max: 0 }
   if (sameHrSession(state, stored)) hr = newerHr(hr, stored.hr)
   if (sameHrSession(state, buffered)) hr = newerHr(hr, buffered.hr)
@@ -110,7 +110,7 @@ export function loadState(projection) {
   if (projection === 'hr') {
     const s = readStored(K_STATE, hrFields)
     if (!s) return blankState()
-    s.hr = latestHr(s)
+    s.hr = latestHr(s, s)
     return s
   }
   if (runtime().sessionDraft) return runtime().sessionDraft
@@ -159,9 +159,9 @@ function ensureRows(s) {
   s.workout.rows = (s.workout.exercises || []).map((ex, i) => {
     const r = Array.isArray(rows[i]) ? rows[i] : []
     return Array.from({ length: ex.sets || 1 }, (_, k) => {
-      const cell = ex.setIds?.[k] ? r.find(row => row.setId === ex.setIds[k]) : r[k]
+      const cell = (ex.setIds?.[k] ? r.find(row => row.setId === ex.setIds[k]) : r[k]) || ex.rows?.[k]
       return cell && typeof cell === 'object'
-        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...(cell.side === 'L' || cell.side === 'R' ? { side: cell.side } : {}), ...(cell.warmup === true ? { warmup: true } : {}), ...rowEffort(cell) }
+        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...(cell.restSec != null ? { restSec: cell.restSec } : {}), ...(cell.side === 'L' || cell.side === 'R' ? { side: cell.side } : {}), ...(cell.warmup === true ? { warmup: true } : {}), ...rowEffort(cell) }
         : { setId: ex.setIds?.[k], w: initWeight(ex), r: initReps(ex), done: false, at: 0 }
     })
   })
@@ -339,6 +339,7 @@ export function startSession(workout, profile) {
   s.sid = workout.sid || 'w' + s.startedAt
   s.profile = profile || null
   s.weightUnit = workout.weightUnit || profile?.weightUnit || 'kg'
+  if (workout.weightStep != null) s.weightStep = workout.weightStep
   s.protocolVersion = workout.protocolVersion || 1
   s.structureRevision = workout.structureRevision || null
   s.effortScale = workout.effortScale === 'rpe' || workout.effortScale === 'rir' ? workout.effortScale : 'none'
@@ -369,7 +370,7 @@ export async function commitPhoneStart(msg, isCurrent = () => true) {
     if ((readStored('closed_sessions') || []).includes(msg.sid)) { status = 'rejected'; reason = 'session_closed'; return latest || blankState() }
     const exercises = msg.exercises.map(ex => { const { sets, exerciseId, ...spec } = ex; return { ...spec, id: exerciseId, name: ex.name || '', sets: sets.length,
       setIds: sets.map(row => row.setId), reps: sets[0].reps ?? '', weight: sets[0].weight ?? '', restSec: ex.restSec ?? 60 } })
-    const rows = msg.exercises.map(ex => ex.sets.map(row => ({ setId: row.setId, w: row.weight ?? '', r: row.reps ?? '', done: !!row.done, at: row.at || 0, ...(row.side === 'L' || row.side === 'R' ? { side: row.side } : {}), ...(row.warmup === true ? { warmup: true } : {}), ...rowEffort(row) })))
+    const rows = msg.exercises.map(ex => ex.sets.map(row => ({ setId: row.setId, w: row.weight ?? '', r: row.reps ?? '', done: !!row.done, at: row.at || 0, ...(row.restSec != null ? { restSec: row.restSec } : {}), ...(row.side === 'L' || row.side === 'R' ? { side: row.side } : {}), ...(row.warmup === true ? { warmup: true } : {}), ...rowEffort(row) })))
     runtime().buildingSession = true
     try {
       const state = startSession({ ...msg, name: msg.workout, exercises, rows }, msg.profile)
@@ -532,6 +533,7 @@ export function replacePlan(state, workout) {
   if (!workout || !Array.isArray(workout.exercises) || !workout.exercises.length) return state
   if ((state.pendingEdits || []).length) return state
   state.weightUnit = workout.weightUnit || state.weightUnit || 'kg'
+  if (workout.weightStep != null) state.weightStep = workout.weightStep
   state.protocolVersion = workout.protocolVersion || state.protocolVersion || 1
   state.structureRevision = workout.structureRevision || state.structureRevision
   if (workout.effortScale != null) state.effortScale = workout.effortScale === 'rpe' || workout.effortScale === 'rir' ? workout.effortScale : 'none'
@@ -544,9 +546,9 @@ export function replacePlan(state, workout) {
     const src = prevIdx >= 0 ? oldRows[prevIdx] : ex.entryInstanceId ? [] : (oldRows[i] || [])
     const r = Array.isArray(src) ? src : []
     return Array.from({ length: ex.sets || 1 }, (_, k) => {
-      const cell = ex.setIds?.[k] ? r.find(row => row.setId === ex.setIds[k]) : r[k]
+      const cell = (ex.setIds?.[k] ? r.find(row => row.setId === ex.setIds[k]) : r[k]) || ex.rows?.[k]
       return cell && typeof cell === 'object'
-        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...(cell.side === 'L' || cell.side === 'R' ? { side: cell.side } : {}), ...(cell.warmup === true ? { warmup: true } : {}), ...rowEffort(cell) }
+        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...(cell.restSec != null ? { restSec: cell.restSec } : {}), ...(cell.side === 'L' || cell.side === 'R' ? { side: cell.side } : {}), ...(cell.warmup === true ? { warmup: true } : {}), ...rowEffort(cell) }
         : { setId: ex.setIds?.[k], w: initWeight(ex), r: initReps(ex), done: false, at: 0 }
     })
   })
@@ -571,6 +573,7 @@ export function applySync(state, snapshot, options) {
     state.syncBase = JSON.parse(JSON.stringify(snapshot))
   }
   state.weightUnit = snapshot.weightUnit || snapshot.profile?.weightUnit || state.weightUnit || 'kg'
+  if (snapshot.weightStep != null) state.weightStep = snapshot.weightStep
   state.protocolVersion = snapshot.protocolVersion || state.protocolVersion || 1
   state.structureRevision = snapshot.structureRevision || state.structureRevision
   if (snapshot.effortScale != null) state.effortScale = snapshot.effortScale === 'rpe' || snapshot.effortScale === 'rir' ? snapshot.effortScale : 'none'
@@ -601,7 +604,7 @@ export function applySync(state, snapshot, options) {
     return Array.from({ length: ex.sets || 1 }, (_, k) => {
       const cell = src[k]
       return cell && typeof cell === 'object'
-        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...(cell.side === 'L' || cell.side === 'R' ? { side: cell.side } : {}), ...(cell.warmup === true ? { warmup: true } : {}), ...rowEffort(cell) }
+        ? { setId: cell.setId || ex.setIds?.[k], w: cell.w != null ? cell.w : initWeight(ex), r: cell.r != null ? cell.r : initReps(ex), done: !!cell.done, at: cell.at || 0, ...(cell.restSec != null ? { restSec: cell.restSec } : {}), ...(cell.side === 'L' || cell.side === 'R' ? { side: cell.side } : {}), ...(cell.warmup === true ? { warmup: true } : {}), ...rowEffort(cell) }
         : { setId: ex.setIds?.[k], w: initWeight(ex), r: initReps(ex), done: false, at: 0 }
     })
   })
@@ -696,6 +699,16 @@ export function nextUndoneFrom(s, exIdx = s.exIdx, setIdx = s.setIdx) {
   return null
 }
 
+export function checkSetPr(ex, row) {
+  if (!ex || !row || row.warmup === true || !(Number(row.w) > 0)) return null
+  const kinds = []
+  if (Number(ex.prBase?.bestWeight) > 0 && Number(row.w) > Number(ex.prBase.bestWeight)) kinds.push('weight')
+  const reps = Number.parseFloat(row.r), weight = Number(row.w)
+  const e1rm = reps > 0 && reps <= 12 ? weight * (1 + reps / 30) : 0
+  if (e1rm > 0 && Number(ex.prBase?.bestE1rm) > 0 && e1rm > Number(ex.prBase.bestE1rm)) kinds.push('e1rm')
+  return kinds.length ? kinds : null
+}
+
 export function nextUndone(s) {
   return nextUndoneFrom(s, s.exIdx, s.setIdx)
 }
@@ -713,14 +726,48 @@ export function toggleSet(state, done) {
   row.done = !!done
   row.at = done ? now() : 0
   if (done) {
+    const hr = runtime().readSportHeartRate?.()
+    if (Number.isFinite(hr) && hr > 0) row.hr = Math.round(hr)
+  } else delete row.hr
+  if (done) {
     const ex = state.workout.exercises[state.exIdx]
+    const pr = checkSetPr(ex, row)
+    if (pr) row.pr = pr
+    else delete row.pr
     state.restStartedAt = now()
     state.restId = state.sid + ':' + state.restStartedAt
-    state.restTargetSec = ex.restSec || storage.getSync({ key: 'default_rest_sec' }) || 90
+    const allDone = state.workout.rows.every(rows => rows.every(item => item.done))
+    let restSec = null
+    if (!allDone) {
+      if (typeof row.restSec === 'number' && row.restSec >= 0) restSec = row.restSec
+      else if (row.warmup === true) {
+        const nextWarmup = (state.workout.rows[state.exIdx] || []).slice(state.setIdx + 1).find(item => !item.done)
+        if (nextWarmup?.warmup === true && Number(ex.warmupRestSec) > 0) restSec = Number(ex.warmupRestSec)
+      }
+      if (restSec == null) {
+        const defaultRest = storage.getSync({ key: 'default_rest_sec' }) || 90
+        const group = supersetGroupIndices(state.workout.exercises, state.exIdx)
+        if (group) {
+          const later = group.slice(group.indexOf(state.exIdx) + 1)
+          const roundOpen = later.some(i => (state.workout.rows[i] || []).some(item => !item.done))
+          if (roundOpen) restSec = Number(ex.sgGap) > 0 ? Number(ex.sgGap) : 0
+          else {
+            const maxGroupRest = Math.max(0, ...group.map(i => Number(state.workout.exercises[i]?.restSec) || 0))
+            restSec = Number(ex.sgRest) > 0 ? Number(ex.sgRest) : (maxGroupRest || defaultRest)
+          }
+        } else restSec = Number(ex.restSec) > 0 ? Number(ex.restSec) : defaultRest
+      }
+    }
+    restSec ??= 0
+    state.restTargetSec = restSec
     state.restVersion = now()
-    state.restUntil = now() + state.restTargetSec * 1000
+    state.restUntil = restSec > 0 ? now() + restSec * 1000 : 0
+    state.restLeftSec = restSec > 0 ? restSec : 0
   } else {
+    delete row.pr
     state.restUntil = 0
+    state.restTargetSec = 0
+    state.restLeftSec = 0
   }
   save(state)
   return row
@@ -853,12 +900,27 @@ export function buildSessionSummary(state, profile, endedAt = now()) {
   const nativeSummary = state.sportSummary || null
   const end = Math.min(now(), Math.max(state.segmentStartedAt || state.startedAt, Number(endedAt) || now()))
   const minutes = Math.max(0, ((state.pausedAt || end) - (state.segmentStartedAt || state.startedAt) - (state.pausedMs || 0)) / 60000)
+  const baseUnit = state.weightUnit || 'kg'
   const flat = []
-  ;(state.workout?.rows || []).forEach((rows, ex) => rows.forEach((row, set) => {
-    if (row.done) flat.push({ ...eventIdentity(state, ex, set), ex, set: set + 1, reps: row.r != null ? String(row.r) : '', weight: row.w != null ? String(row.w) : '', at: row.at || now(),
-      ...(Number.isFinite(row.rpe) ? { rpe: row.rpe } : {}), ...(Number.isFinite(row.rir) ? { rir: row.rir } : {}),
-      ...(Number.isFinite(row.effortAt) ? { effortVersion: row.effortAt, ...(Number.isFinite(row.rpe) || Number.isFinite(row.rir) ? {} : { effortCleared: true }) } : {}) })
-  }))
+  let volume = 0, prCount = 0
+  ;(state.workout?.rows || []).forEach((rows, ex) => {
+    const exercise = state.workout?.exercises?.[ex]
+    const exUnit = exercise?.weightUnit || baseUnit
+    const factor = exUnit !== baseUnit ? (exUnit === 'lb' ? 0.45359237 : 1 / 0.45359237) : 1
+    const timed = String(exercise?.reps || '').includes('秒')
+    rows.forEach((row, set) => {
+      if (!row.done) return
+      flat.push({ ...eventIdentity(state, ex, set), ex, set: set + 1, reps: row.r != null ? String(row.r) : '', weight: row.w != null ? String(row.w) : '', at: row.at || now(),
+        ...(row.warmup === true ? { warmup: true } : {}),
+        ...(Number.isFinite(row.rpe) ? { rpe: row.rpe } : {}), ...(Number.isFinite(row.rir) ? { rir: row.rir } : {}),
+        ...(Number.isFinite(row.effortAt) ? { effortVersion: row.effortAt, ...(Number.isFinite(row.rpe) || Number.isFinite(row.rir) ? {} : { effortCleared: true }) } : {}) })
+      if (row.warmup === true) return
+      if (Array.isArray(row.pr)) prCount += row.pr.length
+      if (timed) return
+      const w = parseFloat(row.w), r = parseFloat(row.r)
+      if (Number.isFinite(w) && Number.isFinite(r)) volume += w * factor * r
+    })
+  })
   return {
     id: state.sid || 's' + state.startedAt,
     sid: state.sid || 's' + state.startedAt,
@@ -869,13 +931,10 @@ export function buildSessionSummary(state, profile, endedAt = now()) {
     avgHr: (state.hr?.count ? Math.round(state.hr.sum / state.hr.count) : 0) || nativeSummary?.avgHr || 0,
     maxHr: state.hr?.max || nativeSummary?.maxHr || 0,
     calories: nativeSummary?.kcal ?? runtime().readSportCalories?.() ?? state.sportKcal ?? calories(state, profile, minutes),
-    weightUnit: state.weightUnit || 'kg', algorithmVersion: 1, sampleCount: state.hr?.count || 0,
+    weightUnit: baseUnit, algorithmVersion: 1, sampleCount: state.hr?.count || 0,
     sampledDurationMs: state.hr?.sampledDurationMs || 0,
-    volume: flat.reduce((sum, s) => {
-      const w = parseFloat(s.weight)
-      const r = parseFloat(s.reps)
-      return sum + (Number.isFinite(w) && Number.isFinite(r) ? w * r : 0)
-    }, 0),
+    volume: Math.round(volume * 1000) / 1000,
+    ...(prCount > 0 ? { prCount } : {}),
     sets: flat,
     ...(state.accent ? { accent: state.accent } : {}),
     ...(state.accentInk ? { accentInk: state.accentInk } : {}),
@@ -932,6 +991,15 @@ export async function commitLocalClose(sid, disposition, closedAt = now(), optio
   if (runtime().closingSid) return { ok: false, error: 'close_busy' }
   runtime().closingSid = sid
   const nativeSummary = (await runtime().finishSportModule?.({ save: disposition === 'saved' })) || null
+  if (disposition === 'saved' && nativeSummary && typeof nativeSummary === 'object') {
+    try {
+      await writeStoredAtomic('pending_reports_v1', list => {
+        const reports = Array.isArray(list) ? list.filter(item => item?.sid !== sid) : []
+        reports.push({ sid, report: { ...nativeSummary, updatedAt: closedAt } })
+        return reports.slice(-3)
+      })
+    } catch {}
+  }
   runtime().hideWatchfaceBadge?.()
   const epoch = options.remote ? '' : liveEpochOf(sid)
   try {

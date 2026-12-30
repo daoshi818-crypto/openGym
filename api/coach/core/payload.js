@@ -1,3 +1,4 @@
+import { watchFields } from './watch-metrics.js';
 /* What actually leaves this server.
  *
  * The consent screen makes a promise about which categories of data reach the provider, and
@@ -393,6 +394,7 @@ const targetOf = en => (en.target && typeof en.target === 'object'
 /** One older workout as a summary: what was done, the top set, whether targets were hit. */
 function compactWorkout(S, w, lang) {
   return {
+    ...watchFields(w.watchTelemetry),
     d: day(w.d),
     name: word(w.name, NAME_MAX),
     minutes: w.end && w.start ? Math.round((w.end - w.start) / 60000) : null,
@@ -420,6 +422,7 @@ function compactWorkout(S, w, lang) {
 /** One workout, reduced to what a coach reads. */
 function cleanWorkout(S, w, lang) {
   return {
+    ...watchFields(w.watchTelemetry),
     d: day(w.d),
     name: word(w.name, NAME_MAX),
     minutes: w.end && w.start ? Math.round((w.end - w.start) / 60000) : null,
@@ -443,7 +446,7 @@ const MAX_ENTRIES_TODAY = 40;
 /** The session running on the phone as the question is asked, bounded like a logged one. */
 function cleanToday(S, a, lang) {
   if (!a || typeof a !== 'object' || !Array.isArray(a.entries)) return null;
-  const w = { ...a, entries: a.entries.filter(en => en && typeof en === 'object').slice(0, MAX_ENTRIES_TODAY), end: null };
+  const w = { ...a, watchTelemetry: a.watchMetrics, entries: a.entries.filter(en => en && typeof en === 'object').slice(0, MAX_ENTRIES_TODAY), end: null };
   const out = cleanWorkout(S, w, lang);
   out.minutes = num(a.minutes) ?? null;
   return out;

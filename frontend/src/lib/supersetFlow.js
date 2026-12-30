@@ -62,8 +62,10 @@ export function restAfterSet({ unitDone, lastUnit }) {
  * So: fill a gap, never disturb a rest that is already counting down. A timer that is running
  * belongs to the set you finished most recently, which is a better answer than restarting it.
  */
-export function restOnRecheck({ timerRunning, unitDone, lastUnit }) {
-  return !timerRunning && restAfterSet({ unitDone, lastUnit })
+// `roundDone`: in a superset, whether this was the round's last open member. A set ticked again in
+// the middle of a round owes no rest yet: the round's rest comes after its last member (#1623).
+export function restOnRecheck({ timerRunning, unitDone, lastUnit, roundDone = true }) {
+  return !timerRunning && (unitDone || roundDone) && restAfterSet({ unitDone, lastUnit })
 }
 
 /**
@@ -118,6 +120,33 @@ export function warmupRestSecFor(entry, setIdx, workRestSec) {
   return own > 0 ? own : workRestSec
 }
 
+/**
+ * One set's own rest, picked from its set menu for this session, or null for none (#609).
+ * 0 is a real choice ("No timer"), so only a missing or broken field means "as the exercise".
+ */
+export function ownSetRest(row) {
+  const v = row?.restSec
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : null
+}
+
+/**
+ * The break between the two sides of one per-side set, or null for none. An exercise may set its
+ * own `sideRestSec` (optional). Without it nothing changes: a timed hold pauses `switchSec`
+ * (capped at the set's rest, and none with the rest switched off), and a reps set has no break
+ * between its sides, as before the field existed. `sideRestOff` is "no timer" for a hold that
+ * wants its switch pause gone but keeps its set rest (#636).
+ * `ownSec` is the set's own rest from its menu (ownSetRest, #609): given, it is this one set's
+ * pause between its sides too (0 = none), before anything the exercise says (#853).
+ */
+export function sideRestFor(target, { timed, restAfter, switchSec, ownSec = null }) {
+  if (typeof ownSec === 'number' && Number.isFinite(ownSec) && ownSec >= 0) return ownSec > 0 ? Math.round(ownSec) : null
+  if (target?.sideRestOff === true) return null
+  const own = Math.round(Number(target?.sideRestSec)) || 0
+  if (own > 0) return own
+  if (timed && restAfter > 0) return Math.min(switchSec, restAfter)
+  return null
+}
+
 // Decide where a newly completed superset set goes next. Spent members are skipped, including
 // across the wrap. A round ends when no later member in display order has work left; this makes
 // the last *active* member the boundary rather than blindly using the group's last array index.
@@ -133,4 +162,23 @@ export function supersetFlowStep(entries, unit, fromIdx) {
   const nextIdx = wrapped.find(idx => hasWork(entries, idx)) ?? null
   const roundDone = !unit.slice(pos + 1).some(idx => hasWork(entries, idx))
   return { unitDone: false, roundDone, nextIdx }
+}
+
+/**
+ * The superset's own short rest between its members (#1656, `sgGap`), in seconds, 0 for none:
+ * A, then 15 s, then B. Off unless the group set one.
+ */
+export function supersetGapFor(entries, unit) {
+  if (!Array.isArray(entries) || !Array.isArray(unit) || unit.length < 2) return 0
+  return supersetMeta(entries, unit, { onTarget: true }).gap || 0
+}
+
+/**
+ * The rest a newly ticked set of member `fromIdx` earns on its way to the next member of the same
+ * round (#1656), or 0: no gap set, the round is over or the whole group is done.
+ */
+export function supersetGapRest(entries, unit, fromIdx) {
+  const step = supersetFlowStep(entries, unit, fromIdx)
+  if (!step || step.unitDone || step.roundDone || step.nextIdx == null) return 0
+  return supersetGapFor(entries, unit)
 }

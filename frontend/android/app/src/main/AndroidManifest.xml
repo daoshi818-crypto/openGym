@@ -124,6 +124,8 @@
     <!-- Health Connect (#200): optional export of finished workouts and weigh-ins. -->
     <uses-permission android:name="android.permission.health.WRITE_EXERCISE" />
     <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
+    <uses-permission android:name="android.permission.health.WRITE_ACTIVE_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
 
     <!-- Whether the Health Connect app is there, on Android 13 and lower. -->
     <queries>

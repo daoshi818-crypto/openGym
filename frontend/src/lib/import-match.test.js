@@ -125,7 +125,7 @@ describe('Hevy CSV uses the generated title map', () => {
 
   it('resolves English Hevy titles through HEVY_TITLE_MAP before the word-bag', () => {
     expect(matchHevyTitle('Bulgarian Split Squat (Dumbbell)')).toBe('0410')
-    expect(matchHevyTitle('Lat Pulldown - Close Grip (Cable)')).toBe('2616')
+    expect(matchHevyTitle('Lat Pulldown - Close Grip (Cable)')).toBe('6392')
     expect(matchHevyTitle('Reverse Lunge (Dumbbell)')).toBe('0381')
     // Since v1.4 the word-bag finds the new "dumbbell bulgarian split squat" on its own; the
     // map still wins, so a Hevy history keeps landing on the id earlier imports used.
@@ -137,8 +137,8 @@ describe('Hevy CSV uses the generated title map', () => {
     expect(parsed.source).toBe('Hevy')
     expect(parsed.created).toBe(0)
     const ids = parsed.workouts[0].entries.map(e => e.id).sort()
-    expect(ids).toEqual(['0410', '0381', '2616'].sort())
-    const pull = parsed.workouts[0].entries.find(e => e.id === '2616')
+    expect(ids).toEqual(['0410', '0381', '6392'].sort())
+    const pull = parsed.workouts[0].entries.find(e => e.id === '6392')
     expect(pull.sets[0]).toMatchObject({ w: 25, r: 15, phase: 'warmup' })
     expect(pull.sets[1]).toMatchObject({ w: 52, r: 12, rpe: 8 })
   })

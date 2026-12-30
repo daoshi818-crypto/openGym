@@ -2,6 +2,7 @@ import { resolveWatchTarget, convertWatchWeight, ensureWatchIdentity } from './w
 import { isWarmupRow } from './workout-model.js'
 import { watchSidOf } from './session-resume.js'
 import { todayISO } from './format.js'
+import { exUnitOf, storedWeight } from './ex-unit.js'
 
 const keyOf = ev => ev.eventId || [ev.sid, ev.t, ev.ex, ev.set, ev.at].join(':')
 const rememberEvent = (A, key) => { A.watchEvents = [...(A.watchEvents || []), key].slice(-4000) }
@@ -56,7 +57,9 @@ export function applyWatchEvent(S, ev, { beforeSetId } = {}) {
   const { entry, rows, row } = target
   ev = { ...ev, ex: target.ex, set: target.set }
   if (ev.weight != null) {
-    const weight = convertWatchWeight(ev.weight, ev.weightUnit || S.unit || 'kg', S.unit || 'kg')
+    const weight = ev.weightUnit === exUnitOf(S, entry.id)
+      ? storedWeight(S, entry.id, ev.weight, row?.w)
+      : convertWatchWeight(ev.weight, ev.weightUnit || S.unit || 'kg', S.unit || 'kg')
     if (weight == null) return false
     ev.weight = weight
   }
